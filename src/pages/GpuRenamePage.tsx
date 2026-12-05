@@ -8,13 +8,11 @@ import {
   Card,
   CardBody,
   Input,
-  Tabs,
-  TabList,
-  Tab,
   TabPanels,
   TabPanel,
 } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { CustomSelect } from "@/components/special/custom-select";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -312,11 +310,11 @@ export default function GpuRenamePage() {
             </HStack>
           </VStack>
 
-          <Tabs index={tabIndex} onChange={setTabIndex} variant="enclosed" w="full" mt={4}>
-            <TabList>
-              <Tab color={textColor} _selected={{ color: headingColor, fontWeight: "600" }}>{t("gpuRename.presetTab")}</Tab>
-              <Tab color={textColor} _selected={{ color: headingColor, fontWeight: "600" }}>{t("gpuRename.customTab")}</Tab>
-            </TabList>
+          <IslandTabs index={tabIndex} onChange={setTabIndex} w="full" mt={4}>
+            <IslandTabList>
+              <IslandTab>{t("gpuRename.presetTab")}</IslandTab>
+              <IslandTab>{t("gpuRename.customTab")}</IslandTab>
+            </IslandTabList>
             <TabPanels>
               <TabPanel px={0}>
                 <Box w="full">
@@ -364,7 +362,7 @@ export default function GpuRenamePage() {
                 </Box>
               </TabPanel>
             </TabPanels>
-          </Tabs>
+          </IslandTabs>
 
           <VStack align="start" spacing={3} w="full" mt={4}>
             <Button

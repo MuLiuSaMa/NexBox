@@ -1,5 +1,6 @@
-import { Box, Flex, Text, VStack, HStack, Spinner, Table, Thead, Tbody, Tr, Th, Td, IconButton, Tooltip, Badge, Tabs, TabList, TabPanels, TabPanel, Tab } from "@chakra-ui/react";
+import { Box, Flex, Text, VStack, HStack, Spinner, Table, Thead, Tbody, Tr, Th, Td, IconButton, Tooltip, Badge, TabPanels, TabPanel } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
 import { useTranslation } from "react-i18next";
@@ -44,7 +45,7 @@ export default function StartupManagerPage() {
   const { t } = useTranslation();
   const toast = useDynamicIsland("rocket");
   const { liquidGlassEnabled } = useBackground();
-  const { config: themeConfig, getContrastTextColor } = useThemeColor();
+  const { config: themeConfig } = useThemeColor();
 
   const headingColor = cm("gray.900", "#ffffff");
   const subTextColor = cm("gray.500", "#ffffff");
@@ -55,7 +56,6 @@ export default function StartupManagerPage() {
   const deleteColor = cm("red.500", "red.400");
   const enableColor = cm("teal.600", "teal.300");
   const serviceAdminHintColor = cm("orange.600", "orange.300");
-  const tabTextColor = getContrastTextColor();
 
   const [items, setItems] = useState<StartupItem[]>([]);
   const [isScanning, setIsScanning] = useState(false);
@@ -267,29 +267,15 @@ export default function StartupManagerPage() {
     <VStack align="stretch" spacing={6} pt={8}>
       <PageHeader title={t("optimization.startupManager.title")} mb={6} />
 
-        <Tabs variant="soft-rounded" isLazy>
-        <TabList>
-          <Tab
-            fontSize="sm"
-            _selected={{
-              bg: themeConfig.primaryColor,
-              color: tabTextColor,
-              boxShadow: `0 2px 14px -3px ${themeConfig.primaryColor}66`,
-            }}
-          >
+        <IslandTabs isLazy>
+        <IslandTabList>
+          <IslandTab>
             {t("optimization.startupManager.tabStartupItems")}
-          </Tab>
-          <Tab
-            fontSize="sm"
-            _selected={{
-              bg: themeConfig.primaryColor,
-              color: tabTextColor,
-              boxShadow: `0 2px 14px -3px ${themeConfig.primaryColor}66`,
-            }}
-          >
+          </IslandTab>
+          <IslandTab>
             {t("optimization.startupManager.tabServices")}
-          </Tab>
-        </TabList>
+          </IslandTab>
+        </IslandTabList>
 
         <TabPanels pt={4}>
           <TabPanel px={0}>
@@ -600,7 +586,7 @@ export default function StartupManagerPage() {
       )}
           </TabPanel>
         </TabPanels>
-      </Tabs>
+      </IslandTabs>
     </VStack>
   );
 

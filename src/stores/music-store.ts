@@ -22,7 +22,7 @@ import type {
 } from "@/types/music";
 import { buildKaraokeLines } from "@/lib/karaoke-lyrics";
 import { store } from "@/lib/store";
-import { ensureAudioContextActive } from "@/lib/audio-spectrum";
+import { volumeToGain, clampVolume } from "@/lib/volume";
 
 /** 汽水签名依赖探测/下载接口（对应 Rust 端 QishuiDepsStatus） */
 interface QishuiDepsStatusPayload {
@@ -661,6 +661,30 @@ async function getProxyAudioUrl(rawUrl: string, proxyPort: number): Promise<stri
   return `http://127.0.0.1:${proxyPort}/audio?url=${encodeURIComponent(rawUrl)}`;
 }
 
+/** 传给 Rust 播放内核的曲目元信息（只用于 UI 快照） */
+function songMeta(song: Song) {
+  return {
+    id: song.id,
+    name: song.name,
+    artist: song.artist,
+    cover: song.cover || "",
+    provider: song.provider,
+    durationMs: song.duration || 0,
+  };
+}
+
+/** file:///C:/xx/yy.flac → C://xx//yy.flac（汽水解密产物走文件源，不经过 asset 协议） */
+function fileUrlToPath(raw: string): string {
+  let p = raw.slice("file://".length);
+  try {
+    p = decodeURIComponent(p);
+  } catch {
+    // 保留原样
+  }
+  if (p.startsWith("/")) p = p.slice(1);
+  return p.replace(/\//g, "\\");
+}
+
 export function coverProxyUrl(url: string, proxyPort: number): string {
   if (!url) return "";
   if (url.startsWith("data:") || url.startsWith("blob:")) return url;
@@ -805,44 +829,21 @@ const MAX_PLAY_QUEUE = 2000;
 
 let playSongSeq = 0;
 
-// ── 播放/暂停音量缓入缓出 ──
-// 进度按已流逝时间计算：定时器被后台节流时只会跳变到终点，不会卡在半途
-const VOLUME_FADE_MS = 350;
-const VOLUME_FADE_TICK_MS = 16;
-let volumeFadeTimer: ReturnType<typeof setInterval> | null = null;
-let volumeFadeSeq = 0;
-// 当前渐变是否为「渐出后暂停」：渐出中途调音量时需立即补上暂停，避免"已暂停"状态下仍出声
-let volumeFadeIsPause = false;
+// seek 会重建输出流（~30ms），拖动进度条时不能每个事件都发一次
+let seekTimer: ReturnType<typeof setTimeout> | null = null;
 
-function cancelVolumeFade() {
-  volumeFadeSeq++;
-  if (volumeFadeTimer) {
-    clearInterval(volumeFadeTimer);
-    volumeFadeTimer = null;
-  }
-}
+// ── 音量持久化防抖 ──
+// 拖动音量条时每次 input 都会触发 setVolume，直接 set+save 等于每帧写一次盘；
+// 这里只延迟落盘，界面与 audio 音量仍然实时生效。
+const VOLUME_PERSIST_DEBOUNCE_MS = 200;
+let volumePersistTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** 音量从当前值渐变到 to（smoothstep 缓入缓出曲线），结束时回调 onDone（如渐出后 pause） */
-function startVolumeFade(audio: HTMLAudioElement, to: number, onDone?: () => void) {
-  cancelVolumeFade();
-  const seq = ++volumeFadeSeq;
-  const from = audio.volume;
-  const start = performance.now();
-  volumeFadeTimer = setInterval(() => {
-    if (seq !== volumeFadeSeq) {
-      clearInterval(volumeFadeTimer!);
-      volumeFadeTimer = null;
-      return;
-    }
-    const t = Math.min(1, (performance.now() - start) / VOLUME_FADE_MS);
-    const eased = t * t * (3 - 2 * t);
-    audio.volume = from + (to - from) * eased;
-    if (t >= 1) {
-      clearInterval(volumeFadeTimer!);
-      volumeFadeTimer = null;
-      onDone?.();
-    }
-  }, VOLUME_FADE_TICK_MS);
+function persistVolume(level: number) {
+  if (volumePersistTimer) clearTimeout(volumePersistTimer);
+  volumePersistTimer = setTimeout(() => {
+    volumePersistTimer = null;
+    getStore().then((s) => s.set("volume", level).then(() => s.save()));
+  }, VOLUME_PERSIST_DEBOUNCE_MS);
 }
 
 // 播放历史上限：防止长期运行内存无限增长
@@ -1304,7 +1305,6 @@ export const useMusicStore = create<MusicState>((set, get) => ({
             get().nextTrack();
             break;
           case "stop":
-            cancelVolumeFade();
             get().audioRef?.pause();
             // 直接暂停不经过缓出，需立即推送桌面歌词暂停态，否则副窗口会持续插值漂移
             if (get().desktopLyricsVisible) {
@@ -1777,16 +1777,11 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     const audio = state.audioRef;
     if (!audio) return;
 
-    // 用户手势内激活 AudioContext（点击播放歌曲；音域回响真实频谱依赖）
-    void ensureAudioContextActive();
-
     // 立即停止当前播放，防止旧歌在新 URL 获取期间播完并触发 ended → nextTrack 竞态
     // 同时递增序列号，使任何正在飞行中的 playSong 调用被忽略
     const mySeq = ++playSongSeq;
     // 取消进行中的音量渐变，防止旧定时器在切歌后拉低新歌音量甚至误暂停
-    cancelVolumeFade();
     audio.pause();
-    audio.src = "";
 
     // 设置播放队列
     if (queue) {
@@ -1833,7 +1828,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     }
 
     try {
-      // ── 本地歌曲：直接播放本地文件，无需获取网络 URL ──
+      // ── 本地歌曲：Rust 原生播放 ──
       if (song.provider === "local") {
         const localPath = song._localPath || song.hash;
         if (!localPath) {
@@ -1841,21 +1836,21 @@ export const useMusicStore = create<MusicState>((set, get) => ({
           return;
         }
         if (mySeq !== playSongSeq) return;
-        const audioUrl = convertFileSrc(localPath);
-        audio.src = audioUrl;
-        audio.volume = state.volume;
         try {
-          await audio.play();
+          // 引擎音量独立于 store，开播前对齐
+          await invoke("music_set_volume", { level: state.volume }).catch(() => {});
+          await invoke("music_play_file", { path: localPath, meta: songMeta(song) });
           if (mySeq !== playSongSeq) return;
           set({ isPlaying: true, currentQuality: "本地", currentBitrate: 0 });
-          pushSmtc(true);
           recordPlayHistory(song, !!opts?.fromHistory);
         } catch (err) {
-          if (mySeq !== playSongSeq) return;
-          console.error("Play local song failed:", err);
+          console.error("Rust playback failed:", err);
           set({
             isPlaying: false,
-            musicToast: { type: "warning", message: "无法播放该本地音频文件，请检查格式是否受支持" },
+            musicToast: {
+              type: "warning",
+              message: "无法播放该本地音频文件，请检查格式是否受支持",
+            },
           });
         }
         return;
@@ -1934,13 +1929,17 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         return;
       }
 
-      const audioUrl = await getProxyAudioUrl(result.url, state.proxyPort);
-
-      if (mySeq !== playSongSeq) return;
-
-      audio.src = audioUrl;
-      audio.volume = state.volume;
-      await audio.play();
+      // 汽水解密产物落在本地临时目录，直接走文件源；其余走代理 URL 流式播放
+      if (result.url.startsWith("file://")) {
+        await invoke("music_play_file", {
+          path: fileUrlToPath(result.url),
+          meta: songMeta(song),
+        });
+      } else {
+        const audioUrl = await getProxyAudioUrl(result.url, state.proxyPort);
+        if (mySeq !== playSongSeq) return;
+        await invoke("music_play_url", { url: audioUrl, meta: songMeta(song) });
+      }
 
       if (mySeq !== playSongSeq) return;
 
@@ -2033,129 +2032,18 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   setQueuePanelOpen: (open) => set({ queuePanelOpen: open }),
 
   togglePlay: async () => {
-    const { audioRef, isPlaying } = get();
+    const { audioRef } = get();
     if (!audioRef) return;
-    if (isPlaying) {
-      // 缓出：UI 立即翻转为暂停态，音量渐弱结束后才真正 pause；
-      // 渐弱期间再次点播放会取消本次渐变并从当前音量继续渐入
-      volumeFadeIsPause = true;
-      startVolumeFade(audioRef, 0, () => {
-        audioRef.pause();
-        volumeFadeIsPause = false;
-        // 恢复音量，避免未走渐入的播放路径（如单曲循环重播）静音
-        audioRef.volume = useMusicStore.getState().volume;
-        // 真正暂停后才推送桌面歌词暂停态（缓出期间歌词继续跟随音乐）
-        if (get().desktopLyricsVisible) {
-          emit("desktop-lyrics:state", { isPlaying: false, playMode: get().playMode, volume: get().volume });
-        }
-      });
-      set({ isPlaying: false });
-      pushSmtc(true);
-      // 桌面歌词状态延迟到真正暂停时才推送 isPlaying:false：
-      // 缓出期间副窗口保持插值与逐字填充，歌词跟随渐弱的音乐（时间校正如常）
-    } else {
-      // 用户手势内激活 AudioContext：音域回响真实频谱依赖它（resume 成功后才接管 audio）
-      void ensureAudioContextActive();
-      // 从暂停恢复：从 0 渐入；渐出中途恢复：从当前音量继续渐入
-      if (audioRef.paused) audioRef.volume = 0;
-      volumeFadeIsPause = false;
-      try {
-        await audioRef.play();
-        startVolumeFade(audioRef, get().volume);
-        set({ isPlaying: true });
-        pushSmtc(true);
-        if (get().desktopLyricsVisible) {
-          emit("desktop-lyrics:state", { isPlaying: true, playMode: get().playMode, volume: get().volume });
-        }
-      } catch {
-        // 播放失败，URL 可能已过期，尝试重新获取
-        cancelVolumeFade();
-        audioRef.volume = get().volume;
-        const state = get();
-        const song = state.currentSong;
-        if (song) {
-          const savedTime = audioRef.currentTime;
-          // 本地歌曲：直接重设 src 重试
-          if (song.provider === "local") {
-            const localPath = song._localPath || song.hash;
-            if (localPath) {
-              audioRef.src = convertFileSrc(localPath);
-              audioRef.currentTime = savedTime;
-              try {
-                await audioRef.play();
-                set({ isPlaying: true });
-                if (get().desktopLyricsVisible) {
-                  emit("desktop-lyrics:state", { isPlaying: true, playMode: get().playMode, volume: get().volume });
-                }
-                return;
-              } catch {}
-            }
-            set({ isPlaying: false });
-            if (get().desktopLyricsVisible) {
-              emit("desktop-lyrics:state", { isPlaying: false, playMode: get().playMode, volume: get().volume });
-            }
-            return;
-          }
-          try {
-            const result = song.provider === "kugou"
-              ? await invoke<SongUrlResult>("kugou_song_url", {
-                  hash: song.hash || song.id,
-                  albumId: song.album_id,
-                  albumAudioId: song.album_audio_id,
-                  quality: state.playbackQuality,
-                  hqHash: song.hq_hash,
-                  sqHash: song.sq_hash,
-                  resHash: song.res_hash,
-                })
-              : song.provider === "qqmusic"
-              ? await invoke<SongUrlResult>("qq_song_url", {
-                  mid: song.mid || song.id,
-                  mediaMid: song.media_mid,
-                  quality: state.playbackQuality,
-                })
-              : song.provider === "migu"
-              ? await invoke<SongUrlResult>("migu_song_url", {
-                  contentId: song.content_id || song.id,
-                  copyrightId: song.id,
-                  quality: state.playbackQuality,
-                })
-              : song.provider === "qishui"
-              ? await invoke<SongUrlResult>("qishui_song_url", {
-                  id: song.id,
-                  quality: state.playbackQuality,
-                })
-              : await invoke<SongUrlResult>("music_song_url", {
-                  id: song.id,
-                  quality: state.playbackQuality,
-                });
-            if (result.playable && result.url) {
-              const audioUrl = await getProxyAudioUrl(result.url, state.proxyPort);
-              audioRef.src = audioUrl;
-              audioRef.currentTime = savedTime;
-              await audioRef.play();
-              set({ isPlaying: true });
-              return;
-            }
-          } catch {}
-        }
-        set({ isPlaying: false });
-        if (get().desktopLyricsVisible) {
-          emit("desktop-lyrics:state", { isPlaying: false, playMode: get().playMode, volume: get().volume });
-        }
-      }
-    }
+    // 播放状态由 music:state 事件回填，这里只下发意图
+    await invoke("music_toggle").catch(() => {});
   },
 
   closePlayback: () => {
     const state = get();
-    // 取消进行中的音量渐变，防止残留定时器在清空后拉低音量
-    cancelVolumeFade();
+    void invoke("music_stop").catch(() => {});
     if (state.audioRef) {
       state.audioRef.pause();
-      state.audioRef.src = "";
       state.audioRef.currentTime = 0;
-      // 清空后恢复音量，避免下次播放时音量被渐变置 0
-      state.audioRef.volume = state.volume;
     }
     lastPlayedSong = null;
     set({
@@ -2189,7 +2077,8 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     if (playMode === "one") {
       if (audioRef) {
         audioRef.currentTime = 0;
-        audioRef.play().catch(() => {});
+        void invoke("music_seek", { positionMs: 0 }).catch(() => {});
+        void invoke("music_resume").catch(() => {});
       }
       return;
     }
@@ -2267,17 +2156,19 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   },
 
   seekTo: (time) => {
-    const { audioRef, isPlaying } = get();
-    if (audioRef) {
-      audioRef.currentTime = time;
-      set({ currentTime: time });
-      pushSmtc(true);
-      // 在线音频 seek 后需要重新缓冲，浏览器可能自动暂停
-      // 如果之前是在播放状态，确保 seek 后继续播放
-      if (isPlaying) {
-        audioRef.play().catch(() => {});
-      }
-    }
+    const { audioRef } = get();
+    if (!audioRef) return;
+    // 先把 UI 位置顶上去（facade 的 currentTime 是插值 getter，写它就是重设基准）
+    audioRef.currentTime = time;
+    set({ currentTime: time });
+    // seek 会重建输出流（~30ms），拖动进度条时只发最后一次
+    if (seekTimer) clearTimeout(seekTimer);
+    seekTimer = setTimeout(() => {
+      seekTimer = null;
+      void invoke("music_seek", {
+        positionMs: Math.max(0, Math.round(time * 1000)),
+      }).catch(() => {});
+    }, 80);
   },
 
   // 外部客户端控制（SMTC 会话，供灵动岛在接管外部播放时使用）
@@ -2295,22 +2186,15 @@ export const useMusicStore = create<MusicState>((set, get) => ({
 
   setVolume: (v) => {
     const { audioRef, prevVolume } = get();
-    if (audioRef) {
-      if (volumeFadeTimer && volumeFadeIsPause && !audioRef.paused) {
-        // 渐出暂停中途调音量：视为放弃渐出，立即暂停并应用新音量
-        cancelVolumeFade();
-        audioRef.pause();
-      } else {
-        // 渐入中途/无渐变：直接应用新音量
-        cancelVolumeFade();
-      }
-      audioRef.volume = v;
-    }
-    set({ volume: v, prevVolume: v > 0 ? v : prevVolume });
-    getStore().then((s) => s.set("volume", v).then(() => s.save()));
+    const level = clampVolume(v);
+    // 增益在 Rust 侧按同一条平方曲线换算，这里同步下发
+    void invoke("music_set_volume", { level }).catch(() => {});
+    if (audioRef) audioRef.volume = volumeToGain(level);
+    set({ volume: level, prevVolume: level > 0 ? level : prevVolume });
+    persistVolume(level);
     // 桌面歌词可见时回推音量，保持调节条状态同步
     if (get().desktopLyricsVisible) {
-      emit("desktop-lyrics:state", { isPlaying: get().isPlaying, playMode: get().playMode, volume: v });
+      emit("desktop-lyrics:state", { isPlaying: get().isPlaying, playMode: get().playMode, volume: level });
     }
   },
 
@@ -2379,7 +2263,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     set({ playbackQuality: quality });
     getStore().then((s) => s.set("quality", quality).then(() => s.save()));
 
-    if (state.currentSong && state.audioRef && state.audioRef.src) {
+    if (state.currentSong && state.audioRef) {
       try {
         const song = state.currentSong;
         const result = song.provider === "kugou"
@@ -2416,10 +2300,20 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         if (result.playable && result.url) {
           const resumeAt = state.audioRef.currentTime;
           const wasPlaying = state.isPlaying;
-          const audioUrl = await getProxyAudioUrl(result.url, state.proxyPort);
-          state.audioRef.src = audioUrl;
-          state.audioRef.currentTime = resumeAt;
-          if (wasPlaying) state.audioRef.play().catch(() => {});
+          if (result.url.startsWith("file://")) {
+            await invoke("music_play_file", {
+              path: fileUrlToPath(result.url),
+              meta: songMeta(song),
+            });
+          } else {
+            const audioUrl = await getProxyAudioUrl(result.url, state.proxyPort);
+            await invoke("music_play_url", { url: audioUrl, meta: songMeta(song) });
+          }
+          // 换源后回到原来的位置；原来暂停就再暂停
+          await invoke("music_seek", {
+            positionMs: Math.max(0, Math.round(resumeAt * 1000)),
+          }).catch(() => {});
+          if (!wasPlaying) await invoke("music_pause").catch(() => {});
           set({ currentQuality: qualityLabel(result.quality), currentBitrate: result.br });
         }
       } catch (e) {

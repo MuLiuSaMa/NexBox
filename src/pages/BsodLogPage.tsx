@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { Box, Text, VStack, HStack, SimpleGrid, IconButton, Button, Badge, Spinner, Tooltip, Tabs, TabList, Tab, TabPanels, TabPanel, Table, Thead, Tbody, Tr, Th, Td, useClipboard, useToast, Collapse } from "@chakra-ui/react";
+import { Box, Text, VStack, HStack, SimpleGrid, IconButton, Button, Badge, Spinner, Tooltip, TabPanels, TabPanel, Table, Thead, Tbody, Tr, Th, Td, useClipboard, useToast, Collapse } from "@chakra-ui/react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,7 +16,7 @@ import {
 import { PageHeader } from "@/components/special/page-header";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { useThemeColor } from "@/contexts/theme-color-context";
-import { hexToRgba } from "@/lib/color-utils";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 
 import { useColorValue } from "@/hooks/use-color-value";
 // ---------------------------------------------------------------------------
@@ -364,9 +364,7 @@ function FindingCard({ f, index }: { f: Finding; index: number }) {
 export default function BsodLogPage() {
   const cm = useColorValue();
   const { t } = useTranslation();
-  const { getActiveColor, config: themeConfig, getContrastTextColor } = useThemeColor();
-  const themeColorHex = themeConfig.primaryColor;
-  const themeColorRgba = (opacity: number) => hexToRgba(themeColorHex, opacity);
+  const { getActiveColor } = useThemeColor();
   const headingColor = cm("gray.800", "#ffffff");
   const subTextColor = cm("gray.500", "#ffffff");
 
@@ -465,14 +463,14 @@ export default function BsodLogPage() {
             </VStack>
           </LiquidGlassCard>
 
-          <Tabs isFitted variant="soft-rounded" colorScheme="telegram">
-            <TabList mb={4} gap={2} flexWrap="wrap">
-              <BsodTab label={t("bsodLog.tabs.overview")} themeColorHex={themeColorHex} themeColorRgba={themeColorRgba} contrastColor={getContrastTextColor()} />
-              <BsodTab label={`${t("bsodLog.tabs.crashes")} (${data.crashes.length})`} themeColorHex={themeColorHex} themeColorRgba={themeColorRgba} contrastColor={getContrastTextColor()} />
-              <BsodTab label={`${t("bsodLog.tabs.findings")} (${data.findings.length})`} themeColorHex={themeColorHex} themeColorRgba={themeColorRgba} contrastColor={getContrastTextColor()} />
-              <BsodTab label={`${t("bsodLog.tabs.events")} (${data.events.length})`} themeColorHex={themeColorHex} themeColorRgba={themeColorRgba} contrastColor={getContrastTextColor()} />
-              <BsodTab label={`${t("bsodLog.tabs.dumps")} (${data.dumps.length})`} themeColorHex={themeColorHex} themeColorRgba={themeColorRgba} contrastColor={getContrastTextColor()} />
-            </TabList>
+          <IslandTabs>
+            <IslandTabList mb={4}>
+              <IslandTab>{t("bsodLog.tabs.overview")}</IslandTab>
+              <IslandTab>{`${t("bsodLog.tabs.crashes")} (${data.crashes.length})`}</IslandTab>
+              <IslandTab>{`${t("bsodLog.tabs.findings")} (${data.findings.length})`}</IslandTab>
+              <IslandTab>{`${t("bsodLog.tabs.events")} (${data.events.length})`}</IslandTab>
+              <IslandTab>{`${t("bsodLog.tabs.dumps")} (${data.dumps.length})`}</IslandTab>
+            </IslandTabList>
             <TabPanels>
               {/* ---- 概览 ---- */}
               <TabPanel px={0}>
@@ -637,42 +635,9 @@ export default function BsodLogPage() {
                 )}
               </TabPanel>
             </TabPanels>
-          </Tabs>
+          </IslandTabs>
         </VStack>
       )}
     </Box>
-  );
-}
-
-function BsodTab({
-  label,
-  themeColorHex,
-  themeColorRgba,
-  contrastColor,
-}: {
-  label: string;
-  themeColorHex: string;
-  themeColorRgba: (opacity: number) => string;
-  contrastColor: string;
-}) {
-  return (
-    <Tab
-      _selected={{
-        bg: themeColorHex,
-        color: contrastColor,
-        boxShadow: `0 2px 14px -3px ${themeColorRgba(0.5)}`,
-        // 悬停已选中的胶囊时保持实心主题色，避免被下面的半透明 hover 底色冲淡成「透明」
-        _hover: { bg: themeColorHex },
-      }}
-      _hover={{ bg: themeColorRgba(0.15) }}
-      borderRadius="full"
-      data-corner="round"
-      fontWeight="600"
-      fontSize="sm"
-      px={5}
-      py={1.5}
-    >
-      {label}
-    </Tab>
   );
 }

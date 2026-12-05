@@ -21,6 +21,7 @@ import {
   Zap,
   HardDrive,
   MemoryStick,
+  CircuitBoard,
   Wifi,
   Key,
   Fan,
@@ -82,6 +83,7 @@ interface HardwareData {
   gpu_memory_clock: number | null;
   memory_usage: number | null;
   ssd_temp: number | null;
+  motherboard_temp: number | null;
   delta_password: string | null;
   game_ping: number | null;
   gpu_vram_used: number | null;
@@ -114,6 +116,7 @@ const ITEM_ICONS: Record<string, LucideIcon> = {
   gpu_memory_clock: Monitor,
   memory_usage: MemoryStick,
   ssd_temp: HardDrive,
+  motherboard_temp: CircuitBoard,
   game_ping: Wifi,
   delta_password: Key,
   net_down: Download,
@@ -141,6 +144,7 @@ const DEFAULT_DISPLAY_ITEMS: DisplayItemConfig[] = [
   { id: "gpu_voltage", label: "GPU电压", enabled: false },
   { id: "gpu_vram", label: "GPU显存占用", enabled: false },
   { id: "gpu_memory_clock", label: "GPU显存频率", enabled: false },
+  { id: "motherboard_temp", label: "主板温度", enabled: false },
   { id: "memory_usage", label: "内存占用", enabled: true },
   { id: "ssd_temp", label: "硬盘温度", enabled: false },
   { id: "game_ping", label: "游戏延迟", enabled: false },
@@ -207,6 +211,8 @@ function getItemValue(item: DisplayItemConfig, data: HardwareData | null): strin
       return data.gpu_memory_clock != null ? `${data.gpu_memory_clock}MHz` : "--";
     case "memory_usage":
       return data.memory_usage != null ? `${data.memory_usage.toFixed(1)}%` : "--";
+    case "motherboard_temp":
+      return data.motherboard_temp != null ? `${data.motherboard_temp.toFixed(0)}°C` : "--";
     case "ssd_temp":
       return data.ssd_temp != null ? `${data.ssd_temp.toFixed(0)}°C` : "--";
     case "game_ping":
@@ -335,7 +341,10 @@ export default function VerticalOverlayPage() {
 
   // 每秒刷新（驱动时间显示）
   useEffect(() => {
-    const timer = setInterval(() => setTick((t) => t + 1), 1000);
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      setTick((t) => t + 1);
+    }, 1000);
     return () => clearInterval(timer);
   }, []);
 

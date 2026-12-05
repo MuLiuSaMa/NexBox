@@ -13,9 +13,10 @@ import {
   Badge,
   Icon,
   IconButton,
-  SimpleGrid,
   Input,
   Checkbox,
+  TabPanels,
+  TabPanel,
   Modal,
   ModalOverlay,
   ModalContent,
@@ -26,6 +27,7 @@ import {
   useDisclosure,
 } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -95,6 +97,7 @@ interface HardwareData {
   gpu_memory_clock: number | null;
   memory_usage: number | null;
   ssd_temp: number | null;
+  motherboard_temp: number | null;
   delta_password: string | null;
   game_ping: number | null;
   gpu_vram_used: number | null;
@@ -122,6 +125,7 @@ const DEFAULT_DISPLAY_ITEMS: DisplayItems = [
   { id: "gpu_voltage", label: "GPU电压", enabled: false },
   { id: "gpu_vram", label: "GPU显存占用", enabled: false },
   { id: "gpu_memory_clock", label: "GPU显存频率", enabled: false },
+  { id: "motherboard_temp", label: "主板温度", enabled: false },
   { id: "memory_usage", label: "内存占用", enabled: true },
   { id: "ssd_temp", label: "硬盘温度", enabled: false },
   { id: "game_ping", label: "游戏延迟", enabled: false },
@@ -140,6 +144,19 @@ const DEFAULT_SETTINGS: OverlaySettings = {
   item_width: 130,
   font_color: "#ffffff",
 };
+
+const ITEM_CATEGORIES = [
+  { id: "fps", label: "FPS", ids: ["fps", "fps_1low", "fps_01low"] },
+  { id: "cpu", label: "CPU", ids: ["cpu_temp", "cpu_usage", "cpu_fan_speed", "cpu_clock", "cpu_voltage", "cpu_power"] },
+  { id: "gpu", label: "GPU", ids: ["gpu_temp", "gpu_usage", "gpu_fan_speed", "gpu_power", "gpu_clock", "gpu_voltage", "gpu_vram", "gpu_memory_clock"] },
+  { id: "memory", label: "内存·主板·存储", ids: ["memory_usage", "motherboard_temp", "ssd_temp"] },
+  { id: "network", label: "网络", ids: ["net_down", "net_up", "game_ping"] },
+  { id: "other", label: "其他", ids: ["time", "delta_password"] },
+  { id: "custom", label: "自定义", ids: [] },
+];
+
+const categoryOf = (id: string) =>
+  ITEM_CATEGORIES.find((category) => category.ids.includes(id))?.id ?? "other";
 
 const BUILTIN_CHINESE_FONTS = [
   "Microsoft YaHei",
@@ -305,6 +322,7 @@ export default function OverlayPanelPage() {
     gpu_memory_clock: null,
     memory_usage: null,
     ssd_temp: null,
+    motherboard_temp: null,
     delta_password: null,
     game_ping: null,
     gpu_vram_used: null,
@@ -317,6 +335,7 @@ export default function OverlayPanelPage() {
   const [, setIsNvidia] = useState(true);
   const [isDragMode, setIsDragMode] = useState(false);
   const [autoApplyOnStartup, setAutoApplyOnStartup] = useState(false);
+  const [categoryIndex, setCategoryIndex] = useState(0);
 
   const [availableMaps, setAvailableMaps] = useState<string[]>([]);
   const [selectedMaps, setSelectedMaps] = useState<string[]>([]);
@@ -367,6 +386,7 @@ export default function OverlayPanelPage() {
   useEffect(() => {
     let requestId = 0;
     const interval = setInterval(() => {
+      if (document.hidden) return;
       const currentRequestId = ++requestId;
       loadHardwareData(currentRequestId);
     }, 1000);
@@ -406,6 +426,7 @@ export default function OverlayPanelPage() {
           gpu_memory_clock: data.gpu_memory_clock ?? prev.gpu_memory_clock,
           memory_usage: data.memory_usage ?? prev.memory_usage,
           ssd_temp: data.ssd_temp ?? prev.ssd_temp,
+          motherboard_temp: data.motherboard_temp ?? prev.motherboard_temp,
           delta_password: data.delta_password ?? prev.delta_password,
           game_ping: data.game_ping ?? prev.game_ping,
           gpu_vram_used: data.gpu_vram_used ?? prev.gpu_vram_used,
@@ -604,6 +625,15 @@ export default function OverlayPanelPage() {
     saveOverlaySettings(newSettings);
   }, [settings, saveOverlaySettings]);
 
+  // 分类内拖拽：把新顺序写回该项在全局列表中原先占据的位置，其他分类的顺序不受影响
+  const reorderCategoryItems = (newOrder: DisplayItems) => {
+    const ids = new Set(newOrder.map((item) => item.id));
+    let cursor = 0;
+    reorderDisplayItems(
+      settings.display_items.map((item) => (ids.has(item.id) ? newOrder[cursor++] : item))
+    );
+  };
+
   const updateSetting = <K extends keyof OverlaySettings>(
     key: K,
     value: OverlaySettings[K]
@@ -783,53 +813,62 @@ export default function OverlayPanelPage() {
         </SettingCard>
 
         <SettingCard title={t("overlayPanel.displayItems") || "显示项"}>
-          <SimpleGrid columns={2} spacing={4}>
-            <Box>
-              <Text fontSize="sm" fontWeight="medium" mb={2} color={subTextColor}>
-                {t("overlayPanel.hardwareMonitor") || "硬件监控"} (拖拽排序)
-              </Text>
-              <DraggableDisplayItems
-                items={settings.display_items}
-                onReorder={reorderDisplayItems}
-                onToggle={updateDisplayItem}
-                disabledItems={[]}
-                onDeltaPasswordSettings={openMapSettings}
-              />
-            </Box>
-
-            <Box>
-              <Text fontSize="sm" fontWeight="medium" mb={2} color={subTextColor}>
-                {t("overlayPanel.custom") || "自定义"}
-              </Text>
-              <VStack align="stretch" spacing={2}>
-                {settings.custom_items.length === 0 ? (
-                  <Text fontSize="sm" color="gray.500" fontStyle="italic">
-                    暂无自定义项，点击下方按钮添加
-                  </Text>
-                ) : (
-                  settings.custom_items.map((item) => (
-                    <CustomItemCard
-                      key={item.id}
-                      item={item}
-                      onUpdate={updateCustomItem}
-                      onRemove={removeCustomItem}
-                    />
-                  ))
-                )}
-                <Button
-                  leftIcon={<Plus size={16} />}
-                  size="sm"
-                  variant="outline"
-                  color={getActiveColor()}
-                  borderColor={getActiveColor()}
-                  onClick={addCustomItem}
-                  mt={1}
-                >
-                  {t("overlayPanel.addCustomItem") || "添加自定义项"}
-                </Button>
-              </VStack>
-            </Box>
-          </SimpleGrid>
+          <IslandTabs index={categoryIndex} onChange={setCategoryIndex}>
+            <IslandTabList framed={false}>
+              {ITEM_CATEGORIES.map((category) => (
+                <IslandTab key={category.id}>{category.label}</IslandTab>
+              ))}
+            </IslandTabList>
+            <TabPanels>
+              {ITEM_CATEGORIES.map((category) => (
+                <TabPanel key={category.id} px={0}>
+                  {category.id === "custom" ? (
+                    <VStack align="stretch" spacing={2}>
+                      {settings.custom_items.length === 0 ? (
+                        <Text fontSize="sm" color="gray.500" fontStyle="italic">
+                          暂无自定义项，点击下方按钮添加
+                        </Text>
+                      ) : (
+                        settings.custom_items.map((item) => (
+                          <CustomItemCard
+                            key={item.id}
+                            item={item}
+                            onUpdate={updateCustomItem}
+                            onRemove={removeCustomItem}
+                          />
+                        ))
+                      )}
+                      <Button
+                        leftIcon={<Plus size={16} />}
+                        size="sm"
+                        variant="outline"
+                        color={getActiveColor()}
+                        borderColor={getActiveColor()}
+                        onClick={addCustomItem}
+                        mt={1}
+                      >
+                        {t("overlayPanel.addCustomItem") || "添加自定义项"}
+                      </Button>
+                    </VStack>
+                  ) : (
+                    <>
+                      <Text fontSize="sm" fontWeight="medium" mb={2} color={subTextColor}>
+                        拖拽排序
+                      </Text>
+                      <DraggableDisplayItems
+                        items={settings.display_items.filter((item) => categoryOf(item.id) === category.id)}
+                        onReorder={reorderCategoryItems}
+                        onToggle={updateDisplayItem}
+                        disabledItems={[]}
+                        onDeltaPasswordSettings={openMapSettings}
+                        totalEnabledCount={settings.display_items.filter((item) => item.enabled).length}
+                      />
+                    </>
+                  )}
+                </TabPanel>
+              ))}
+            </TabPanels>
+          </IslandTabs>
         </SettingCard>
 
         <SettingCard title={t("overlayPanel.appearance") || "外观设置"}>

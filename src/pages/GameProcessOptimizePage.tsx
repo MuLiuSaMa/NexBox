@@ -811,7 +811,10 @@ export default function GameProcessOptimizePage() {
       }
     };
     loadStatus();
-    const interval = window.setInterval(loadStatus, 3000);
+    const interval = window.setInterval(() => {
+      if (document.hidden) return;
+      loadStatus();
+    }, 3000);
     return () => window.clearInterval(interval);
   }, []);
 

@@ -1,5 +1,6 @@
 import { Routes, Route, useLocation, Navigate } from "react-router-dom";
 import { Box } from "@chakra-ui/react";
+import { startPerformanceStore } from "./lib/performance-store";
 import { MainLayout } from "./components/ui/main-layout";
 import HomePage from "./pages/HomePage";
 import HardwarePage from "./pages/HardwarePage";
@@ -62,6 +63,7 @@ import ScreenTestPage from "./pages/ScreenTestPage";
 import BsodLogPage from "./pages/BsodLogPage";
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useNavigate } from "react-router-dom";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
 import { store } from "@/lib/store";
@@ -72,7 +74,6 @@ import { SplashScreen } from "./components/SplashScreen";
 import { StartupAdModal } from "./components/ads/startup-ad-popup";
 import { useAds } from "./hooks/use-ads";
 import { useAppStartup } from "./contexts/app-startup-context";
-import { MusicProvider } from "./contexts/music-context";
 import MusicPage from "./pages/MusicPage";
 import { ImportantAnnouncementModal } from "./components/ImportantAnnouncementModal";
 import { StarPromptModal } from "./components/StarPromptModal";
@@ -139,9 +140,17 @@ function App() {
   const { isStartupComplete } = useAppStartup();
   const location = useLocation();
 
+  // 性能数据从进入软件就开始采集，切换页面/页签不丢历史曲线
+  useEffect(() => {
+    if (getCurrentWindow().label !== "main") return;
+    startPerformanceStore();
+  }, []);
+
   // 开机自启(--autostart)模式：后端已离屏预热加载本窗口，前端初始化完成后隐藏到托盘，
   // 复用 minimize_to_tray 正确更新后端可见性并触发 EcoQoS。
+  // 仅主窗口：独立窗口（悬浮框/灵动岛/歌词等）也会挂载 App，绝不能改主窗口可见性
   useEffect(() => {
+    if (getCurrentWindow().label !== "main") return;
     (async () => {
       try {
         const autostart = await invoke<boolean>("is_autostart_mode");
@@ -186,13 +195,11 @@ function App() {
   }
 
   return (
-    <MusicProvider>
-      <>
-        <StartupPageRedirect />
-        {!isStartupComplete && <SplashScreen />}
-        {isStartupComplete && <StartupAdHost />}
-        {/* <MiniMusicPlayer /> */}
-        <MainLayout>
+    <>
+      <StartupPageRedirect />
+      {!isStartupComplete && <SplashScreen />}
+      {isStartupComplete && <StartupAdHost />}
+      <MainLayout>
           {/* 主页常驻挂载：路由切换只隐藏、不卸载，避免每次回到主页重新加载硬件信息与快捷启动 */}
           <Box display={location.pathname === "/" ? "block" : "none"}>
             <HomePage />
@@ -548,7 +555,6 @@ function App() {
         <AccelIslandBridge />
         <IslandRemoteBridge />
       </>
-    </MusicProvider>
   );
 }
 

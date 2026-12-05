@@ -2,7 +2,7 @@ import { Box, HStack, Text, Switch, useColorModeValue, Icon, Button, IconButton,
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { hexToRgba } from "@/lib/color-utils";
-import { GripVertical, Cpu, Thermometer, Activity, HardDrive, Key, Gauge, Fan, Zap, Clock, Download, Settings } from "lucide-react";
+import { GripVertical, Cpu, Thermometer, Activity, HardDrive, Key, Gauge, Fan, Zap, Clock, Download, Settings, CircuitBoard } from "lucide-react";
 
 import {
   DndContext,
@@ -36,6 +36,8 @@ interface DraggableDisplayItemsProps {
   onToggle: (id: string, enabled: boolean) => void;
   disabledItems?: string[];
   onDeltaPasswordSettings?: () => void;
+  /** 全局已启用项数量：分类展示时传入，避免按分类计数误判「至少保留一项」 */
+  totalEnabledCount?: number;
 }
 
 const ITEM_ICONS: Record<string, React.FC<{ size?: number }>> = {
@@ -56,6 +58,7 @@ const ITEM_ICONS: Record<string, React.FC<{ size?: number }>> = {
   gpu_vram: HardDrive,
   memory_usage: HardDrive,
   ssd_temp: HardDrive,
+  motherboard_temp: CircuitBoard,
   delta_password: Key,
   game_ping: Gauge,
   fps: Activity,
@@ -194,6 +197,7 @@ export function DraggableDisplayItems({
   onToggle,
   disabledItems = [],
   onDeltaPasswordSettings,
+  totalEnabledCount,
 }: DraggableDisplayItemsProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -207,7 +211,7 @@ export function DraggableDisplayItems({
   );
 
   const { isOpen: isPawnioModalOpen, onOpen: onPawnioModalOpen, onClose: onPawnioModalClose } = useDisclosure();
-  const enabledCount = items.filter((item) => item.enabled).length;
+  const enabledCount = totalEnabledCount ?? items.filter((item) => item.enabled).length;
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;

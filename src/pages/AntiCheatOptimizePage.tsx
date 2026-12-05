@@ -210,7 +210,10 @@ export default function AntiCheatOptimizePage() {
       });
     };
     poll();
-    const id = window.setInterval(poll, 3000);
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      poll();
+    }, 3000);
     return () => window.clearInterval(id);
   }, [groups]);
 

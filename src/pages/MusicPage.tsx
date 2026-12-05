@@ -5,6 +5,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useLocation } from "react-router-dom";
 import { useAppStartup } from "@/contexts/app-startup-context";
 import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
+import { volumePercent, stepVolume } from "@/lib/volume";
+import { rafThrottle } from "@/lib/raf-throttle";
+import { RustAudioFacade } from "@/lib/rust-playback/audio-facade";
 import { Box, VStack, HStack, Input, InputGroup, InputLeftElement, InputRightElement, Button, Text, Spinner, IconButton, Tooltip, Menu, MenuButton, MenuList, MenuItem, Image as ChakraImage, Heading, Portal, Fade, Popover, PopoverTrigger, PopoverContent, PopoverBody, Switch, SimpleGrid, Progress, Drawer, DrawerOverlay, DrawerContent, DrawerBody } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import {
@@ -694,14 +697,12 @@ const ExpandedPlayer = memo(function ExpandedPlayer({ onClose }: ExpandedPlayerP
   const volume = useMusicStore((s) => s.volume);
   const playMode = useMusicStore((s) => s.playMode);
   const proxyPort = useMusicStore((s) => s.proxyPort);
-  // 滚轮调节音量：上滚 +5%，下滚 -5%，四舍五入到 0.01，夹在 0~1 之间
+  // 滚轮调节音量：上滚 +5%，下滚 -5%，按整数百分比步进，夹在 0~1 之间
   const handleWheelVolume = useCallback((e: React.WheelEvent) => {
     e.preventDefault();
     if (e.deltaY === 0) return;
-    const step = 0.05;
     const cur = useMusicStore.getState().volume;
-    const next = Math.round((cur + (e.deltaY < 0 ? step : -step)) * 100) / 100;
-    useMusicStore.getState().setVolume(Math.min(1, Math.max(0, next)));
+    useMusicStore.getState().setVolume(stepVolume(cur, e.deltaY < 0 ? 5 : -5));
   }, []);
   const audioRef = useMusicStore((s) => s.audioRef);
   const currentLyrics = useMusicStore((s) => s.currentLyrics);
@@ -764,11 +765,14 @@ const ExpandedPlayer = memo(function ExpandedPlayer({ onClose }: ExpandedPlayerP
   useEffect(() => {
     scheduleUiHide();
     const onAny = () => scheduleUiHide();
-    window.addEventListener("mousemove", onAny);
+    // mousemove 单帧可触发多次，合帧后再重置空闲计时器
+    const onMove = rafThrottle(onAny);
+    window.addEventListener("mousemove", onMove);
     window.addEventListener("mousedown", onAny);
     window.addEventListener("touchstart", onAny);
     return () => {
-      window.removeEventListener("mousemove", onAny);
+      onMove.cancel();
+      window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mousedown", onAny);
       window.removeEventListener("touchstart", onAny);
       if (uiIdleTimerRef.current) clearTimeout(uiIdleTimerRef.current);
@@ -1719,6 +1723,9 @@ const ExpandedPlayer = memo(function ExpandedPlayer({ onClose }: ExpandedPlayerP
                 opacity: 1,
                 ml: "6px",
               },
+              "&:hover .volume-percent": {
+                opacity: 1,
+              },
             }}
           >
             <IconButton
@@ -1772,6 +1779,26 @@ const ExpandedPlayer = memo(function ExpandedPlayer({ onClose }: ExpandedPlayerP
                 },
               }}
             />
+            {/* 百分比读数：随滑块一起展开，明确当前音量档位 */}
+            <Text
+              className="volume-percent"
+              position="absolute"
+              left="calc(100% + 92px)"
+              top="50%"
+              transform="translateY(-50%)"
+              fontSize="11px"
+              fontWeight="medium"
+              whiteSpace="nowrap"
+              pointerEvents="none"
+              color={effectiveTextColor}
+              sx={{
+                fontVariantNumeric: "tabular-nums",
+                opacity: 0,
+                transition: "opacity 0.2s ease",
+              }}
+            >
+              {volumePercent(volume)}%
+            </Text>
           </Box>
         </HStack>
 
@@ -2054,14 +2081,12 @@ const PlayerBar = memo(function PlayerBar({ onExpand, hidden }: { onExpand?: () 
   const isPlaying = useMusicStore((s) => s.isPlaying);
   const volume = useMusicStore((s) => s.volume);
   const playMode = useMusicStore((s) => s.playMode);
-  // 滚轮调节音量：上滚 +5%，下滚 -5%，四舍五入到 0.01，夹在 0~1 之间
+  // 滚轮调节音量：上滚 +5%，下滚 -5%，按整数百分比步进，夹在 0~1 之间
   const handleWheelVolume = useCallback((e: React.WheelEvent) => {
     e.preventDefault();
     if (e.deltaY === 0) return;
-    const step = 0.05;
     const cur = useMusicStore.getState().volume;
-    const next = Math.round((cur + (e.deltaY < 0 ? step : -step)) * 100) / 100;
-    useMusicStore.getState().setVolume(Math.min(1, Math.max(0, next)));
+    useMusicStore.getState().setVolume(stepVolume(cur, e.deltaY < 0 ? 5 : -5));
   }, []);
   const proxyPort = useMusicStore((s) => s.proxyPort);
   const playbackQuality = useMusicStore((s) => s.playbackQuality);
@@ -2176,7 +2201,7 @@ const PlayerBar = memo(function PlayerBar({ onExpand, hidden }: { onExpand?: () 
           </HStack>
 
           {/* 右侧：音质 + 音量 + 播放队列 */}
-          <HStack spacing={1} w="180px" ml="auto" onWheel={handleWheelVolume}>
+          <HStack spacing={1} minW="180px" ml="auto" onWheel={handleWheelVolume}>
             <Menu>
               <Tooltip label="音质选择">
                 <MenuButton
@@ -2268,6 +2293,18 @@ const PlayerBar = memo(function PlayerBar({ onExpand, hidden }: { onExpand?: () 
               },
             }}
           />
+            {/* 百分比读数：打游戏时能一眼确认压到多轻 */}
+            <Text
+              w="30px"
+              flexShrink={0}
+              textAlign="right"
+              fontSize="10px"
+              lineHeight="1"
+              color={volume > 0 ? subTextColor : "gray.500"}
+              sx={{ fontVariantNumeric: "tabular-nums" }}
+            >
+              {volumePercent(volume)}%
+            </Text>
           </HStack>
 
           {/* 桌面歌词开关 + 设置 */}
@@ -3698,18 +3735,6 @@ export default function MusicPage() {
     }
   }, [musicToast, toast]);
 
-  // ── 内存诊断（临时）：区分 JS 堆 vs 渲染/媒体层，定位 WebView2 进程内存持续涨 ──
-  useEffect(() => {
-    const mem = (performance as unknown as { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
-    if (!mem) return;
-    const t = setInterval(() => {
-      const used = (mem.usedJSHeapSize / 1048576).toFixed(1);
-      const limit = (mem.jsHeapSizeLimit / 1048576).toFixed(0);
-      console.log(`[mem] JS heap ${used}MB / ${limit}MB`);
-    }, 5000);
-    return () => clearInterval(t);
-  }, []);
-
   // actions 是稳定的，用 useRef 只获取一次，避免每次渲染重新创建导致 useCallback 失效
   const storeActionsRef = useRef(useMusicStore.getState());
   const storeActions = storeActionsRef.current;
@@ -3829,7 +3854,10 @@ export default function MusicPage() {
 
   useEffect(() => {
     const storeState = useMusicStore.getState();
-    const audio = storeState.audioRef ?? new Audio();
+    // 前端已没有真实播放能力：这个「假 audio 元素」只是把 Rust 事件翻译成
+    // timeupdate / play / pause / ended，供既有 UI 复用。
+    const audio =
+      storeState.audioRef ?? (new RustAudioFacade() as unknown as HTMLAudioElement);
     const isExisting = !!storeState.audioRef;
 
     // CORS 模式加载音频（createMediaElementSource 频谱依赖）；preload=metadata 防预缓冲整首
@@ -3871,6 +3899,8 @@ export default function MusicPage() {
 
     const initAndResume = async () => {
       await storeActions.init();
+      // 引擎音量是独立状态，启动时先对齐一次（否则会停在默认 70%）
+      void invoke("music_set_volume", { level: useMusicStore.getState().volume }).catch(() => {});
       const state = useMusicStore.getState();
       if (state.currentSong && !isExisting) {
         state.playSong(state.currentSong);
@@ -3879,7 +3909,7 @@ export default function MusicPage() {
     initAndResume();
 
     return () => {
-      // 离开页面不暂停 — Audio 留在 store 中继续播放
+      // 离开页面不暂停 — 播放内核在 Rust 线程里，与页面生命周期无关
       // 停止桌面歌词时间同步定时器，避免 100ms 间隔的空转
       stopTimeSync();
     };

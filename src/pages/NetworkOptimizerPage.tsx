@@ -377,7 +377,10 @@ export default function NetworkOptimizerPage() {
     };
     const probeAll = () => dnsPresets.forEach(probe);
     probeAll();
-    const timer = setInterval(probeAll, 1000);
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      probeAll();
+    }, 1000);
     return () => {
       cancelled = true;
       clearInterval(timer);

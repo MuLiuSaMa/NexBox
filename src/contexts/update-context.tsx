@@ -21,7 +21,7 @@ import { useAppStartup } from "@/contexts/app-startup-context";
 import { fetchLatestRelease, compareVersions, type ReleaseInfo } from "@/lib/update-checker";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
 
-const CURRENT_VERSION = "v10.6.7";
+const CURRENT_VERSION = "v10.8.4";
 const AUTO_UPDATE_KEY = "nexbox_auto_update";
 /** 灵动岛更新下载岛的固定 id */
 const UPDATE_ISLAND_ID = "update-download";
@@ -89,9 +89,20 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   // 岛内进度只涨不跌的保险
   const lastIslandProgressRef = useRef(0);
 
-  // 平滑动画：显示值每 50ms 向目标值逼近，且强制单调递增、永不倒退
-  useEffect(() => {
-    const id = setInterval(() => {
+  // 平滑动画：显示值每 50ms 向目标值逼近，且强制单调递增、永不倒退。
+  // 仅在目标值被写入时启动、逼近到位后自停，避免没有下载时也常驻 20 次/秒的定时器。
+  const progressTickerRef = useRef<number | null>(null);
+
+  const stopProgressTicker = useCallback(() => {
+    if (progressTickerRef.current !== null) {
+      window.clearInterval(progressTickerRef.current);
+      progressTickerRef.current = null;
+    }
+  }, []);
+
+  const startProgressTicker = useCallback(() => {
+    if (progressTickerRef.current !== null) return;
+    progressTickerRef.current = window.setInterval(() => {
       const target = targetProgressRef.current;
       const current = displayProgressRef.current;
       // 目标值 ≤ 当前显示值时保持不动（进度只涨不跌）；否则缓动逼近
@@ -99,10 +110,21 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       if (next !== current) {
         displayProgressRef.current = next;
         setDisplayProgress(next);
+        return;
       }
+      stopProgressTicker();
     }, 50);
-    return () => clearInterval(id);
-  }, []);
+  }, [stopProgressTicker]);
+
+  const setTargetProgress = useCallback(
+    (value: number) => {
+      targetProgressRef.current = value;
+      startProgressTicker();
+    },
+    [startProgressTicker],
+  );
+
+  useEffect(() => stopProgressTicker, [stopProgressTicker]);
 
   // 读取静默更新设置（默认开启，强制布尔化防止字符串/数字等 truthy 假值误判）
   useEffect(() => {
@@ -193,7 +215,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       setDownloadedFilePath("");
       setDownloadProgress(0);
       setDisplayProgress(0);
-      targetProgressRef.current = 0;
+      setTargetProgress(0);
       displayProgressRef.current = 0;
       // 关闭更新弹窗与"有新版本"标记，彻底隐藏更新入口
       setIsModalOpen(false);
@@ -201,12 +223,12 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       // 关闭灵动岛更新下载岛
       toast.closePersistent(UPDATE_ISLAND_ID);
     }
-  }, [toast]);
+  }, [toast, setTargetProgress]);
 
   // 下载进度事件：后端已按 200ms 节流，此处直接更新目标值，并静默同步灵动岛进度
   useEffect(() => {
     const unlisten = listen<{ progress: number; total: number }>("download-progress", (event) => {
-      targetProgressRef.current = event.payload.progress;
+      setTargetProgress(event.payload.progress);
       setDownloadProgress(event.payload.progress);
       // 完成态不再回写进度，避免延迟事件覆盖「点击重启」导致进度条回退/闪烁
       if (isDownloadCompleteRef.current) return;
@@ -219,7 +241,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [toast]);
+  }, [toast, setTargetProgress]);
 
   // 重启安装：路径从 ref 读取，供灵动岛内 onClick 闭包获取最新值（不捕获过期 state）
   const handleInstall = useCallback(async () => {
@@ -263,7 +285,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       setLatestRelease(release);
       setHasUpdate(true);
       setIsDownloading(true);
-      targetProgressRef.current = 0;
+      setTargetProgress(0);
       displayProgressRef.current = 0;
       setDownloadProgress(0);
       setDisplayProgress(0);
@@ -315,7 +337,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
             setDownloadedFilePath("");
             setDownloadProgress(0);
             setDisplayProgress(0);
-            targetProgressRef.current = 0;
+            setTargetProgress(0);
             displayProgressRef.current = 0;
             return;
           }
@@ -323,7 +345,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
           // 下载完成后延迟 1 秒再进入"点击重启"态：sync_all 之后给磁盘落盘
           // 与杀软首次扫描留出缓冲，避免文件尚未就绪就显示重启安装导致安装失败
           await new Promise((resolve) => setTimeout(resolve, 1000));
-          targetProgressRef.current = 100;
+          setTargetProgress(100);
           setDownloadProgress(100);
           // 同步置完成标记，杜绝延迟进度事件回写
           isDownloadCompleteRef.current = true;
@@ -374,7 +396,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
           setIsDownloading(false);
           setDownloadProgress(0);
           setDisplayProgress(0);
-          targetProgressRef.current = 0;
+          setTargetProgress(0);
           displayProgressRef.current = 0;
           return;
         }
@@ -390,7 +412,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         downloadStartedRef.current = false;
       }
     },
-    [t, toast, handleInstall],
+    [t, toast, handleInstall, setTargetProgress],
   );
 
   // 启动完成后的自动检查：开启静默 → 后台下载不弹窗；关闭 → 弹窗但不下载

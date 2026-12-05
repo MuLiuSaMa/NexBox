@@ -147,6 +147,20 @@ fn read_if_octets() -> Option<(u64, u64)> {
     }
 }
 
+/// 实时上下行速率（KB/s），只读后台轮询缓存（性能页用）
+pub fn net_speeds() -> (Option<f64>, Option<f64>) {
+    let data = CURRENT_HARDWARE_DATA.lock().unwrap().clone();
+    (
+        data.as_ref().and_then(|d| d.net_down_speed),
+        data.as_ref().and_then(|d| d.net_up_speed),
+    )
+}
+
+/// 活跃物理网卡的累计接收/发送字节数（性能页用）
+pub fn net_totals() -> Option<(u64, u64)> {
+    read_if_octets()
+}
+
 /// 实时下载/上传速率（KB/s）。首次采样仅记录基线，返回 None；
 /// 采样间隔过短（<0.5s）时也返回 None，等待下一次采样。
 fn get_net_speed_kbs() -> (Option<f64>, Option<f64>) {
@@ -238,6 +252,7 @@ fn default_display_items() -> DisplayItems {
             DisplayItem { id: "gpu_voltage".to_string(), label: "GPU电压".to_string(), enabled: false },
             DisplayItem { id: "gpu_vram".to_string(), label: "GPU显存占用".to_string(), enabled: false },
             DisplayItem { id: "gpu_memory_clock".to_string(), label: "GPU显存频率".to_string(), enabled: false },
+            DisplayItem { id: "motherboard_temp".to_string(), label: "主板温度".to_string(), enabled: false },
             DisplayItem { id: "memory_usage".to_string(), label: "内存占用".to_string(), enabled: true },
             DisplayItem { id: "ssd_temp".to_string(), label: "硬盘温度".to_string(), enabled: false },
             DisplayItem { id: "game_ping".to_string(), label: "游戏延迟".to_string(), enabled: true },
@@ -354,6 +369,7 @@ pub struct OverlayHardwareData {
     gpu_voltage: Option<f64>,
     cpu_power: Option<f64>,
     ssd_temp: Option<f64>,
+    motherboard_temp: Option<f64>,
     /// 网络标准时间偏移量（毫秒）：net_time = 本地时间 + 该偏移。None 表示尚未同步成功
     pub net_time_offset_ms: Option<i64>,
     /// 实时下载速率（KB/s）
@@ -692,11 +708,11 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
     };
 
     // 从 LHML (NexBoxMonitor) 获取硬件传感器数据
-    let (cpu_usage, cpu_temp, cpu_clock, cpu_voltage, cpu_power, cpu_fan_speed, ssd_temp, memory_usage, gpu_temp, gpu_usage, gpu_fan_speed, gpu_power, gpu_clock, gpu_vram_used, gpu_vram_total, gpu_memory_clock, gpu_voltage, gpu_sensors, active_gpu_index) =
+    let (cpu_usage, cpu_temp, cpu_clock, cpu_voltage, cpu_power, cpu_fan_speed, ssd_temp, memory_usage, gpu_temp, gpu_usage, gpu_fan_speed, gpu_power, gpu_clock, gpu_vram_used, gpu_vram_total, gpu_memory_clock, gpu_voltage, gpu_sensors, active_gpu_index, motherboard_temp) =
         if use_cached_lhml {
             let prev = CURRENT_HARDWARE_DATA.lock().unwrap().clone().unwrap_or_default();
             (
-                prev.cpu_usage, prev.cpu_temp, prev.cpu_clock, prev.cpu_voltage, prev.cpu_power, prev.cpu_fan_speed, prev.ssd_temp, prev.memory_usage, prev.gpu_temp, prev.gpu_usage, prev.gpu_fan_speed, prev.gpu_power, prev.gpu_clock, prev.gpu_vram_used, prev.gpu_vram_total, prev.gpu_memory_clock, prev.gpu_voltage, prev.gpu_sensors, prev.active_gpu_index
+                prev.cpu_usage, prev.cpu_temp, prev.cpu_clock, prev.cpu_voltage, prev.cpu_power, prev.cpu_fan_speed, prev.ssd_temp, prev.memory_usage, prev.gpu_temp, prev.gpu_usage, prev.gpu_fan_speed, prev.gpu_power, prev.gpu_clock, prev.gpu_vram_used, prev.gpu_vram_total, prev.gpu_memory_clock, prev.gpu_voltage, prev.gpu_sensors, prev.active_gpu_index, prev.motherboard_temp
             )
         } else {
         match crate::sensor::read_lhm_sensors() {
@@ -784,45 +800,26 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
                     false,
                 ).map(|(v, _)| v);
 
-                // 调试：打印所有 RAM 传感器
-                let memory_sensors: Vec<_> = response.sensors.iter()
-                    .filter(|s| s.hardware_type.eq_ignore_ascii_case("Memory"))
-                    .map(|s| format!("{}|{}|{}={}", s.hardware_type, s.sensor_type, s.name, s.value))
-                    .collect();
-                log::debug!("LHML Memory sensors: {:?}", memory_sensors);
-
-                // 调试：打印所有 CPU 和主板传感器
-                let cpu_sensors: Vec<_> = response.sensors.iter()
-                    .filter(|s| s.hardware_type.eq_ignore_ascii_case("CPU"))
-                    .map(|s| format!("{}|{}|{}={}", s.hardware_type, s.sensor_type, s.name, s.value))
-                    .collect();
-                log::debug!("LHML CPU sensors: {:?}", cpu_sensors);
-                // 打印所有非 GPU/CPU/HDD 的硬件类型（用于排查主板传感器）
-                let other_types: std::collections::BTreeSet<_> = response.sensors.iter()
-                    .filter(|s| !s.hardware_type.to_lowercase().starts_with("gpu")
-                        && !s.hardware_type.eq_ignore_ascii_case("CPU")
-                        && !s.hardware_type.eq_ignore_ascii_case("Storage")
-                        && !s.hardware_type.eq_ignore_ascii_case("RAM"))
-                    .map(|s| format!("{}|{}|{}={}", s.hardware_type, s.sensor_type, s.name, s.value))
-                    .collect();
-                log::debug!("LHML other sensors: {:?}", other_types);
-
-                // 调试：打印 SuperIO/Motherboard 传感器（用于排查老AMD CPU温压数据）
-                let superio_sensors: Vec<_> = response.sensors.iter()
-                    .filter(|s| s.hardware_type.eq_ignore_ascii_case("SuperIO")
-                        || s.hardware_type.eq_ignore_ascii_case("Motherboard"))
-                    .map(|s| format!("{}|{}|{}={}", s.hardware_type, s.sensor_type, s.name, s.value))
-                    .collect();
-                if !superio_sensors.is_empty() {
-                    log::debug!("LHML SuperIO/Motherboard sensors: {:?}", superio_sensors);
-                }
-
-                // 调试：打印所有 GPU 传感器
-                let gpu_sensors: Vec<_> = response.sensors.iter()
-                    .filter(|s| s.hardware_type.to_lowercase().starts_with("gpu"))
-                    .map(|s| format!("{}|{}|{}={}", s.hardware_type, s.sensor_type, s.name, s.value))
-                    .collect();
-                log::debug!("LHML GPU sensors: {:?}", gpu_sensors);
+                // 主板温度 (SuperIO 芯片上报，少数主板直接挂在 Motherboard 节点；跳过未接探头的 0 值)
+                // 具名传感器优先；LHML 未识别出温度来源时统一命名为 Temperature #N，此时取 #1
+                let motherboard_temp = extract_sensor(
+                    &response.sensors,
+                    "Temperature",
+                    "SuperIO",
+                    None,
+                    &["System", "Motherboard", "Board", "AUX"],
+                    true,
+                )
+                    .or_else(|| extract_sensor(&response.sensors, "Temperature", "Motherboard", None, &["System", "Motherboard", "Board", "AUX"], true))
+                    .or_else(|| {
+                        response.sensors.iter().find(|s| {
+                            s.sensor_type == "Temperature"
+                                && s.hardware_type.eq_ignore_ascii_case("SuperIO")
+                                && s.name == "Temperature #1"
+                                && s.value > 0.0
+                        }).map(|s| (s.value, s.name.clone()))
+                    })
+                    .map(|(v, _)| v);
 
                 // ─── 收集所有 GPU 传感器数据（支持多 GPU 切换）───
                 let gpu_sensors = collect_all_gpu_sensors(&response.sensors);
@@ -915,7 +912,7 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
                     gpu_sensors.len(),
                 );
 
-                (cpu_usage, cpu_temp, cpu_clock, cpu_voltage, cpu_power, cpu_fan_speed, ssd_temp, memory_usage, gpu_temp, gpu_usage, gpu_fan_speed, gpu_power, gpu_clock, gpu_vram_used, gpu_vram_total, gpu_memory_clock, gpu_voltage, gpu_sensors, active_gpu_index)
+                (cpu_usage, cpu_temp, cpu_clock, cpu_voltage, cpu_power, cpu_fan_speed, ssd_temp, memory_usage, gpu_temp, gpu_usage, gpu_fan_speed, gpu_power, gpu_clock, gpu_vram_used, gpu_vram_total, gpu_memory_clock, gpu_voltage, gpu_sensors, active_gpu_index, motherboard_temp)
             }
             Err(e) => {
                 // 传感器启动早期未就绪是正常现象，降级为 debug 日志
@@ -927,7 +924,7 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
                 // 子进程整体失败时，CPU 占用/频率仍可由用户态兜底获取，避免悬窗 CPU 长期显示 --
                 let cpu_usage = crate::hardware::get_cpu_dynamic_info();
                 let cpu_clock = crate::hardware::get_cpu_clock_mhz_fallback();
-                (cpu_usage, None, cpu_clock, None, None, None, None, None, None, None, None, None, None, None, None, None, None, Vec::new(), 0)
+                (cpu_usage, None, cpu_clock, None, None, None, None, None, None, None, None, None, None, None, None, None, None, Vec::new(), 0, None)
             }
         }
     };
@@ -955,6 +952,7 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
         gpu_voltage,
         cpu_power,
         ssd_temp,
+        motherboard_temp,
         net_time_offset_ms: get_net_offset_ms(),
         net_down_speed,
         net_up_speed,
@@ -992,6 +990,7 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
             gpu_voltage: new_data.gpu_voltage.or(prev.gpu_voltage),
             cpu_power: new_data.cpu_power.or(prev.cpu_power),
             ssd_temp: new_data.ssd_temp.or(prev.ssd_temp),
+            motherboard_temp: new_data.motherboard_temp.or(prev.motherboard_temp),
             net_time_offset_ms: new_data.net_time_offset_ms.or(prev.net_time_offset_ms),
             net_down_speed: new_data.net_down_speed.or(prev.net_down_speed),
             net_up_speed: new_data.net_up_speed.or(prev.net_up_speed),
@@ -1554,6 +1553,10 @@ mod win32 {
                 "cpu_power" => {
                     let val = data.cpu_power.map(|v| format!("{:.1}W", v)).unwrap_or_else(|| "--W".to_string());
                     items.push(DisplayItem { label: "CPU".to_string(), value: val, label_width: 0, value_width: 0, total_width: 0, custom_color: None });
+                }
+                "motherboard_temp" => {
+                    let val = data.motherboard_temp.map(|v| format!("{:.0}°C", v)).unwrap_or_else(|| "--°C".to_string());
+                    items.push(DisplayItem { label: "主板".to_string(), value: val, label_width: 0, value_width: 0, total_width: 0, custom_color: None });
                 }
                 "ssd_temp" => {
                     let val = data.ssd_temp.map(|v| format!("{:.0}°C", v)).unwrap_or_else(|| "--°C".to_string());
@@ -2191,10 +2194,13 @@ mod win32 {
                 0
             }
             WM_TIMER => {
-                // 定时器 0.5s 刷新
-                SetTimer(hwnd, 1, 500, None);
-                let data = super::collect_hardware_data();
-                *super::CURRENT_HARDWARE_DATA.lock().unwrap() = Some(data.clone());
+                // 定时器 1s 重绘。数据由 poller 统一采集（1s），这里只读快照，
+                // 不再重复 collect_hardware_data（否则与 poller 叠加成每秒 2 次全量采集）
+                let data = super::CURRENT_HARDWARE_DATA
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_default();
                 let settings = super::get_or_init_settings();
                 if settings.style == "dynamic_island" {
                     draw_overlay_content_dynamic_island(hwnd, &settings, &data);
@@ -2322,7 +2328,9 @@ pub fn start_overlay(settings: OverlaySettings) -> Result<OverlayResult, String>
                         win32::draw_overlay_content(hwnd, &settings, &CURRENT_HARDWARE_DATA.lock().unwrap().clone().unwrap_or_default());
                     }
 
-                    SetTimer(hwnd, 1, 500, None);
+                    // 重绘周期与 poller 采集周期对齐（1s）：数据本就 1s 才变，
+                    // 500ms 重绘只会把同一份数据画两遍
+                    SetTimer(hwnd, 1, 1000, None);
                     win32::install_topmost_guard();
 
                     let mut msg: MSG = std::mem::zeroed();
@@ -2800,15 +2808,21 @@ pub fn stop_hardware_poller() {
     BACKGROUND_POLLER_ACTIVE.store(false, Ordering::SeqCst);
 }
 
-pub fn start_hardware_poller() {
+pub fn start_hardware_poller(app: tauri::AppHandle) {
     if BACKGROUND_POLLER_ACTIVE.load(Ordering::SeqCst) {
         return;
     }
     BACKGROUND_POLLER_ACTIVE.store(true, Ordering::SeqCst);
-    thread::spawn(|| {
+    thread::spawn(move || {
         while BACKGROUND_POLLER_ACTIVE.load(Ordering::SeqCst) {
             let data = collect_hardware_data();
             *CURRENT_HARDWARE_DATA.lock().unwrap() = Some(data.clone());
+
+            // 竖排悬浮框的数据推送也走这里：单一生产者，避免另起 1s 采集线程重复读 LHML
+            if crate::vertical_overlay::is_vertical_overlay_active() {
+                use tauri::Emitter;
+                let _ = app.emit("vertical-overlay-data", &data);
+            }
 
             // 推送到硬件报告记录器（timestamp / elapsed_sec 由 push_snapshot 内部填充）
             crate::hardware_report::push_snapshot(crate::hardware_report::HardwareSnapshot {

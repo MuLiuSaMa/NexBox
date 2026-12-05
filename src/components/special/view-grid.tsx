@@ -127,7 +127,7 @@ function SortableGridCard({ tool, compact }: { tool: ViewItem; compact?: boolean
       p={compact ? 4 : 6}
       position="relative"
       whiteBorder
-      glow={!compact}
+      glow
     >
       {cardContent}
     </LiquidGlassCard>
@@ -261,7 +261,7 @@ function StaticGridCard({ tool, compact }: { tool: ViewItem; compact?: boolean }
             p={compact ? 4 : 6}
             position="relative"
             whiteBorder
-            glow={!compact}
+            glow
           >
             {cardContent}
           </LiquidGlassCard>

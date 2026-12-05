@@ -121,7 +121,10 @@ function KaraokeLyricsViewInner({
     // 立即检查一次
     checkActive();
 
-    const interval = setInterval(checkActive, 250);
+    const interval = setInterval(() => {
+      if (document.hidden) return;
+      checkActive();
+    }, 250);
     return () => clearInterval(interval);
   }, [audioRef]);
 

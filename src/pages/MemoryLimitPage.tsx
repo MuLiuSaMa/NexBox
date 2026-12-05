@@ -1,5 +1,6 @@
-import { Box, VStack, Text, HStack, Button, Badge, Alert, AlertIcon, AlertDescription, Tabs, TabList, Tab, TabPanels, TabPanel, Input } from "@chakra-ui/react";
+import { Box, VStack, Text, HStack, Button, Badge, Alert, AlertIcon, AlertDescription, TabPanels, TabPanel, Input } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { CustomSelect } from "@/components/special/custom-select";
 import { useBackground } from "@/contexts/background-context";
@@ -293,26 +294,19 @@ export default function MemoryLimitPage() {
             <Text fontWeight="600" color={textColor} fontSize="md" mb={3}>
               {t("optimization.memoryLimit.selectLimit")}
             </Text>
-            <Tabs
+            <IslandTabs
               index={tabIndex}
               onChange={setTabIndex}
-              variant="enclosed"
               w="full"
             >
-              <TabList>
-                <Tab
-                  color={subTextColor}
-                  _selected={{ color: headingColor, fontWeight: "600" }}
-                >
+              <IslandTabList>
+                <IslandTab>
                   {t("optimization.memoryLimit.presetTab")}
-                </Tab>
-                <Tab
-                  color={subTextColor}
-                  _selected={{ color: headingColor, fontWeight: "600" }}
-                >
+                </IslandTab>
+                <IslandTab>
                   {t("optimization.memoryLimit.customTab")}
-                </Tab>
-              </TabList>
+                </IslandTab>
+              </IslandTabList>
               <TabPanels>
                 {/* Preset TabPanel */}
                 <TabPanel px={0}>
@@ -350,7 +344,7 @@ export default function MemoryLimitPage() {
                   </VStack>
                 </TabPanel>
               </TabPanels>
-            </Tabs>
+            </IslandTabs>
           </Box>
 
           <Alert

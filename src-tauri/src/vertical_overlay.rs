@@ -3,14 +3,12 @@
 //! 与 Win32 GDI+ overlay 并存，当 style == "vertical_panel" 时使用此模块。
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
-use crate::overlay_panel::{OverlayResult, OverlaySettings, collect_hardware_data, CURRENT_HARDWARE_DATA, CURRENT_SETTINGS, get_or_init_settings};
+use crate::overlay_panel::{OverlayResult, OverlaySettings, CURRENT_SETTINGS, get_or_init_settings};
 
 static VERTICAL_OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
-static DATA_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// 启动竖排悬浮框
 #[tauri::command]
@@ -96,25 +94,8 @@ pub async fn start_vertical_overlay(
     }
 
     // 窗口已创建但 visible=false，等前端 mount 后调用 vertical_overlay_ready 命令再 show，避免加载时白屏闪烁
-
-    // 启动数据推送线程（如果尚未启动）
-    if !DATA_THREAD_STARTED.swap(true, Ordering::SeqCst) {
-        let handle_clone = app_handle.clone();
-        thread::spawn(move || {
-            while DATA_THREAD_STARTED.load(Ordering::SeqCst) {
-                let data = collect_hardware_data();
-                // 更新 CURRENT_HARDWARE_DATA 供硬件报告使用
-                *CURRENT_HARDWARE_DATA.lock().unwrap() = Some(data.clone());
-
-                // 推送给竖排悬浮框窗口
-                if VERTICAL_OVERLAY_ACTIVE.load(Ordering::SeqCst) {
-                    let _ = handle_clone.emit("vertical-overlay-data", &data);
-                }
-
-                thread::sleep(Duration::from_millis(1000));
-            }
-        });
-    }
+    // 数据推送统一由 overlay_panel::start_hardware_poller 负责（单一生产者），
+    // 本模块不再另起 1s 采集线程，避免与主 poller 重复读 LHML / 网卡 / FPS 缓存。
 
     // 推送当前设置到前端
     let _ = app_handle.emit("vertical-overlay-settings", &settings);
@@ -131,6 +112,7 @@ pub async fn start_vertical_overlay(
 pub fn vertical_overlay_ready(app_handle: tauri::AppHandle) -> Result<(), String> {
     if let Some(win) = app_handle.get_webview_window("vertical-overlay") {
         let _ = win.show();
+        crate::emit_window_visibility(&app_handle, "vertical-overlay", true);
         let _ = app_handle.emit("overlay-status-changed", ());
     }
     Ok(())
@@ -173,6 +155,7 @@ pub async fn stop_vertical_overlay(
     if let Some(window) = app_handle.get_webview_window("vertical-overlay") {
         let _ = window.destroy();
     }
+    crate::emit_window_visibility(&app_handle, "vertical-overlay", false);
 
     // 与 Win32 stop_overlay 对称：停止 FPS 监控并清除自身窗口排除
     crate::game_fps::clear_overlay_hwnd();
@@ -358,11 +341,6 @@ pub fn is_vertical_overlay_active() -> bool {
     VERTICAL_OVERLAY_ACTIVE.load(Ordering::SeqCst)
 }
 
-/// 停止数据推送线程
-pub fn stop_data_thread() {
-    DATA_THREAD_STARTED.store(false, Ordering::SeqCst);
-}
-
 /// 清理（应用退出时调用）
 pub fn cleanup(app_handle: &tauri::AppHandle) {
     if VERTICAL_OVERLAY_ACTIVE.load(Ordering::SeqCst) {
@@ -387,5 +365,4 @@ pub fn cleanup(app_handle: &tauri::AppHandle) {
             let _ = window.destroy();
         }
     }
-    stop_data_thread();
 }

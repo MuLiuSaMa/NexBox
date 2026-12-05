@@ -222,7 +222,10 @@ function ImmersiveLyricsViewInner({
     };
 
     checkActive();
-    const interval = setInterval(checkActive, 250);
+    const interval = setInterval(() => {
+      if (document.hidden) return;
+      checkActive();
+    }, 250);
     return () => clearInterval(interval);
   }, [audioRef]);
 
@@ -574,6 +577,12 @@ export const ImmersiveRippleField = memo(function ImmersiveRippleField({
 
     const spawn = () => {
       if (cancelled) return;
+      // 窗口隐藏时不再生成新波纹（CSS 动画已由 body[data-window-hidden] 暂停），
+      // 保留 1s 心跳以便恢复可见后继续发射
+      if (document.hidden) {
+        spawnTimerRef.current = setTimeout(spawn, 1000);
+        return;
+      }
 
       // 定时器模拟节拍强度：正弦主波 + 随机抖动（首播直接拉满）
       const wave = 0.5 + 0.5 * Math.sin(Date.now() / 640);

@@ -147,7 +147,7 @@ export default function DesktopLyricsPage() {
     // 每 200ms 轮询：光标在窗口内且未隐藏按钮 → 显示内嵌按钮并激活钩子拦截，
     // 否则隐藏；悬停态由光标是否落在按钮区域内决定
     const intervalId = setInterval(async () => {
-      if (!active || !isLockedRef.current) return;
+      if (!active || !isLockedRef.current || document.hidden) return;
       try {
         // 隐藏解锁按钮开关开启时，强制隐藏，鼠标移入也不自动显示
         const inside = await isCursorInWindow();

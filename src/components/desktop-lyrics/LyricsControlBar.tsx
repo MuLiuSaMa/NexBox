@@ -26,6 +26,7 @@ import { Tooltip } from "@chakra-ui/react";
 import type { PlayMode } from "@/types/music";
 import type { ControlAction } from "@/hooks/useDesktopLyricsSync";
 import { useThemeColor } from "@/contexts/theme-color-context";
+import { volumePercent, stepVolume } from "@/lib/volume";
 
 interface LyricsControlBarProps {
   isPlaying: boolean;
@@ -79,14 +80,12 @@ function LyricsControlBarInner({
     setVolPreview(null);
   }, []);
 
-  // 滚轮调节音量：上滚 +5%，下滚 -5%，四舍五入到 0.01，夹在 0~1 之间
+  // 滚轮调节音量：上滚 +5%，下滚 -5%，按整数百分比步进，夹在 0~1 之间
   const handleWheelVolume = useCallback(
     (e: React.WheelEvent) => {
       e.preventDefault();
       if (e.deltaY === 0) return;
-      const step = 0.05;
-      const next = Math.round((volume + (e.deltaY < 0 ? step : -step)) * 100) / 100;
-      onControl("volume", Math.min(1, Math.max(0, next)));
+      onControl("volume", stepVolume(volume, e.deltaY < 0 ? 5 : -5));
     },
     [volume, onControl]
   );
@@ -196,7 +195,7 @@ function LyricsControlBarInner({
         </Tooltip>
         <div
           style={{
-            width: volOpen ? 76 : 0,
+            width: volOpen ? 114 : 0,
             opacity: volOpen ? 1 : 0,
             transition: "width 0.25s ease, opacity 0.2s ease",
             display: "flex",
@@ -220,10 +219,25 @@ function LyricsControlBarInner({
                 margin: 0,
                 cursor: "pointer",
                 "--vol-color": primary,
-                "--vol-fill": `${Math.round(displayVol * 100)}%`,
+                "--vol-fill": `${volumePercent(displayVol)}%`,
               } as React.CSSProperties
             }
           />
+          {/* 百分比读数：压到很轻时也能确认具体档位 */}
+          <span
+            style={{
+              width: 30,
+              flexShrink: 0,
+              textAlign: "right",
+              fontSize: 11,
+              lineHeight: 1,
+              color: "rgba(255,255,255,0.8)",
+              fontVariantNumeric: "tabular-nums",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {volumePercent(displayVol)}%
+          </span>
         </div>
       </div>
 

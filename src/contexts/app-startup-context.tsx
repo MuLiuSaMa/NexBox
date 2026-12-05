@@ -146,6 +146,7 @@ const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
     { id: "gpu_voltage", label: "GPU电压", enabled: false },
     { id: "gpu_vram", label: "GPU显存占用", enabled: false },
     { id: "gpu_memory_clock", label: "GPU显存频率", enabled: false },
+    { id: "motherboard_temp", label: "主板温度", enabled: false },
     { id: "memory_usage", label: "内存占用", enabled: true },
     { id: "ssd_temp", label: "硬盘温度", enabled: false },
     { id: "game_ping", label: "游戏延迟", enabled: true },
@@ -315,13 +316,23 @@ export function AppStartupProvider({ children }: { children: ReactNode }) {
             }));
             needsMigration = true;
           } else {
-            // 最新版本，补充可能缺失的项，移除已废弃的项
+            // 最新版本，移除已废弃的项，并把缺失的项插到它的默认位置（保留用户已有排序）
             const defaultItems = DEFAULT_OVERLAY_SETTINGS.display_items;
             const defaultIds = new Set(defaultItems.map((i) => i.id));
-            displayItems = [
-              ...savedSettings.display_items.filter((i) => defaultIds.has(i.id)),
-              ...defaultItems.filter((i) => !savedSettings.display_items.some((s) => s.id === i.id)),
-            ];
+            const defaultOrder = new Map(defaultItems.map((i, idx) => [i.id, idx]));
+            displayItems = savedSettings.display_items.filter((i) => defaultIds.has(i.id));
+            for (const def of defaultItems) {
+              if (displayItems.some((i) => i.id === def.id)) continue;
+              const defIdx = defaultOrder.get(def.id)!;
+              const insertAt = displayItems.findIndex(
+                (i) => (defaultOrder.get(i.id) ?? Number.MAX_SAFE_INTEGER) > defIdx
+              );
+              if (insertAt === -1) {
+                displayItems.push(def);
+              } else {
+                displayItems.splice(insertAt, 0, def);
+              }
+            }
           }
         } else {
           // 旧格式：对象，需要迁移

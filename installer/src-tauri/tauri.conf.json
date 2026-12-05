@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "NexBox安装程序",
-  "version": "10.6.7",
+  "version": "10.8.4",
   "identifier": "com.nexbox.installer",
   "build": {
     "frontendDist": "../dist",
@@ -10,20 +10,7 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "windows": [
-      {
-        "title": "新境盒 安装程序",
-        "width": 720,
-        "height": 450,
-        "minWidth": 720,
-        "minHeight": 450,
-        "maxWidth": 720,
-        "maxHeight": 450,
-        "resizable": false,
-        "center": true,
-        "decorations": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

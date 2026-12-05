@@ -1,6 +1,6 @@
 [package]
 name = "nexbox"
-version = "10.6.7"
+version = "10.8.4"
 description = "NexBox - 为现代玩家打造的游戏工具箱"
 authors = ["MuLiu_SaMa"]
 license = "GPL-3.0"
@@ -95,6 +95,12 @@ encoding_rs = "0.8"
 
 # 本地音频元数据解析（封面/标题/艺术家/时长）
 lofty = "0.21"
+# === 音乐播放内核（Rust 侧解码 / 输出 / 重采样 / 无锁环形缓冲）===
+cpal = "0.15"
+symphonia = { version = "0.5", features = ["all"] }
+rubato = "0.15"
+rustfft = "6"
+ringbuf = "0.4"
 
 # 存储清理/垃圾清理/大文件扫描
 walkdir = "2"
@@ -122,6 +128,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_System_Diagnostics_Etw",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Time",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",

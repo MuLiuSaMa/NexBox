@@ -139,7 +139,10 @@ export default function MemoryCleanupPage() {
 
   useEffect(() => {
     fetchMemoryData();
-    const interval = setInterval(fetchMemoryData, 2000);
+    const interval = setInterval(() => {
+      if (document.hidden) return;
+      fetchMemoryData();
+    }, 2000);
     return () => clearInterval(interval);
   }, [fetchMemoryData]);
 

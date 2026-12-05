@@ -41,12 +41,12 @@ export function LiquidGlassCard({
       ? "rgba(255,255,255,0.8)"
       : forceGlass
         ? "rgba(255,255,255,0.35)"
-        : "rgba(255,255,255,0.2)",
+        : "rgba(255,255,255,0.8)",
     whiteBorder
       ? "rgba(255,255,255,0.45)"
       : forceGlass
         ? "rgba(255,255,255,0.16)"
-        : "rgba(255,255,255,0.1)"
+        : "rgba(255,255,255,0.5)"
   );
   const glowColor = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
   const defaultBg = useColorModeValue("white", "#111111");
@@ -77,6 +77,8 @@ export function LiquidGlassCard({
     return base;
   }, [backdropFilter, glassOn, glassBgColor, glassBorderColor, defaultBg, defaultBorder, isDashed]);
 
+  // 白边辉光画在卡片外沿，与卡片边框重合；调用方传 overflow="hidden" 时会被裁掉，
+  // 这时由上面同色的玻璃边框继续提供白边，不会出现内外两圈
   const borderGlowStyle = useMemo(() => getBorderGlowStyle(glowColor), [glowColor]);
 
   return (

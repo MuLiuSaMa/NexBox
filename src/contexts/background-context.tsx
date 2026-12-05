@@ -293,7 +293,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           setLiquidGlassEnabled(savedLiquidGlass);
         }
         if (savedLiquidGlassBlur !== null && savedLiquidGlassBlur !== undefined) {
-          setLiquidGlassBlur(savedLiquidGlassBlur);
+          setLiquidGlassBlur(Math.min(10, Math.max(1, savedLiquidGlassBlur)));
         }
         if (savedIslandLiquidGlass !== null && savedIslandLiquidGlass !== undefined) {
           setIslandLiquidGlassEnabled(savedIslandLiquidGlass);

@@ -1374,7 +1374,7 @@ export default function CrosshairPage() {
                       <Text color={textColor} fontSize="sm">{t("crosshair.size")}</Text>
                       <Text color={getActiveColor()} fontSize="sm" fontWeight="bold">{settings.size}</Text>
                     </HStack>
-                    <Slider value={settings.size} min={1} max={100} step={1} onChange={(val) => updateSetting("size", val)}>
+                    <Slider value={settings.size} min={1} max={200} step={1} onChange={(val) => updateSetting("size", val)}>
                       <SliderTrack bg={sliderBg}><SliderFilledTrack bg={getActiveColor()} /></SliderTrack>
                       <SliderThumb />
                     </Slider>

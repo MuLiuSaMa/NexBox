@@ -13,7 +13,9 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { BandSmoother, getAnalyser, readBands, zeroBands } from "@/lib/audio-spectrum";
+import { BandSmoother, zeroBands } from "@/lib/audio-spectrum";
+import { rustBands } from "@/lib/rust-playback/spectrum-bridge";
+import { invoke } from "@tauri-apps/api/core";
 
 interface SpectrumSceneProps {
   audioRef: HTMLAudioElement | null;
@@ -281,9 +283,6 @@ export default function SpectrumScene({ audioRef, isPlaying, coverColor, active 
   // 场景 effect 内定义的 animate，供 active effect 唤醒渲染循环
   const startRef = useRef<(() => void) | null>(null);
   // 频谱分析器（组件级 ref：active effect 在 CORS 重载完成后创建，animate 每帧读取）
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
-  const ensureAnalyserRef = useRef<(() => void) | null>(null);
   // 场景清理函数（active effect 创建/销毁 WebGL 时管理）
   const sceneCleanupRef = useRef<(() => void) | null>(null);
   audioRefRef.current = audioRef;
@@ -586,23 +585,9 @@ export default function SpectrumScene({ audioRef, isPlaying, coverColor, active 
 
     // ── 音频：真实频谱优先（懒接管，仅 ctx running 时创建），失败/暂停时模拟兜底 ──
     const smoother = new BandSmoother(10);
-    const bandTarget = zeroBands(); // 复用输出对象，避免每帧分配
     let sonicTime = 0;
     let autoYaw = 0;
     let floatingPulse = 0;
-
-    // 频谱分析器：由 active effect 在 CORS 媒体重载完成后创建（captureStream 需 CORS 媒体才有信号）。
-    // 存组件级 ref，active effect 可访问/重置
-    const ensureAnalyser = () => {
-      if (!analyserRef.current && audioRefRef.current && playingRef.current) {
-        const a = getAnalyser(audioRefRef.current);
-        if (a) {
-          analyserRef.current = a;
-          freqDataRef.current = new Uint8Array(a.frequencyBinCount);
-        }
-      }
-    };
-    ensureAnalyserRef.current = ensureAnalyser;
 
     // ── 主循环 ──
     let raf = 0;
@@ -659,18 +644,12 @@ export default function SpectrumScene({ audioRef, isPlaying, coverColor, active 
       autoYaw += dt * 0.12;
       root.rotation.y = autoYaw;
 
-      // 懒创建频谱分析器（仅激活且 CORS 已就绪时；进入音域回响的重载完成时由 active effect 主动创建）
-      if (!analyserRef.current && audioRefRef.current && playingRef.current && activeRef.current && !!audioRefRef.current.crossOrigin) {
-        ensureAnalyser();
-      }
-      // 音频：播放中读真实频谱（律动严格跟随音乐——静音段落自然低值、暂停即静止），
-      // 暂停/未接管时向 0 回落；不做模拟兜底（避免"没声音还在动"）
+      // 音频：频谱由 Rust 内核解码后直接 FFT 推过来（前端已无 Web Audio 链路）。
+      // 播放中才采信（事件过期返回 null），暂停即回落静止，不做模拟兜底。
       let target;
-      const analyser = analyserRef.current;
-      const freqData = freqDataRef.current;
-      if (analyser && freqData && playingRef.current) {
-        analyser.getByteFrequencyData(freqData);
-        target = readBands(freqData, 44100, 1024, bandTarget); // 复用对象减少分配
+      const live = playingRef.current ? rustBands() : null;
+      if (live) {
+        target = live;
       } else {
         target = ZERO_BANDS; // 复用模块级常量，零分配
       }
@@ -856,12 +835,13 @@ export default function SpectrumScene({ audioRef, isPlaying, coverColor, active 
         if (!container.isConnected) return;
         sceneCleanupRef.current?.(); // 双保险清理旧的
         sceneCleanupRef.current = buildScene(container);
-        // 创建频谱分析器（懒，createMediaElementSource 永久接管，缓存复用）
-        ensureAnalyserRef.current?.();
+        // 通知 Rust 内核开始推频谱（只有这个样式需要，省 CPU）
+        void invoke("music_spectrum_subscribe", { enabled: true }).catch(() => {});
       }, 250);
       return () => clearTimeout(t);
     }
     // active=false：释放 WebGL 场景（renderer.dispose + forceContextLoss）
+    void invoke("music_spectrum_subscribe", { enabled: false }).catch(() => {});
     sceneCleanupRef.current?.();
     sceneCleanupRef.current = null;
      

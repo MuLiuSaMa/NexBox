@@ -18,6 +18,7 @@ import { IS_STORE_BUILD } from "@/lib/build-flags";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 
 import { useColorValue } from "@/hooks/use-color-value";
+import { getBorderGlowStyle } from "@/hooks/use-glow-effect";
 interface GroupedResults {
   [key: string]: SearchItem[];
 }
@@ -70,8 +71,8 @@ export function GlobalSearch() {
     liquidGlassEnabled ? "rgba(0,0,0,0.25)" : "rgba(17,17,17,0.95)"
   );
   const inputBorderColor = cm(
-    liquidGlassEnabled ? "rgba(255,255,255,0.2)" : "rgba(200,200,200,0.3)",
-    liquidGlassEnabled ? "rgba(255,255,255,0.1)" : "rgba(51,51,51,0.5)"
+    liquidGlassEnabled ? "rgba(255,255,255,0.8)" : "rgba(200,200,200,0.3)",
+    liquidGlassEnabled ? "rgba(255,255,255,0.5)" : "rgba(51,51,51,0.5)"
   );
   const textColor = cm("gray.700", "#ffffff");
   const placeholderColor = cm("gray.500", "gray.400");
@@ -79,6 +80,7 @@ export function GlobalSearch() {
   const kbdBg = cm("gray.100", "gray.700");
   const categoryColor = cm("gray.500", "gray.400");
   const noResultColor = cm("gray.400", "gray.500");
+  const glowColor = cm("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -313,6 +315,9 @@ export function GlobalSearch() {
           zIndex={1000}
           py={2}
         >
+          {liquidGlassEnabled && (
+            <Box aria-hidden style={getBorderGlowStyle(glowColor)} />
+          )}
           {totalResults === 0 ? (
             <Text px={4} py={3} color={noResultColor} fontSize="sm" textAlign="center">
               {query.trim() ? t("search.noResults") : t("search.typeToSearch") || "输入关键词搜索..."}

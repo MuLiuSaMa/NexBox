@@ -37,6 +37,7 @@ import { useTranslation } from "react-i18next";
 import { useBackground } from "@/contexts/background-context";
 import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
+import { getBorderGlowStyle } from "@/hooks/use-glow-effect";
 import { searchIndex, type SearchItem } from "@/config/search-index";
 import { store } from "@/lib/store";
 import type { CustomCardInstance, CustomDashboardConfig } from "@/types/custom-dashboard";
@@ -262,13 +263,14 @@ function DraggableCard({
   const cardBg = useColorModeValue("rgba(255,255,255,1)", "rgba(17,17,17,1)");
   const glassBg = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
   const borderColor = useColorModeValue("rgba(200,200,200,0.3)", "rgba(51,51,51,0.5)");
-  const glassBorder = useColorModeValue("rgba(255,255,255,0.2)", "rgba(255,255,255,0.1)");
+  const glassBorder = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
   const iconColor = useColorModeValue("rgba(0,0,0,0.75)", "rgba(255,255,255,0.8)");
   const textColor = useColorModeValue("gray.700", "#ffffff");
   const resizeHandleColor = useColorModeValue("rgba(0,0,0,0.3)", "rgba(255,255,255,0.3)");
   const popoverBg = useColorModeValue("white", "#1a1a1a");
   const settingBtnBg = useColorModeValue("rgba(255,255,255,0.7)", "rgba(0,0,0,0.5)");
   const settingBtnHoverBg = useColorModeValue("rgba(255,255,255,0.95)", "rgba(0,0,0,0.75)");
+  const glowColor = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
   const { liquidGlassEnabled, liquidGlassBlur } = useBackground();
 
   const name = item ? t(item.nameKey) : "";
@@ -331,6 +333,9 @@ function DraggableCard({
         backdropFilter: liquidGlassEnabled ? `blur(${liquidGlassBlur}px)` : "none",
       }}
     >
+      {liquidGlassEnabled && (
+        <Box aria-hidden style={getBorderGlowStyle(glowColor)} />
+      )}
       {/* 右上角设置按钮（在外层，不受 overflow 裁剪） */}
       <Popover placement="bottom-end" isLazy>
         <PopoverTrigger>

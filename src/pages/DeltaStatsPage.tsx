@@ -54,6 +54,7 @@ import {
 import { PageHeader } from "@/components/special/page-header";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { CustomSelect } from "@/components/special/custom-select";
+import { IslandTabBar, IslandTabItem } from "@/components/ui/island-tabs";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import qqPlatformLogo from "@/assets/df-qq.webp";
 import wechatPlatformLogo from "@/assets/df-wechat.webp";
@@ -561,44 +562,19 @@ function SegmentedTabs({
   onChange: (id: string) => void;
   size?: "xs" | "sm";
 }) {
-  const cm = useColorValue();
-  const { getActiveColor, getContrastTextColor } = useThemeColor();
-  const primaryColor = getActiveColor();
-  const contrastText = getContrastTextColor();
-  const textColor = cm("gray.600", "#cccccc");
-  const hoverBg = cm("blackAlpha.50", "whiteAlpha.100");
-  const trackBorder = cm("gray.200", "#333333");
-
   return (
-    <HStack
-      spacing={1}
-      p={1}
-      borderRadius="lg"
-      border="1px solid"
-      borderColor={trackBorder}
-      overflowX="auto"
-      maxW="100%"
-    >
-      {items.map(({ id, label, icon: Icon }) => {
-        const active = value === id;
-        return (
-          <Button
-            key={id}
-            size={size}
-            borderRadius="md"
-            flexShrink={0}
-            leftIcon={<Icon size={size === "xs" ? 13 : 15} strokeWidth={2.2} />}
-            bg={active ? primaryColor : "transparent"}
-            color={active ? contrastText : textColor}
-            fontWeight={active ? 700 : 500}
-            _hover={{ bg: active ? primaryColor : hoverBg }}
-            onClick={() => onChange(id)}
-          >
-            {label}
-          </Button>
-        );
-      })}
-    </HStack>
+    <IslandTabBar maxW="100%">
+      {items.map(({ id, label, icon: Icon }) => (
+        <IslandTabItem
+          key={id}
+          active={value === id}
+          icon={<Icon size={size === "xs" ? 13 : 15} strokeWidth={2.2} />}
+          onClick={() => onChange(id)}
+        >
+          {label}
+        </IslandTabItem>
+      ))}
+    </IslandTabBar>
   );
 }
 

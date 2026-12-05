@@ -9,11 +9,13 @@
 mod big_files;
 pub(crate) mod big_files_engine;
 mod categories;
+mod dedup;
 mod delete_engine;
 mod file_info;
 mod recycle_bin;
 mod safety_constants;
 mod scan_engine;
+pub mod size;
 mod winapp2;
 
 pub use big_files::LargeFileEntry;
@@ -22,6 +24,7 @@ pub use delete_engine::{DeleteEngine, empty_all_recycle_bins};
 pub use file_info::{CategoryScanResult, DeleteResult, DeleteTarget, FileInfo, JunkScanResult};
 pub use recycle_bin::current_user_visible_size;
 pub use scan_engine::ScanEngine;
+pub use size::dir_size_no_follow;
 pub use winapp2::DeepScanEngine;
 
 use log::info;
@@ -77,6 +80,22 @@ pub async fn scan_junk_categories(request: Option<ScanRequest>) -> Result<JunkSc
             result.add_category_result(category_result);
         }
 
+        // ---- 3. 跨分类去重 ----
+        // 两条线覆盖的路径高度重叠(%TEMP%、浏览器缓存、回收站、WER……),直接相加会
+        // 让扫描总量接近翻倍,而重复目标第二次删除必然失败、释放量只算一份。
+        let stats = dedup::dedup_categories(&mut result.categories);
+        result.dedup_removed_files = stats.removed_files;
+        result.dedup_removed_dirs = stats.removed_dirs;
+        result.dedup_removed_bytes = stats.removed_bytes;
+        result.recompute_totals();
+
+        if stats.removed_bytes > 0 {
+            info!(
+                "跨分类去重: 剔除 {} 个文件、{} 个目录,共 {} 字节",
+                stats.removed_files, stats.removed_dirs, stats.removed_bytes
+            );
+        }
+
         result
     })
     .await
@@ -93,6 +112,9 @@ pub async fn scan_junk_categories(request: Option<ScanRequest>) -> Result<JunkSc
 }
 
 /// 扫描单个分类(内置分类或 Winapp2 条目)
+///
+/// 注意:本命令**不做跨分类去重** —— 去重需要看到全部分类的结果才能判断重叠,
+/// 单分类视角下无法判定。它是详情/调试入口,与 `scan_junk_categories` 的口径不同。
 #[tauri::command]
 pub async fn scan_junk_category(category_name: String) -> Result<CategoryScanResult, String> {
     info!("扫描分类: {}", category_name);

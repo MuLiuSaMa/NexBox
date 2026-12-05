@@ -13,6 +13,8 @@ import {
   MenuItem,
   useDisclosure,
   Tooltip,
+  TabPanels,
+  TabPanel,
 } from "@chakra-ui/react";
 import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
@@ -43,6 +45,9 @@ import { useHardwareReportExport } from "@/lib/use-hardware-report-export";
 import { PawnioInstallModal } from "@/components/PawnioInstallModal";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
 import { BrandLogo } from "@/components/hardware-brand-logo";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
+import ProcessDetailPanel from "@/components/ProcessDetailPanel";
+import PerformancePanel from "@/components/PerformancePanel";
 
 interface DisplayInfo {
   name: string;
@@ -396,6 +401,8 @@ export default function HardwarePage() {
   const [memSparkline, setMemSparkline] = useState<number[]>(Array(20).fill(0));
   const [storageSparkline, setStorageSparkline] = useState<number[]>(Array(20).fill(0));
 
+  const [tabIndex, setTabIndex] = useState(0);
+
   // Modal state for detail expansion
   const { isOpen: isDetailOpen, onOpen: onDetailOpen, onClose: onDetailClose } = useDisclosure();
   const [detailCard, setDetailCard] = useState<{
@@ -498,7 +505,10 @@ export default function HardwarePage() {
     };
 
     fetchSensorData();
-    intervalRef.current = setInterval(fetchSensorData, 2000);
+    intervalRef.current = setInterval(() => {
+      if (document.hidden) return;
+      fetchSensorData();
+    }, 2000);
 
     return () => {
       isMounted.current = false;
@@ -979,6 +989,14 @@ export default function HardwarePage() {
           />
         </Grid>
 
+        <IslandTabs index={tabIndex} onChange={setTabIndex} isLazy>
+          <IslandTabList>
+            <IslandTab>{t("hardware.title")}</IslandTab>
+            <IslandTab>{t("hardware.processes.tab")}</IslandTab>
+            <IslandTab>{t("hardware.performance.tab")}</IslandTab>
+          </IslandTabList>
+          <TabPanels>
+            <TabPanel px={0} pt={4} pb={0}>
         <Grid
           templateColumns={{
             base: "1fr",
@@ -1093,6 +1111,15 @@ export default function HardwarePage() {
             />
           ))}
         </Grid>
+            </TabPanel>
+            <TabPanel px={0} pt={4} pb={0}>
+              {tabIndex === 1 && <ProcessDetailPanel />}
+            </TabPanel>
+            <TabPanel px={0} pt={4} pb={0}>
+              {tabIndex === 2 && <PerformancePanel />}
+            </TabPanel>
+          </TabPanels>
+        </IslandTabs>
       </VStack>
 
       {/* Detail Modal */}

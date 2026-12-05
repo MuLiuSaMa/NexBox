@@ -3,16 +3,19 @@
 // 使用并行扫描优化性能,只扫描已知缓存/临时目录,不做全盘泛匹配
 // ============================================================================
 
-use log::{debug, info};
+use log::{debug, info, warn};
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 use walkdir::WalkDir;
 
-use super::safety_constants::is_rebuildable_system_cache_path;
+use super::safety_constants::{
+    contains_path_segment, is_protected_extension_in_windows, is_protected_file_name,
+    is_protected_system_path, normalize_path,
+};
 use super::{CategoryScanResult, FileInfo, JunkCategory, JunkScanResult};
 
 /// 扫描引擎
@@ -107,6 +110,12 @@ impl ScanEngine {
             return result;
         }
 
+        // AppData 缓存不走静态路径表:它是按目录名匹配的大范围扫描,规则与路径列表不同。
+        if matches!(category, JunkCategory::AppDataCache) {
+            self.scan_appdata_cache_names(category, &mut result);
+            return result;
+        }
+
         let scan_paths = category.get_scan_paths();
         let patterns = category.get_file_patterns();
 
@@ -167,10 +176,7 @@ impl ScanEngine {
             .max_depth(self.max_depth)
             .follow_links(false)
             .into_iter()
-            .filter_entry(|e| {
-                !self.is_system_protected(e.path())
-                    && !self.is_persistent_app_profile_path(e.path())
-            });
+            .filter_entry(|e| !is_scan_protected(e.path()));
 
         for entry in walker.filter_map(|e| e.ok()) {
             let entry_path = entry.path();
@@ -190,8 +196,9 @@ impl ScanEngine {
                 continue;
             }
 
-            // 二次防线:即便未来新增扫描根,也不要把 WebView/Chromium 的持久化 Profile 数据当垃圾。
-            if self.is_persistent_app_profile_path(entry_path) {
+            // 二次防线:filter_entry 只在进入目录时判定,逐文件再查一次,
+            // 避免未来新增扫描根时把受保护文件或 WebView/Chromium 持久化数据当垃圾。
+            if is_scan_protected(entry_path) {
                 continue;
             }
 
@@ -311,78 +318,269 @@ impl ScanEngine {
         true
     }
 
-    /// 检查是否为系统保护路径(不应扫描)
-    pub(crate) fn is_system_protected(&self, path: &Path) -> bool {
-        let path_str = path.to_string_lossy().to_lowercase();
-
-        // 保护关键系统目录
-        let protected_paths = [
-            "system32",
-            "syswow64",
-            "winsxs",
-            "assembly",
-            "\\windows\\servicing",
-            "\\windows\\installer",
-            "\\windows\\logs\\cbs",
-            "\\program files",
-            "\\program files (x86)",
-            "\\programdata\\microsoft\\windows defender",
-            "\\users\\default",
-        ];
-
-        for protected in &protected_paths {
-            // Defender 和 System32 下只有清理向导明确标记的缓存子目录可扫描,父目录仍保持保护。
-            if path_str.contains(protected) && !is_rebuildable_system_cache_path(&path_str) {
-                return true;
-            }
-        }
-
-        // 保护系统关键文件扩展名
-        if let Some(ext) = path.extension() {
-            let ext_str = ext.to_string_lossy().to_lowercase();
-            let protected_exts = ["sys", "dll", "exe", "msi", "cat", "mum", "manifest"];
-            // 只在Windows目录下保护这些扩展名
-            if path_str.contains("\\windows\\") && protected_exts.contains(&ext_str.as_str()) {
-                return true;
-            }
-        }
-
-        false
-    }
-
-    /// 检查是否为 WebView/Chromium 应用的持久化 Profile 数据。
+    /// AppData 目录名扫描:在三个用户 profile 根下找名字本身就是缓存的目录。
     ///
-    /// MSIX/Tauri/Electron/WebView2 应用常把用户状态放在 LocalCache 下,例如 Claude 的
-    /// EBWebView\Default。这里面的 IndexedDB、Local Storage、各种 SQLite/LevelDB 文件
-    /// 不是纯缓存,删除后会导致会话列表、应用偏好或索引丢失。
-    pub(crate) fn is_persistent_app_profile_path(&self, path: &Path) -> bool {
-        let path_str = path.to_string_lossy().to_lowercase();
-        if !path_str.contains("\\appdata\\local\\packages\\") && !path_str.contains("\\ebwebview\\")
-        {
-            return false;
+    /// 与静态路径表的区别:路径表只能覆盖"已知应用",这里按目录名匹配,任何应用
+    /// 只要把缓存放在约定目录名下都能被接上。命中即停,不再下探,避免同一个 Cache
+    /// 的子孙目录被重复统计。
+    fn scan_appdata_cache_names(&self, category: &JunkCategory, result: &mut CategoryScanResult) {
+        let mut budget = AppDataScanBudget::default();
+        for root in appdata_profile_roots() {
+            if !root.is_dir() {
+                continue;
+            }
+            self.walk_appdata_for_caches(&root, 0, category, result, &mut budget);
+            if budget.truncated {
+                break;
+            }
         }
 
-        let persistent_markers = [
-            "\\ebwebview\\default\\",
-            "\\local storage\\",
-            "\\indexeddb\\",
-            "\\session storage\\",
-            "\\databases\\",
-            "\\file system\\",
-            "\\shared_proto_db\\",
-            "\\shared dictionary\\",
-            "\\autofillaimodelcache\\",
-            "\\autofillstrikedatabase\\",
-            "\\budgetdatabase\\",
-            "\\browsingtopicssitedata",
-            "\\browsingtopicsstate",
-            "\\bookmarkmergedsurfaceordering",
-        ];
-
-        persistent_markers
-            .iter()
-            .any(|marker| path_str.contains(marker))
+        if budget.truncated {
+            // 不做静默截断:用户看到的可清理量会偏小,必须能从日志知道原因。
+            warn!(
+                "AppData 缓存扫描触及预算上限(已访问 {} 个目录,命中 {} 个),结果可能不完整",
+                budget.visited_dirs, budget.matched_dirs
+            );
+        }
     }
+
+    fn walk_appdata_for_caches(
+        &self,
+        dir: &Path,
+        depth: usize,
+        category: &JunkCategory,
+        result: &mut CategoryScanResult,
+        budget: &mut AppDataScanBudget,
+    ) {
+        if depth > APPDATA_MAX_DEPTH || budget.truncated {
+            return;
+        }
+        let Ok(children) = fs::read_dir(dir) else {
+            debug!("跳过无法读取的目录: {:?}", dir);
+            return;
+        };
+
+        for child in children.filter_map(|entry| entry.ok()) {
+            let Ok(file_type) = child.file_type() else {
+                continue;
+            };
+            // 软链接与 junction 的 is_dir() 为 false,天然不会跟进到别的盘,
+            // 也就不会顺着链接把 profile 根之外的东西算进来或删掉。
+            if !file_type.is_dir() || file_type.is_symlink() {
+                continue;
+            }
+
+            budget.visited_dirs += 1;
+            if budget.visited_dirs > APPDATA_MAX_VISITED_DIRS {
+                budget.truncated = true;
+                return;
+            }
+
+            let path = child.path();
+            if is_scan_protected(&path) || is_appdata_packages_path(&path) {
+                continue;
+            }
+
+            let name = child.file_name().to_string_lossy().to_ascii_lowercase();
+            if APPDATA_CACHE_DIR_NAMES.contains(&name.as_str()) {
+                budget.matched_dirs += 1;
+                if budget.matched_dirs > APPDATA_MAX_MATCHED_DIRS {
+                    budget.truncated = true;
+                    return;
+                }
+                self.scan_path(&path, category, &["*"], result);
+                // 命中即停:白名单目录里不会再有需要单独统计的缓存
+                continue;
+            }
+
+            self.walk_appdata_for_caches(&path, depth + 1, category, result, budget);
+            if budget.truncated {
+                return;
+            }
+        }
+    }
+}
+
+// ============================================================================
+// AppData 目录名扫描的规则与预算
+// ============================================================================
+
+/// 从 profile 根往下找的最大层数。
+///
+/// 够覆盖 `Google\Chrome\User Data\Default\Cache`、`.codeium\windsurf\<版本>\Cache`
+/// 这类结构;再深只会把应用自带的运行时目录当缓存。
+const APPDATA_MAX_DEPTH: usize = 8;
+
+/// 已访问目录数上限。AppData 树可能极大,必须有硬预算兜底,否则一次扫描能跑几分钟。
+const APPDATA_MAX_VISITED_DIRS: usize = 300_000;
+
+/// 命中目录数上限。触顶即停并记录,避免把几十万个小缓存目录塞进结果。
+const APPDATA_MAX_MATCHED_DIRS: usize = 5_000;
+
+/// 命中即视为可清理缓存的目录名(小写)。
+///
+/// 与 light-c 的 `is_user_profile_cache` 同源。刻意不含 `service worker`:
+/// 它下面的 `CacheStorage` 是 PWA 离线站点数据,按缓存删会丢用户的离线内容
+/// (该风险由 `is_persistent_profile_data` 在扫描侧兜底拦截)。
+const APPDATA_CACHE_DIR_NAMES: &[&str] = &[
+    "cache",
+    "caches",
+    "cache2",
+    ".cache",
+    "cache data",
+    "code cache",
+    "gpucache",
+    "shadercache",
+    "d3dscache",
+    "crashdumps",
+    "media cache",
+    "startupcache",
+    "cache-tmp",
+    "crash reports",
+    // 包管理器缓存:100% 可重建,重新安装依赖时重新下载
+    "npm-cache",
+    "pnpm-cache",
+    "cacheddata",
+    ".pnpm-store",
+];
+
+/// 扫描预算:触顶时置 `truncated`,由调用方记录日志。
+#[derive(Default)]
+struct AppDataScanBudget {
+    visited_dirs: usize,
+    matched_dirs: usize,
+    truncated: bool,
+}
+
+/// 三个用户 profile 根。环境变量优先,缺失时按 `%USERPROFILE%\AppData\*` 兜底,
+/// 免得某个变量没设就整次扫描失败。
+fn appdata_profile_roots() -> Vec<PathBuf> {
+    let user_profile = std::env::var("USERPROFILE").ok().map(PathBuf::from);
+    let fallback = |leaf: &str| {
+        user_profile
+            .as_ref()
+            .map(|profile| profile.join("AppData").join(leaf))
+    };
+
+    ["Local", "Roaming", "LocalLow"]
+        .iter()
+        .enumerate()
+        .map(|(index, leaf)| {
+            let from_env = match index {
+                0 => std::env::var("LOCALAPPDATA").ok(),
+                1 => std::env::var("APPDATA").ok(),
+                _ => std::env::var("LOCALLOW").ok(),
+            };
+            from_env
+                .map(PathBuf::from)
+                .or_else(|| fallback(leaf))
+                .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default\AppData\Local"))
+        })
+        .collect()
+}
+
+/// MSIX 应用的 `LocalCache` 下放着 WebView2 用户 Profile、会话索引和应用状态,
+/// 整棵跳过,不能按目录名当缓存清。
+fn is_appdata_packages_path(path: &Path) -> bool {
+    contains_path_segment(
+        &normalize_path(&path.to_string_lossy()),
+        "appdata\\local\\packages",
+    )
+}
+
+// ============================================================================
+// 扫描侧统一保护判定
+// ============================================================================
+
+/// 扫描侧保护判定:扫了也删不掉、或者删了会丢用户数据的内容,一律不进结果。
+///
+/// 判定集合必须 ⊇ 删除侧(`DeleteEngine::is_protected_path`),否则用户看到的是
+/// 「扫到 8G,清完不到 8G」。扫描侧可以比删除侧更保守。
+pub(crate) fn is_scan_protected(path: &Path) -> bool {
+    let normalized = normalize_path(&path.to_string_lossy());
+
+    if is_protected_system_path(&normalized) {
+        return true;
+    }
+    if let Some(name) = path.file_name() {
+        if is_protected_file_name(&name.to_string_lossy().to_ascii_lowercase()) {
+            return true;
+        }
+    }
+    if let Some(ext) = path.extension() {
+        let ext_lower = ext.to_string_lossy().to_ascii_lowercase();
+        if is_protected_extension_in_windows(&normalized, &ext_lower) {
+            return true;
+        }
+    }
+
+    is_persistent_app_profile_path(path) || is_persistent_profile_data(path)
+}
+
+/// MSIX/Tauri/Electron/WebView2 应用常把用户状态放在 LocalCache 下,例如 Claude 的
+/// EBWebView\Default。这里面的 IndexedDB、Local Storage、各种 SQLite/LevelDB 文件
+/// 不是纯缓存,删除后会导致会话列表、应用偏好或索引丢失。
+fn is_persistent_app_profile_path(path: &Path) -> bool {
+    let path_str = normalize_path(&path.to_string_lossy());
+    if !contains_path_segment(&path_str, "appdata\\local\\packages")
+        && !contains_path_segment(&path_str, "ebwebview")
+    {
+        return false;
+    }
+
+    const PERSISTENT_MARKERS: &[&str] = &[
+        "ebwebview\\default",
+        "local storage",
+        "indexeddb",
+        "session storage",
+        "databases",
+        "file system",
+        "shared_proto_db",
+        "shared dictionary",
+        "autofillaimodelcache",
+        "autofillstrikedatabase",
+        "budgetdatabase",
+        "browsingtopicssitedata",
+        "browsingtopicsstate",
+        "bookmarkmergedsurfaceordering",
+    ];
+
+    PERSISTENT_MARKERS
+        .iter()
+        .any(|marker| contains_path_segment(&path_str, marker))
+}
+
+/// Chromium/Electron profile 下的持久化数据目录,**不依赖** packages/ebwebview 门禁。
+///
+/// 存在的原因:winapp2 的 Chrome/Edge 规则把 `blob_storage`、`File System`、
+/// `Service Worker` 全部按 REMOVESELF 整目录清理,而普通浏览器的 `User Data`
+/// 不在 `is_persistent_app_profile_path` 的门禁范围内 —— 结果是 PWA 离线数据、
+/// IndexedDB blob、OPFS 会被当垃圾删掉。
+///
+/// 标记一律用 `contains_path_segment` 判定:REMOVESELF 是按目录下手的,
+/// 只匹配 `\xxx\` 会漏掉目录本身(路径没有尾随分隔符),等于整目录照删。
+fn is_persistent_profile_data(path: &Path) -> bool {
+    let path_str = normalize_path(&path.to_string_lossy());
+    const PERSISTENT_PROFILE_DIRS: &[&str] = &[
+        // 站点数据与登录态
+        "local storage",
+        "session storage",
+        "indexeddb",
+        "databases",
+        "file system",
+        "webstorage",
+        "network",
+        // Service Worker 的离线资源与注册信息(ScriptCache 才是可重建的那部分)
+        "service worker\\cachestorage",
+        "service worker\\database",
+        // IndexedDB 的大对象与 Chromium 的 OPFS
+        "blob_storage",
+        "shared_proto_db",
+        "shared dictionary",
+    ];
+    PERSISTENT_PROFILE_DIRS
+        .iter()
+        .any(|marker| contains_path_segment(&path_str, marker))
 }
 
 // 为并行扫描实现Send和Sync
@@ -392,5 +590,52 @@ unsafe impl Sync for ScanEngine {}
 impl Default for ScanEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Winapp2 的 REMOVESELF 是按**目录**下手的:目录本身的路径没有尾随分隔符,
+    /// 如果保护标记只写 `\xxx\`,目录本身匹配不上,整目录会被照删。
+    #[test]
+    fn protects_persistent_profile_directories_themselves() {
+        for dir in [
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\IndexedDB",
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\blob_storage",
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\Service Worker\CacheStorage",
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\Local Storage",
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\Network",
+        ] {
+            assert!(is_scan_protected(Path::new(dir)), "{dir} 应受保护");
+        }
+    }
+
+    /// 保护不能扩大化:纯缓存目录必须仍可清理,否则等于功能退化。
+    #[test]
+    fn keeps_rebuildable_browser_cache_cleanable() {
+        for dir in [
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\Cache",
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\Code Cache",
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\GPUCache",
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\Service Worker\ScriptCache",
+        ] {
+            assert!(!is_scan_protected(Path::new(dir)), "{dir} 应仍可清理");
+        }
+    }
+
+    /// MSIX 应用的 Packages 目录整棵跳过,不能按目录名当缓存清。
+    #[test]
+    fn skips_appdata_packages_tree() {
+        assert!(is_appdata_packages_path(Path::new(
+            r"C:\Users\me\AppData\Local\Packages"
+        )));
+        assert!(is_appdata_packages_path(Path::new(
+            r"C:\Users\me\AppData\Local\Packages\Claude\LocalCache"
+        )));
+        assert!(!is_appdata_packages_path(Path::new(
+            r"C:\Users\me\AppData\Local\PackagesBackup"
+        )));
     }
 }

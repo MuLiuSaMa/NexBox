@@ -1,6 +1,7 @@
 import { Box, HStack, Text, VStack, Input, Portal } from "@chakra-ui/react";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { isValidHexColor, hexToHsv, hsvToHex, colorToHex } from "@/lib/color-utils";
+import { rafThrottle } from "@/lib/raf-throttle";
 
 import { useColorValue } from "@/hooks/use-color-value";
 const SV_PANEL_W = 200;
@@ -85,8 +86,8 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
   const handleSvMouseDown = useCallback((e: React.MouseEvent) => {
     isDragging.current = "sv";
     updateSvFromMouse(e);
-    const onMove = (ev: MouseEvent) => updateSvFromMouse(ev);
-    const onUp = () => { isDragging.current = null; document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); };
+    const onMove = rafThrottle((ev: MouseEvent) => updateSvFromMouse(ev));
+    const onUp = () => { isDragging.current = null; onMove.cancel(); document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); };
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp);
   }, []);
@@ -119,8 +120,8 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
   const handleHueMouseDown = useCallback((e: React.MouseEvent) => {
     isDragging.current = "hue";
     updateHueFromMouse(e);
-    const onMove = (ev: MouseEvent) => updateHueFromMouse(ev);
-    const onUp = () => { isDragging.current = null; document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); };
+    const onMove = rafThrottle((ev: MouseEvent) => updateHueFromMouse(ev));
+    const onUp = () => { isDragging.current = null; onMove.cancel(); document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); };
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp);
   }, []);

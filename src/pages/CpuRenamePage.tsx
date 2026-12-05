@@ -5,11 +5,8 @@ import {
   Grid,
   HStack,
   Input,
-  Tab,
-  TabList,
   TabPanel,
   TabPanels,
-  Tabs,
   Text,
   VStack,
   useColorModeValue,
@@ -19,6 +16,7 @@ import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { Cpu, RotateCcw, Sparkles } from "lucide-react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { CustomSelect } from "@/components/special/custom-select";
 import { PageHeader } from "@/components/special/page-header";
@@ -286,27 +284,25 @@ export default function CpuRenamePage() {
                 {t("cpuRename.newName")}
               </Text>
 
-              <Tabs
+              <IslandTabs
                 index={tabIndex}
                 onChange={setTabIndex}
-                variant="enclosed"
                 w="full"
-                colorScheme="gray"
               >
-                <TabList>
-                  <Tab color={textColor} _selected={{ color: headingColor, fontWeight: "600" }}>
+                <IslandTabList>
+                  <IslandTab>
                     Intel
-                  </Tab>
-                  <Tab color={textColor} _selected={{ color: headingColor, fontWeight: "600" }}>
+                  </IslandTab>
+                  <IslandTab>
                     AMD
-                  </Tab>
-                  <Tab color={textColor} _selected={{ color: headingColor, fontWeight: "600" }}>
+                  </IslandTab>
+                  <IslandTab>
                     Apple M4
-                  </Tab>
-                  <Tab color={textColor} _selected={{ color: headingColor, fontWeight: "600" }}>
+                  </IslandTab>
+                  <IslandTab>
                     {t("cpuRename.customTab")}
-                  </Tab>
-                </TabList>
+                  </IslandTab>
+                </IslandTabList>
                 <TabPanels>
                   <TabPanel px={0}>
                     {renderPresetTab(t("cpuRename.intelPresets"), INTEL_PRESETS)}
@@ -344,7 +340,7 @@ export default function CpuRenamePage() {
                     </Box>
                   </TabPanel>
                 </TabPanels>
-              </Tabs>
+              </IslandTabs>
 
               <VStack align="stretch" spacing={3} pt={1}>
                 <Button

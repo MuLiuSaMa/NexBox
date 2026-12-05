@@ -44,6 +44,7 @@ mod main_window;
 mod media_keys;
 mod mouse_poll;
 mod music;
+mod music_player;
 mod network_optimize;
 #[allow(dead_code, unused_imports)]
 mod netease_lyrics;
@@ -53,6 +54,8 @@ mod nvidia_recording;
 mod runtime_repair;
 mod optimization;
 mod overlay_panel;
+mod performance;
+mod process_detail;
 mod remote_access;
 mod power_settings;
 mod vertical_overlay;
@@ -80,6 +83,7 @@ mod steam;
 mod speedtest;
 mod storage_clean;
 mod storage_scan;
+mod ai_tool_cleaner;
 mod thirdparty_tools;
 mod community_tools;
 mod tray;
@@ -128,7 +132,7 @@ pub fn ensure_vertical_overlay<R: tauri::Runtime>(
     }
 
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(label.into()))
-        .title("NexBox Vertical Overlay")
+        .title("新境盒 · 竖排歌词")
         // 与其它窗口保持一致的 WebView2 参数：禁用 Chromium 自动媒体会话，
         // 避免与 smtc.rs 注册的「新境盒」媒体会话重复（参数必须全窗口一致，否则 WebView2 环境冲突导致窗口创建失败）
         .additional_browser_args(MAIN_BROWSER_ARGS)
@@ -279,8 +283,49 @@ pub fn attach_main_window_handlers<R: tauri::Runtime>(main_window: &tauri::Webvi
     });
 }
 
+/// 参与 EcoQoS 判定的常驻窗口（主窗口之外）。全部不可见才允许进入效能模式，
+/// 避免主窗口隐藏时连带把仍然可见的桌面歌词 / 灵动岛 / 竖排悬浮框一起降频。
+const RESIDENT_WINDOWS: [&str; 3] = ["dynamic-island", "desktop-lyrics", "vertical-overlay"];
+
+/// 是否还有任意常驻窗口处于可见状态。
+/// 窗口不存在（未创建 / 已销毁）视为不可见；取不到状态时保守按「可见」处理。
+fn any_resident_window_visible<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    use tauri::Manager;
+    if MAIN_WINDOW_VISIBLE.load(Ordering::SeqCst) {
+        return true;
+    }
+    RESIDENT_WINDOWS.iter().any(|label| {
+        app.get_webview_window(label)
+            .and_then(|win| win.is_visible().ok())
+            .unwrap_or(false)
+    })
+}
+
+/// 按当前所有常驻窗口的可见性刷新 EcoQoS：
+/// 任一可见 → 立即关闭；全部不可见 → 延时 3 秒后再开启（避免刚最小化又恢复时反复切换）。
+fn refresh_efficiency_mode<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(windows)]
+    {
+        if any_resident_window_visible(app) {
+            set_efficiency_mode(false);
+        } else {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                if !any_resident_window_visible(&app) {
+                    set_efficiency_mode(true);
+                }
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+    }
+}
+
 /// 通知前端主窗口可见性变化。仅在状态切换时发送，避免重复事件刷屏。
-/// 同时自动切换系统效能模式：隐藏时开启 EcoQoS 降功耗，恢复时关闭。
+/// 同时自动切换系统效能模式：所有常驻窗口都隐藏时开启 EcoQoS 降功耗，任一恢复可见即关闭。
 pub fn emit_main_visibility<R: tauri::Runtime>(app: &tauri::AppHandle<R>, visible: bool) {
     use tauri::Emitter;
     if MAIN_WINDOW_VISIBLE.swap(visible, Ordering::SeqCst) != visible {
@@ -290,21 +335,45 @@ pub fn emit_main_visibility<R: tauri::Runtime>(app: &tauri::AppHandle<R>, visibl
         // 恢复可见时切回 Normal。仅主窗口（占用最大），切换频率低，无感知。
         set_main_webview_memory_level(app, !visible);
 
-        #[cfg(windows)]
-        {
-            if visible {
-                set_efficiency_mode(false);
-            } else {
-                // 延时 3 秒，避免刚最小化又恢复时反复切换
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                    if !MAIN_WINDOW_VISIBLE.load(Ordering::SeqCst) {
-                        set_efficiency_mode(true);
-                    }
-                });
-            }
-        }
+        refresh_efficiency_mode(app);
     }
+}
+
+/// 多窗口可见性总线（按 label）。状态翻转时才 emit `window-visibility`
+/// （payload `{ label, visible }`），并同步该窗口 WebView 的内存目标等级。
+///
+/// 主窗口仍走 `emit_main_visibility`（`window-visibility-changed`），
+/// 现有前端监听零改动；本函数供桌面灵动岛 / 竖排悬浮框等常驻窗口使用。
+///
+/// 注意：`win.hide()` / `win.show()` 不产生 `WindowEvent`，必须在调用点显式调用本函数。
+pub fn emit_window_visibility<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+    visible: bool,
+) {
+    use tauri::Emitter;
+
+    static VISIBLE_MAP: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, bool>>,
+    > = std::sync::OnceLock::new();
+
+    let changed = {
+        let mut map = VISIBLE_MAP
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap();
+        map.insert(label.to_string(), visible) != Some(visible)
+    };
+    if !changed {
+        return;
+    }
+
+    let _ = app.emit(
+        "window-visibility",
+        serde_json::json!({ "label": label, "visible": visible }),
+    );
+    set_webview_memory_level(app, label, !visible);
+    refresh_efficiency_mode(app);
 }
 
 /// 设置主窗口 WebView 的内存目标级别（Windows，微软官方 API）。
@@ -354,6 +423,7 @@ fn set_webview_memory_level<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label:
 #[tauri::command]
 async fn set_lyrics_webview_memory_level(app: tauri::AppHandle, low: bool) {
     set_webview_memory_level(&app, "desktop-lyrics", low);
+    emit_window_visibility(&app, "desktop-lyrics", !low);
 }
 
 /// 当前是否处于开机自启(--autostart)模式。
@@ -469,7 +539,7 @@ pub fn run() {
             let _ = utils::cursor::install_lyrics_move_clamp(app.handle());
 
             utils::sys_info::check_and_send_statistics(app);
-            overlay_panel::start_hardware_poller();
+            overlay_panel::start_hardware_poller(app.handle().clone());
             hardware_report::start_recording();
 
             // 初始化 ACE / 反作弊自动检测（读取持久化配置并启动后台任务）
@@ -641,6 +711,9 @@ pub fn run() {
             // 注册本应用内置播放器的 SMTC 媒体会话（音量浮层/锁屏显示「新境盒」并支持媒体键控制）
             smtc::start(app.handle().clone());
 
+            // Rust 原生播放内核（P0：本地文件播放；播放线程独立于 WebView，游戏时不掉帧）
+            music_player::init(app.handle().clone());
+
             // 键盘物理媒体键统一捕获（前台聚焦时 WebView2 会抢键，必须用低层钩子在 WebView2 之前接管）
             media_keys::start(app.handle().clone());
 
@@ -668,6 +741,17 @@ pub fn run() {
         music::get_local_lyric,
         music::verify_local_covers,
         music::delete_cover_cache_files,
+        // === Rust 原生播放内核（P0）===
+        music_player::commands::music_play_file,
+        music_player::commands::music_play_url,
+        music_player::commands::music_pause,
+        music_player::commands::music_resume,
+        music_player::commands::music_toggle,
+        music_player::commands::music_seek,
+        music_player::commands::music_set_volume,
+        music_player::commands::music_stop,
+        music_player::commands::music_state,
+        music_player::commands::music_spectrum_subscribe,
         // === 音乐播放器 API ===
         music_api::music_search,
         music_api::music_song_url,
@@ -1169,6 +1253,7 @@ pub fn run() {
         // === 桌面灵动岛窗口（把内嵌岛搬到桌面上，状态真源仍在主窗口）===
         island_window::set_dynamic_island_enabled,
         island_window::dynamic_island_set_click_through,
+        island_window::island_cursor_probe,
         game_launcher::launch_game,
         game_launcher::search_delta_force_launcher,
         game_launcher::get_default_delta_force_game,
@@ -1244,6 +1329,10 @@ pub fn run() {
             storage_scan::reveal_large_file,
             storage_scan::delete_large_file,
             storage_scan::get_drive_list,
+            // === AI 工具清理(移植自 light-c-main) ===
+            ai_tool_cleaner::scan_ai_tool_caches,
+            ai_tool_cleaner::delete_ai_tool_caches,
+            ai_tool_cleaner::list_ai_cache_files,
             utils::sys_info::get_system_locale,
             utils::sys_info::get_system_username,
             tray::minimize_to_tray,
@@ -1269,6 +1358,10 @@ pub fn run() {
         // === CPU 核心调度 ===
         cpu_scheduler::get_cpu_topology,
         cpu_scheduler::get_process_list,
+        process_detail::start_process_monitor,
+        process_detail::stop_process_monitor,
+        process_detail::get_process_detail_list,
+        performance::get_performance_snapshot,
         cpu_scheduler::get_process_affinity,
         cpu_scheduler::set_process_affinity,
         cpu_scheduler::restore_process_affinity,

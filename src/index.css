@@ -408,3 +408,12 @@ input.lyrics-vol-slider::-webkit-slider-thumb {
     corner-shape: round;
   }
 }
+
+/* 窗口隐藏 / 最小化时暂停全部 CSS 动画。
+   WebView2 启动参数已关闭 Chromium 后台节流（后台音乐播放依赖），
+   不显式暂停的话 infinite 动画在托盘状态下仍会持续占用合成开销。 */
+body[data-window-hidden] *,
+body[data-window-hidden] *::before,
+body[data-window-hidden] *::after {
+  animation-play-state: paused !important;
+}

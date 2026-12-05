@@ -20,7 +20,8 @@ use super::detection::DetectionService;
 use super::parser::{CleanerEntry, ExcludeType, FileKeyEntry, FileKeyFlag};
 use super::path_expander::{matches_wildcard, PathExpander};
 use crate::storage_scan::file_info::{CategoryScanResult, FileInfo};
-use crate::storage_scan::scan_engine::ScanEngine;
+use crate::storage_scan::scan_engine::is_scan_protected;
+use crate::storage_scan::size::dir_size_no_follow;
 use crate::storage_scan::JunkCategory;
 
 /// 扫描并发线程数(与 ScanEngine 风格一致的有界并行)
@@ -290,27 +291,17 @@ fn root_excluded(dir: &str, exclusions: &[ExclusionRule]) -> bool {
         .any(|rule| rule.pattern.is_none() && normalized.starts_with(&rule.dir_prefix_lower()))
 }
 
-/// 扫描期保护:系统路径 / WebView 持久化数据 / 浏览器扩展 IndexedDB
+/// 扫描期保护:与内置引擎共用同一套判定,保证「扫得到 = 删得掉」。
+///
+/// 历史上这里每处理一个文件就 `ScanEngine::new()` 一次(克隆 17 个枚举),
+/// 改成静态函数调用后是净加速。
 fn protected_by_scan(path: &Path) -> bool {
-    let engine = ScanEngine::new();
-    if engine.is_system_protected(path) || engine.is_persistent_app_profile_path(path) {
-        return true;
-    }
-    // TubaTools 同款安全网:浏览器扩展数据库(1Password/Bitwarden/uBlock 等)
-    let path_str = path.to_string_lossy().to_ascii_lowercase();
-    path_str.contains("\\indexeddb\\chrome-extension_")
+    is_scan_protected(path)
 }
 
 /// 递归统计目录大小(仅文件,不跟随链接)
 fn dir_size(dir: &Path) -> u64 {
-    walkdir::WalkDir::new(dir)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| e.metadata().ok())
-        .map(|m| m.len())
-        .sum()
+    dir_size_no_follow(dir)
 }
 
 fn modified_time(path: &Path) -> Option<i64> {

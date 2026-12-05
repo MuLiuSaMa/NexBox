@@ -78,7 +78,10 @@ export default function TimeSyncPage() {
   // 实时系统时钟（每秒跳动）
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 1000);
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      setNow(new Date());
+    }, 1000);
     return () => clearInterval(id);
   }, []);
 
@@ -163,7 +166,10 @@ export default function TimeSyncPage() {
   // 实时轮询：每 1s 并发检测一轮
   useEffect(() => {
     if (cards.length === 0) return;
-    const id = setInterval(() => fireBatch(), POLL_INTERVAL_MS);
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      fireBatch();
+    }, POLL_INTERVAL_MS);
     return () => clearInterval(id);
   }, [cards.length, fireBatch]);
 

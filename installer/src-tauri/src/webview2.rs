@@ -16,7 +16,9 @@ const WEBVIEW2_CLIENT_KEYS: [(&winreg::HKEY, &str); 3] = [
 const WEBVIEW2_DOWNLOAD_URL: &str = "https://developer.microsoft.com/zh-cn/microsoft-edge/webview2";
 
 const MB_YESNO: u32 = 0x4;
+const MB_OK: u32 = 0x0;
 const MB_ICONWARNING: u32 = 0x30;
+const MB_ICONERROR: u32 = 0x10;
 const MB_SETFOREGROUND: u32 = 0x0001_0000;
 const MB_TOPMOST: u32 = 0x0004_0000;
 const IDYES: i32 = 6;
@@ -53,8 +55,9 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 检测系统是否已安装 WebView2 运行时（与微软官方检测口径一致：pv 值存在且不为占位版本）
-pub fn is_available() -> bool {
+/// 探测 WebView2 运行时注册信息，返回 (注册表路径, pv)。口径与微软官方一致：
+/// pv 存在且不为占位版本即视为已安装。
+pub fn detect() -> Option<(String, String)> {
     for (hkey, root) in WEBVIEW2_CLIENT_KEYS {
         let path = format!("{}\\Microsoft\\EdgeUpdate\\Clients\\{}", root, WEBVIEW2_CLIENT_GUID);
         let Ok(key) = RegKey::predef(*hkey).open_subkey(&path) else {
@@ -63,23 +66,61 @@ pub fn is_available() -> bool {
         let Ok(pv) = key.get_value::<String, _>("pv") else {
             continue;
         };
-        let pv = pv.trim();
+        let pv = pv.trim().to_string();
         if !pv.is_empty() && pv != "0.0.0.0" {
-            return true;
+            return Some((path, pv));
         }
     }
-    false
+    None
 }
 
-fn is_system_language_chinese() -> bool {
+/// 检测系统是否已安装 WebView2 运行时
+pub fn is_available() -> bool {
+    detect().is_some()
+}
+
+/// 原生「是/否」询问框，供界面加载失败时的兜底路径使用（不依赖 WebView2）。
+pub fn ask_yes_no(text: &str, caption: &str) -> bool {
+    let text_w = wide(text);
+    let caption_w = wide(caption);
+    let clicked = unsafe {
+        MessageBoxW(
+            0,
+            text_w.as_ptr(),
+            caption_w.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
+    clicked == IDYES
+}
+
+/// 原生提示框（仅「确定」），供兜底路径报告结果使用。
+pub fn notify(text: &str, caption: &str) {
+    let text_w = wide(text);
+    let caption_w = wide(caption);
+    unsafe {
+        MessageBoxW(
+            0,
+            text_w.as_ptr(),
+            caption_w.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+        );
+    }
+}
+
+pub fn is_system_language_chinese() -> bool {
     (unsafe { GetUserDefaultUILanguage() } as u32 & 0x3FF) == LANG_PRIMARY_ZH
 }
 
 /// GUI 启动前调用：缺少 WebView2 时弹原生提示，用户确认后跳转官网下载页，随后退出进程。
 /// 静默安装（/S）不经过此路径——纯 Rust 安装逻辑不依赖 WebView2。
 pub fn ensure_runtime_or_exit() {
-    if is_available() {
-        return;
+    match detect() {
+        Some((path, pv)) => {
+            crate::diag::info(format!("[webview2] 已安装 pv={pv} ({path})"));
+            return;
+        }
+        None => crate::diag::info("[webview2] 未检测到 WebView2 运行时"),
     }
 
     let (text, caption) = if is_system_language_chinese() {
@@ -94,18 +135,7 @@ pub fn ensure_runtime_or_exit() {
         )
     };
 
-    let text_w = wide(text);
-    let caption_w = wide(caption);
-    let clicked_yes = unsafe {
-        MessageBoxW(
-            0,
-            text_w.as_ptr(),
-            caption_w.as_ptr(),
-            MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
-        )
-    } == IDYES;
-
-    if clicked_yes {
+    if ask_yes_no(text, caption) {
         let url_w = wide(WEBVIEW2_DOWNLOAD_URL);
         let open_w = wide("open");
         unsafe {

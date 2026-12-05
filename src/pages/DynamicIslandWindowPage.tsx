@@ -27,6 +27,8 @@ import {
   type RemoteIslandSnapshot,
 } from "@/components/ui/dynamic-island";
 import { DynamicIslandHost } from "@/components/ui/dynamic-island";
+import { isWindowVisibleNow } from "@/hooks/use-window-visible";
+import { rafThrottle } from "@/lib/raf-throttle";
 
 /** 必须与 Rust 侧 island_window.rs 的 inner_size 保持一致（逻辑像素） */
 const WINDOW_LOGICAL_W = 348;
@@ -144,11 +146,14 @@ export default function DynamicIslandWindowPage() {
 
   // 穿透活动锁：只在非穿透期间（窗口收得到鼠标事件）才会触发，光标在窗内移动即续期
   useEffect(() => {
-    const onMove = () => {
+    const onMove = rafThrottle(() => {
       lockThroughUntilRef.current = Date.now() + 400;
-    };
+    });
     window.addEventListener("mousemove", onMove);
-    return () => window.removeEventListener("mousemove", onMove);
+    return () => {
+      onMove.cancel();
+      window.removeEventListener("mousemove", onMove);
+    };
   }, []);
 
   // 强制整窗背景透明：index.css 的 :root{background-color} 会填充 WebView2 导致穿透失效
@@ -167,50 +172,44 @@ export default function DynamicIslandWindowPage() {
     };
   }, []);
 
-  // ── 闪烁诊断（验证后可移除）──
-  // 1) 渲染停摆探测：正常 60fps 帧间隔 ~16ms，出现 >500ms 间隔 = 渲染被挂起
-  //    （Chromium 遮挡误判/后台节流），这正是"不碰也闪、动画抽搐"的直接证据
-  // 2) visibilitychange 监控：visibilityState 翻转 = 遮挡计算误判的铁证
-  useEffect(() => {
-    let last = performance.now();
-    let raf = 0;
-    const tick = (now: number) => {
-      const delta = now - last;
-      if (delta > 500) {
-        console.warn(`[IslandWindow] 渲染停摆 ${Math.round(delta)}ms @ ${new Date().toISOString()}`);
-      }
-      last = now;
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    const onVis = () => {
-      console.warn(`[IslandWindow] visibility -> ${document.visibilityState} @ ${new Date().toISOString()}`);
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      cancelAnimationFrame(raf);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, []);
-
   // 定位主屏顶部中央；每 2s 兜底校正一次（改分辨率 / 插拔显示器后自动归位）
   useEffect(() => {
     const win = getCurrentWindow();
     let disposed = false;
+    let target: { x: number; y: number } | null = null;
+    let screenKey = "";
+    let cycle = 0;
+
+    const resolveTarget = async () => {
+      // 主屏优先；取不到（极端驱动/虚拟屏）时回退到枚举出的第一个显示器
+      const all = await availableMonitors();
+      const primary = (await primaryMonitor().catch(() => null)) ?? all[0] ?? null;
+      if (!primary) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const wPhys = Math.round(WINDOW_LOGICAL_W * dpr);
+      screenKey = `${window.screen.width}x${window.screen.height}@${dpr}`;
+      return {
+        x: primary.position.x + Math.max(0, Math.round((primary.size.width - wPhys) / 2)),
+        y: primary.position.y,
+      };
+    };
 
     const place = async () => {
       try {
-        // 主屏优先；取不到（极端驱动/虚拟屏）时回退到枚举出的第一个显示器
-        const all = await availableMonitors();
-        const primary = (await primaryMonitor().catch(() => null)) ?? all[0] ?? null;
-        if (disposed || !primary) return;
-        const dpr = window.devicePixelRatio || 1;
-        const wPhys = Math.round(WINDOW_LOGICAL_W * dpr);
-        const x = primary.position.x + Math.max(0, Math.round((primary.size.width - wPhys) / 2));
-        const y = primary.position.y;
+        if (disposed) return;
+        cycle += 1;
         const cur = await win.outerPosition().catch(() => null);
-        if (cur && Math.abs(cur.x - x) <= 1 && Math.abs(cur.y - y) <= 1) return;
-        await win.setPosition(new PhysicalPosition(x, y));
+        const screenChanged = screenKey !== `${window.screen.width}x${window.screen.height}@${window.devicePixelRatio || 1}`;
+        // 已有目标位置、屏幕参数未变、且每 10s 兜底重查一次显示器：
+        // 常规周期只花 1 次 IPC（outerPosition），不再每轮枚举显示器
+        if (target && !screenChanged && cycle % 5 !== 0) {
+          if (cur && Math.abs(cur.x - target.x) <= 1 && Math.abs(cur.y - target.y) <= 1) return;
+        }
+        const next = await resolveTarget();
+        if (disposed || !next) return;
+        target = next;
+        if (cur && Math.abs(cur.x - next.x) <= 1 && Math.abs(cur.y - next.y) <= 1) return;
+        await win.setPosition(new PhysicalPosition(next.x, next.y));
       } catch (e) {
         console.error("[IslandWindow] 定位失败:", e);
       }
@@ -275,16 +274,14 @@ export default function DynamicIslandWindowPage() {
       const onSetting = await listen<{ enabled?: boolean }>("island:setting-changed", (e) => {
         if (e.payload?.enabled === false) retire();
       });
-      const onClosed = await listen("island:closed", retire);
       if (cancelled) {
         onSnapshot();
         onTrack();
         onProgress();
         onSetting();
-        onClosed();
         return;
       }
-      unlisten.push(onSnapshot, onTrack, onProgress, onSetting, onClosed);
+      unlisten.push(onSnapshot, onTrack, onProgress, onSetting);
 
       // 就绪：请求主窗口把当前快照与音乐数据全量推一份（重建窗口时靠它拿到歌曲数据）
       void emit("island:ready", {});
@@ -347,7 +344,7 @@ export default function DynamicIslandWindowPage() {
     };
 
     const tick = async () => {
-      if (disposed || busy) return;
+      if (disposed || busy || !isWindowVisibleNow()) return;
       busy = true;
       try {
         if (mouseDownAtRef.current && Date.now() - mouseDownAtRef.current < 5000) {
@@ -376,18 +373,20 @@ export default function DynamicIslandWindowPage() {
           await setThrough(true);
           return;
         }
-        const [cursor, pos] = await Promise.all([
-          invoke<{ x: number; y: number }>("get_cursor_position"),
-          win.outerPosition(),
-        ]);
+        const probe = await invoke<{
+          cursor_x: number;
+          cursor_y: number;
+          win_x: number;
+          win_y: number;
+        }>("island_cursor_probe");
         const dpr = window.devicePixelRatio || 1;
         const r = el.getBoundingClientRect();
         const margin = (throughRef.current ? HIT_MARGIN : HIT_MARGIN + HIT_EXIT_EXTRA) * dpr;
         const inside =
-          cursor.x >= pos.x + r.left * dpr - margin &&
-          cursor.x <= pos.x + r.right * dpr + margin &&
-          cursor.y >= pos.y + r.top * dpr - margin &&
-          cursor.y <= pos.y + r.bottom * dpr + margin;
+          probe.cursor_x >= probe.win_x + r.left * dpr - margin &&
+          probe.cursor_x <= probe.win_x + r.right * dpr + margin &&
+          probe.cursor_y >= probe.win_y + r.top * dpr - margin &&
+          probe.cursor_y <= probe.win_y + r.bottom * dpr + margin;
         // 切回穿透时同样定期强制复述：内容显示期间 WebView2 子窗口若重建，
         // 新建子窗口默认 enabled，会重新长出死区
         const now = Date.now();

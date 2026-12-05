@@ -14,6 +14,7 @@ export default tseslint.config(
       "NexBox-Android/**",
       "NexBox-Tools/**",
       "R560-developer/**",
+      "FlClash-main/**",
       "Temp/**",
       "monitor/**",
       "aq_registry/**",

@@ -5,6 +5,7 @@ import { motion, useAnimationControls } from "framer-motion";
 import { useColorModeValue, Tooltip } from "@chakra-ui/react";
 import { useNavigate } from "react-router-dom";
 import { useThemeColor } from "@/contexts/theme-color-context";
+import { rafThrottle } from "@/lib/raf-throttle";
 import { useBackground } from "@/contexts/background-context";
 import { useLiquidGlassRefraction, ISLAND_FILTER_ID } from "@/components/special/liquid-glass-svg-filter";
 import {
@@ -537,10 +538,10 @@ function updatePersistent(id: string, options: IslandOptions, animate = true) {
 /** 关闭持久基线：清除 pending；若正显示基线则淡出，否则不影响当前普通提示 */
 function closePersistent(id: string) {
   if (IS_ISLAND_WINDOW) return;
-  if (!pending || pending.id !== id) return;
-  pending = null;
+  if (pending?.id === id) pending = null;
   if (current?.id === id) {
-    current = null;
+    // 另一个持久基线在等位时接上，避免两个基线互相卡死
+    current = pending && pending.id !== id ? pending : null;
     revision++;
     emit();
   }
@@ -801,29 +802,54 @@ function SemanticIcon({ iconKey }: { iconKey: IconKey }) {
 /* AudioContext 未激活时会导致静音，严重破坏播放。因此改为纯前端       */
 /* 驱动的平滑波动动画：播放期间跳动，暂停时归零（仅作视觉「音量波动」）。 */
 /* ------------------------------------------------------------------ */
-function useSongLevels(playing: boolean): number[] {
+function useSongLevels(playing: boolean) {
   const BAR_COUNT = 5;
   const rafRef = useRef<number>(0);
-  const [levels, setLevels] = useState<number[]>(() => Array(BAR_COUNT).fill(0));
+  const levelsRef = useRef<number[]>(Array(BAR_COUNT).fill(0));
+  // 条形元素注册表：rAF 每帧直接写 style.height，不经过 React state，
+  // 避免播放期间每帧触发整个 MusicIslandContent 重渲染（帧率保持显示器原生刷新率，不限帧）
+  const barsRef = useRef<Map<string, { el: HTMLDivElement; levelIndex: number; minHeight: number; maxHeight: number }>>(
+    new Map(),
+  );
+
+  const registerBar = useCallback(
+    (key: string, el: HTMLDivElement | null, levelIndex: number, minHeight: number, maxHeight: number) => {
+      if (el) barsRef.current.set(key, { el, levelIndex, minHeight, maxHeight });
+      else barsRef.current.delete(key);
+    },
+    [],
+  );
+
+  const applyLevels = useCallback(() => {
+    const levels = levelsRef.current;
+    barsRef.current.forEach((bar) => {
+      bar.el.style.height = `${Math.max(bar.minHeight, Math.round(levels[bar.levelIndex] * bar.maxHeight))}px`;
+    });
+  }, []);
 
   useEffect(() => {
     if (!playing) {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
-      setLevels(Array(BAR_COUNT).fill(0));
+      levelsRef.current = Array(BAR_COUNT).fill(0);
+      applyLevels();
       return;
     }
     let t = 0;
     const tick = () => {
+      if (document.hidden) {
+        rafRef.current = requestAnimationFrame(tick);
+        return;
+      }
       // 多正弦叠加+轻微噪声，得到连续、起伏不乱的「音量波动」
       t += 0.06;
-      const next: number[] = [];
+      const next = levelsRef.current;
       for (let i = 0; i < BAR_COUNT; i++) {
         const envelope = 0.5 + 0.5 * Math.sin(t * 1.7 + i * 1.1) * Math.sin(t * 0.9 + i * 0.7);
         const ripple = 0.4 * Math.sin(t * 3.1 + i * 2.3);
-        next.push(Math.max(0.06, Math.min(1, envelope * 0.7 + ripple * 0.5)));
+        next[i] = Math.max(0.06, Math.min(1, envelope * 0.7 + ripple * 0.5));
       }
-      setLevels(next);
+      applyLevels();
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
@@ -831,9 +857,9 @@ function useSongLevels(playing: boolean): number[] {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
     };
-  }, [playing]);
+  }, [playing, applyLevels]);
 
-  return levels;
+  return { registerBar };
 }
 
 function formatMusicTime(sec: number): string {
@@ -898,7 +924,7 @@ function MusicIslandContent({ expanded, expandedVisible, foldVisible }: { expand
   // （见 pages/DynamicIslandWindowPage.tsx），缓存 getState() 会拿到覆写前的旧实现
   const act = () => useMusicStore.getState();
   const playing = isExternal ? externalPlaying : isPlaying;
-  const levels = useSongLevels(playing);
+  const { registerBar } = useSongLevels(playing);
 
   const [time, setTime] = useState(0);
   useEffect(() => {
@@ -1116,16 +1142,16 @@ function MusicIslandContent({ expanded, expandedVisible, foldVisible }: { expand
           pointerEvents: "none",
         }}
       >
-        {levels.map((v, i) => (
+        {Array.from({ length: 5 }).map((_, i) => (
           <div
             key={i}
+            ref={(el) => registerBar(`fold-${i}`, el, i, 3, 13)}
             style={{
               width: 2.5,
-              height: Math.max(3, Math.round(v * 13)),
+              height: 3,
               borderRadius: 999,
               background: titleColor,
               opacity: 0.85,
-              transition: "height 90ms linear",
             }}
           />
         ))}
@@ -1156,22 +1182,19 @@ function MusicIslandContent({ expanded, expandedVisible, foldVisible }: { expand
             onClick={(e) => e.stopPropagation()}
             style={{ position: "relative", height: 22, display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 6, marginLeft: 12, marginRight: 12, minWidth: 0 }}
           >
-            {Array.from({ length: 24 }).map((_, i) => {
-              const v = levels[i % levels.length];
-              return (
-                <div
-                  key={i}
-                  style={{
-                    width: 3,
-                    height: Math.max(4, Math.round(v * 20)),
-                    borderRadius: 999,
-                    background: primaryColor,
-                    opacity: 0.9,
-                    transition: "height 90ms linear",
-                  }}
-                />
-              );
-            })}
+            {Array.from({ length: 24 }).map((_, i) => (
+              <div
+                key={i}
+                ref={(el) => registerBar(`wide-${i}`, el, i % 5, 4, 20)}
+                style={{
+                  width: 3,
+                  height: 4,
+                  borderRadius: 999,
+                  background: primaryColor,
+                  opacity: 0.9,
+                }}
+              />
+            ))}
           </div>
         ) : isExternal ? (
           <div
@@ -1489,6 +1512,7 @@ export function DynamicIslandHost() {
         id: "music",
         kind: "music",
         duration: null,
+        persistent: true,
         iconKey: "music",
         title: useExternal ? externalTitle! : currentSong!.name,
       });
@@ -1672,7 +1696,7 @@ export function DynamicIslandHost() {
   const pendingLeaveRef = useRef(false);
   useEffect(() => {
     if (!expanded) return;
-    const onMove = (e: MouseEvent) => {
+    const onMove = rafThrottle((e: MouseEvent) => {
       if (!expandedRef.current) return;
       const el = islandRef.current;
       if (!el) return;
@@ -1690,9 +1714,12 @@ export function DynamicIslandHost() {
           handleMouseLeave();
         });
       }
-    };
+    });
     window.addEventListener("mousemove", onMove);
-    return () => window.removeEventListener("mousemove", onMove);
+    return () => {
+      onMove.cancel();
+      window.removeEventListener("mousemove", onMove);
+    };
   }, [expanded, handleMouseLeave]);
 
   // 点击：有自定义 onClick 直接触发（如完成态重启安装）；

@@ -1,0 +1,532 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use ringbuf::traits::{Observer, Producer};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+use super::converter::Converter;
+use super::decoder::Decoder;
+use super::output::{self, DeviceInfo, Output};
+use super::ring;
+use super::spectrum::{SpectrumTap, BAND_COUNT};
+use super::state::{now_ms, PlayerSnapshot, PositionPayload, TrackMeta};
+
+pub enum Source {
+    File(String),
+    Url(String),
+}
+
+pub enum Cmd {
+    Play { source: Source, meta: TrackMeta },
+    Pause,
+    Resume,
+    Toggle,
+    Seek(u64),
+    SetVolume(f32),
+    SetSpectrum(bool),
+    Stop,
+}
+
+/// 事件发射器：抽成闭包是为了让引擎能脱离 Tauri 做端到端测试。
+pub type EmitFn = Box<dyn Fn(&str, serde_json::Value) + Send>;
+
+const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+const STATE_MIN_GAP: Duration = Duration::from_millis(50);
+
+/// 等级(0~1) → 增益，与前端 `src/lib/volume.ts` 的平方曲线保持一致
+fn volume_to_gain(level: f32) -> f32 {
+    let l = level.clamp(0.0, 1.0);
+    l * l
+}
+
+pub fn spawn(app: AppHandle, snapshot: Arc<RwLock<PlayerSnapshot>>) -> Sender<Cmd> {
+    let emit: EmitFn = Box::new(move |event, payload| {
+        let _ = app.emit(event, payload);
+    });
+    spawn_with_emitter(emit, snapshot)
+}
+
+pub fn spawn_with_emitter(emit: EmitFn, snapshot: Arc<RwLock<PlayerSnapshot>>) -> Sender<Cmd> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("music-player".into())
+        .spawn(move || {
+            let mut engine = Engine::new(emit, snapshot);
+            engine.run(rx);
+        })
+        .expect("启动音乐播放线程失败");
+    tx
+}
+
+struct Engine {
+    emit: EmitFn,
+    snapshot: Arc<RwLock<PlayerSnapshot>>,
+    decoder: Option<Decoder>,
+    converter: Option<Converter>,
+    output: Option<Output>,
+    producer: Option<ringbuf::HeapProd<f32>>,
+    gain: Arc<AtomicU32>,
+    playing: bool,
+    eof: bool,
+    /// 本次输出会话的起点（seek / 恢复播放后的位置），位置 = base_ms + 已播帧换算
+    base_ms: u64,
+    duration_ms: u64,
+    volume: f32,
+    out_rate: u32,
+    out_channels: usize,
+    pending: Vec<f32>,
+    last_pos_emit: Instant,
+    last_state_emit: Instant,
+    last_frames: u64,
+    idle_ticks: u32,
+    dirty: bool,
+    seq: u64,
+    tap: SpectrumTap,
+    spectrum_enabled: bool,
+    last_spec: Instant,
+}
+
+impl Engine {
+    fn new(emit: EmitFn, snapshot: Arc<RwLock<PlayerSnapshot>>) -> Self {
+        let mut engine = Self {
+            emit,
+            snapshot,
+            decoder: None,
+            converter: None,
+            output: None,
+            producer: None,
+            gain: Arc::new(AtomicU32::new(volume_to_gain(0.7).to_bits())),
+            playing: false,
+            eof: false,
+            base_ms: 0,
+            duration_ms: 0,
+            volume: 0.7,
+            out_rate: 0,
+            out_channels: 2,
+            pending: Vec::new(),
+            last_pos_emit: Instant::now(),
+            last_state_emit: Instant::now(),
+            last_frames: 0,
+            idle_ticks: 0,
+            dirty: true,
+            seq: 0,
+            tap: SpectrumTap::new(),
+            spectrum_enabled: false,
+            last_spec: Instant::now(),
+        };
+        engine.write_snapshot();
+        engine
+    }
+
+    fn run(&mut self, rx: Receiver<Cmd>) {
+        log::info!("[music-player] 播放线程启动");
+        loop {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(cmd) => self.handle(cmd),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+
+            if self.playing && !self.eof {
+                self.pump();
+            }
+            if self.playing {
+                self.detect_end();
+            }
+            self.tick();
+        }
+        log::info!("[music-player] 播放线程退出");
+    }
+
+    fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Play { source, meta } => self.play(source, meta),
+            Cmd::Pause => self.pause(),
+            Cmd::Resume => self.resume(),
+            Cmd::Toggle => {
+                if self.playing {
+                    self.pause()
+                } else {
+                    self.resume()
+                }
+            }
+            Cmd::Seek(ms) => self.seek(ms),
+            Cmd::SetVolume(level) => self.set_volume(level),
+            Cmd::SetSpectrum(on) => {
+                self.spectrum_enabled = on;
+            }
+            Cmd::Stop => self.stop(),
+        }
+    }
+
+    // ── 播放控制 ──────────────────────────────────────────────
+
+    fn play(&mut self, source: Source, meta: TrackMeta) {
+        self.stop_output();
+        self.pending.clear();
+        self.eof = false;
+        self.base_ms = 0;
+        self.last_frames = 0;
+        self.idle_ticks = 0;
+
+        let decoder = match &source {
+            Source::File(path) => Decoder::open(path),
+            Source::Url(url) => Decoder::open_url(url),
+        };
+        let decoder = match decoder {
+            Ok(d) => d,
+            Err(e) => {
+                self.fail(&e);
+                return;
+            }
+        };
+
+        self.duration_ms = if decoder.duration_ms > 0 {
+            decoder.duration_ms
+        } else {
+            meta.duration_ms
+        };
+        self.decoder = Some(decoder);
+
+        {
+            let mut s = self.snapshot.write().unwrap();
+            s.song_id = meta.id.clone();
+            s.name = meta.name.clone();
+            s.artist = meta.artist.clone();
+            s.cover = meta.cover.clone();
+            s.provider = meta.provider.clone();
+            s.duration_ms = self.duration_ms;
+        }
+
+        if let Err(e) = self.start_output(0) {
+            self.fail(&e);
+            return;
+        }
+
+        self.playing = true;
+        self.dirty = true;
+        log::info!(
+            "[music-player] 开始播放：{}",
+            match &source {
+                Source::File(p) => p.as_str(),
+                Source::Url(u) => u.as_str(),
+            }
+        );
+    }
+
+    fn pause(&mut self) {
+        if !self.playing {
+            return;
+        }
+        let pos = self.position_ms();
+        self.base_ms = pos;
+        self.stop_output();
+        self.playing = false;
+        self.dirty = true;
+    }
+
+    fn resume(&mut self) {
+        if self.playing || self.decoder.is_none() {
+            return;
+        }
+        let pos = self.base_ms;
+        // 暂停时解码器已经读超前约 2 秒（缓冲里的数据被丢弃），恢复必须回到暂停点
+        if let Some(dec) = self.decoder.as_mut() {
+            if let Err(e) = dec.seek_ms(pos) {
+                self.fail(&e);
+                return;
+            }
+        }
+        if let Err(e) = self.start_output(pos) {
+            self.fail(&e);
+            return;
+        }
+        self.playing = true;
+        self.dirty = true;
+    }
+
+    fn seek(&mut self, ms: u64) {
+        let target = if self.duration_ms > 0 { ms.min(self.duration_ms) } else { ms };
+        let was_playing = self.playing;
+        self.stop_output();
+        self.base_ms = target;
+        self.pending.clear();
+        self.eof = false;
+        self.last_frames = 0;
+        self.idle_ticks = 0;
+
+        if let Some(dec) = self.decoder.as_mut() {
+            if let Err(e) = dec.seek_ms(target) {
+                self.fail(&e);
+                return;
+            }
+        }
+        if was_playing {
+            if let Err(e) = self.start_output(target) {
+                self.fail(&e);
+                return;
+            }
+            self.playing = true;
+        }
+        self.dirty = true;
+    }
+
+    fn stop(&mut self) {
+        self.stop_output();
+        self.decoder = None;
+        self.converter = None;
+        self.pending.clear();
+        self.playing = false;
+        self.eof = false;
+        self.base_ms = 0;
+        self.duration_ms = 0;
+        self.dirty = true;
+        let mut s = self.snapshot.write().unwrap();
+        s.song_id.clear();
+        s.name.clear();
+        s.artist.clear();
+        s.cover.clear();
+        s.provider.clear();
+    }
+
+    fn set_volume(&mut self, level: f32) {
+        self.volume = level.clamp(0.0, 1.0);
+        self.gain
+            .store(volume_to_gain(self.volume).to_bits(), Ordering::Relaxed);
+        self.dirty = true;
+    }
+
+    // ── 输出会话 ──────────────────────────────────────────────
+
+    fn start_output(&mut self, from_ms: u64) -> Result<(), String> {
+        let t0 = Instant::now();
+        self.stop_output();
+
+        let decoder = self.decoder.as_ref().ok_or("没有可播放的曲目")?;
+        let src_rate = decoder.sample_rate;
+        let src_ch = decoder.channels;
+
+        let td = Instant::now();
+        let info: DeviceInfo = output::default_device()?;
+        eprintln!("[t] default_device {}ms", td.elapsed().as_millis());
+        let rate = info.config.sample_rate.0;
+        let channels = info.config.channels as usize;
+        self.out_rate = rate;
+        self.out_channels = channels;
+
+        let converter = Converter::new(src_rate, src_ch, rate, channels)?;
+        let pair = ring::new_ring(rate, channels);
+        let ts = Instant::now();
+        let out = output::start_with(info, pair.cons, self.gain.clone())?;
+        eprintln!("[t] start_with {}ms", ts.elapsed().as_millis());
+
+        self.converter = Some(converter);
+        self.producer = Some(pair.prod);
+        self.output = Some(out);
+        self.base_ms = from_ms;
+        self.last_frames = 0;
+        self.idle_ticks = 0;
+        // 先把缓冲填起来，避免输出流刚启动时先吐一小段静音
+        self.pump();
+        eprintln!("[t] start_output total {}ms", t0.elapsed().as_millis());
+        log::info!("[music-player] 输出就绪，用时 {}ms", t0.elapsed().as_millis());
+        Ok(())
+    }
+
+    fn stop_output(&mut self) {
+        self.output = None;
+        self.producer = None;
+        self.converter = None;
+    }
+
+    /// 解码并尽量填满环形缓冲（低水位 0.25 秒，避免频繁唤醒）
+    fn pump(&mut self) {
+        if self.producer.is_none() || self.decoder.is_none() || self.converter.is_none() {
+            return;
+        }
+        let rate = self.out_rate as usize;
+        let ch = self.out_channels.max(1);
+        let low_water = rate * ch / 4;
+
+        loop {
+            {
+                let prod = self.producer.as_ref().unwrap();
+                if ring::free_samples(prod) <= low_water {
+                    break;
+                }
+            }
+
+            if self.eof {
+                break;
+            }
+
+            let frame = {
+                let dec = self.decoder.as_mut().unwrap();
+                match dec.next_frame() {
+                    Ok(Some(f)) => Some(f),
+                    Ok(None) => {
+                        self.eof = true;
+                        None
+                    }
+                    Err(e) => {
+                        log::warn!("[music-player] 解码中断：{e}");
+                        self.eof = true;
+                        None
+                    }
+                }
+            };
+
+            let mut out: Vec<f32> = Vec::new();
+            let conv = self.converter.as_mut().unwrap();
+            match frame {
+                Some(f) => {
+                    if let Err(e) = conv.push(&f, &mut out) {
+                        log::warn!("[music-player] 转换失败：{e}");
+                        self.eof = true;
+                    }
+                }
+                None => {
+                    if let Err(e) = conv.flush(&mut out) {
+                        log::warn!("[music-player] 收尾失败：{e}");
+                    }
+                }
+            }
+
+            if !out.is_empty() {
+                // 频谱取样：直接用即将送去输出的 PCM，与听到的声音一致
+                self.tap.push(&out, ch);
+                let prod = self.producer.as_mut().unwrap();
+                let n = prod.push_slice(&out);
+                if n < out.len() {
+                    self.pending.extend_from_slice(&out[n..]);
+                }
+            }
+
+            if self.eof {
+                break;
+            }
+        }
+    }
+
+    /// 播完判定：已 EOF、缓冲空了、帧计数两个 tick 没再前进
+    fn detect_end(&mut self) {
+        if !self.eof {
+            return;
+        }
+        let frames = self
+            .output
+            .as_ref()
+            .map(|o| o.frames_played.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        let buffered = self
+            .producer
+            .as_ref()
+            .map(|p| p.occupied_len())
+            .unwrap_or(0);
+
+        if frames == self.last_frames && self.pending.is_empty() && buffered == 0 {
+            self.idle_ticks += 1;
+        } else {
+            self.idle_ticks = 0;
+        }
+        self.last_frames = frames;
+
+        if self.idle_ticks >= 3 {
+            self.base_ms = self.duration_ms;
+            self.stop_output();
+            self.playing = false;
+            self.eof = false;
+            self.dirty = true;
+            self.emit_json("music:ended", serde_json::json!({ "at": now_ms() }));
+        }
+    }
+
+    fn position_ms(&self) -> u64 {
+        match (&self.output, self.out_rate) {
+            (Some(o), r) if r > 0 => {
+                let frames = o.frames_played.load(Ordering::Relaxed);
+                self.base_ms + frames * 1000 / r as u64
+            }
+            _ => self.base_ms,
+        }
+    }
+
+    // ── 事件与快照 ────────────────────────────────────────────
+
+    fn tick(&mut self) {
+        let pos = self.position_ms();
+
+        if self.last_pos_emit.elapsed() >= POSITION_INTERVAL {
+            self.last_pos_emit = Instant::now();
+            if self.playing || self.dirty {
+                let payload = PositionPayload {
+                    position_ms: pos,
+                    duration_ms: self.duration_ms,
+                    playing: self.playing,
+                    at: now_ms(),
+                };
+                self.emit_json("music:position", payload);
+            }
+        }
+
+        // 频谱：25Hz，只在订阅且播放中计算
+        if self.spectrum_enabled
+            && self.playing
+            && self.last_spec.elapsed() >= Duration::from_millis(40)
+        {
+            self.last_spec = Instant::now();
+            if let Some(bands) = self.tap.compute(self.out_rate) {
+                let payload: Vec<f32> = bands[..BAND_COUNT].to_vec();
+                self.emit_json("music:spectrum", payload);
+            }
+        }
+
+        if self.dirty && self.last_state_emit.elapsed() >= STATE_MIN_GAP {
+            self.last_state_emit = Instant::now();
+            self.dirty = false;
+            self.write_snapshot();
+            let payload = self.snapshot.read().unwrap().state_payload();
+            self.emit_json("music:state", payload);
+        }
+    }
+
+    fn emit_json<T: Serialize>(&self, event: &str, payload: T) {
+        if let Ok(value) = serde_json::to_value(payload) {
+            (self.emit)(event, value);
+        }
+    }
+
+    fn write_snapshot(&mut self) {
+        let pos = self.position_ms();
+        self.seq += 1;
+        let seq = self.seq;
+        let mut s = self.snapshot.write().unwrap();
+        s.engine = "rust".into();
+        s.playing = self.playing;
+        s.position_ms = pos;
+        s.duration_ms = self.duration_ms;
+        s.volume = self.volume;
+        s.seq = seq;
+        if let Some(dec) = self.decoder.as_ref() {
+            s.sample_rate = dec.sample_rate;
+            s.channels = dec.channels as u16;
+            s.codec = dec.codec.clone();
+            s.bitrate = dec.bitrate;
+        }
+    }
+
+    fn fail(&mut self, message: &str) {
+        log::warn!("[music-player] {message}");
+        self.playing = false;
+        self.stop_output();
+        self.dirty = true;
+        self.write_snapshot();
+        self.emit_json(
+            "music:error",
+            serde_json::json!({ "message": message, "retryable": false }),
+        );
+    }
+}

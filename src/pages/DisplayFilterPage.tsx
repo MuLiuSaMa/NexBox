@@ -45,6 +45,7 @@ import { ThemeSwitch } from "@/components/special/theme-switch";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { hexToRgba } from "@/lib/color-utils";
+import { rafThrottle } from "@/lib/raf-throttle";
 import {
   Sun,
   BookOpen,
@@ -1753,18 +1754,19 @@ export default function DisplayFilterPage() {
     document.body.style.cursor = "ew-resize";
     document.body.style.userSelect = "none";
 
-    const handleMouseMove = (ev: MouseEvent) => {
+    const handleMouseMove = rafThrottle((ev: MouseEvent) => {
       if (!isDraggingRef.current || !previewContainerRef.current) return;
       const rect = previewContainerRef.current.getBoundingClientRect();
       const x = ev.clientX - rect.left;
       const pct = Math.max(5, Math.min(95, (x / rect.width) * 100));
       setSplitPosition(pct);
-    };
+    });
 
     const handleMouseUp = () => {
       isDraggingRef.current = false;
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
+      handleMouseMove.cancel();
       document.removeEventListener("mousemove", handleMouseMove);
       document.removeEventListener("mouseup", handleMouseUp);
     };

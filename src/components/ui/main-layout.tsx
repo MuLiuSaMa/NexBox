@@ -11,6 +11,7 @@ import { useBackground, buildBackgroundFilter } from "@/contexts/background-cont
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { store } from "@/lib/store";
 import { deriveSplashColors } from "@/lib/color-utils";
 import { useEscBack } from "@/hooks/use-esc-back";
@@ -172,9 +173,21 @@ export function MainLayout({ children }: MainLayoutProps) {
   //   1) 标准 Web API visibilitychange（覆盖最小化场景）
   //   2) Rust 端 window-visibility-changed 事件（覆盖隐藏到托盘等 visibilitychange 不可靠的场景）
   useEffect(() => {
-    const applyVisibility = (visible: boolean) => {
+    const applyVisibility = async (visible: boolean) => {
+      if (!visible) {
+        // WebView2 遮挡误判 / 其它窗口误推事件时窗口其实还在屏幕上，
+        // 置 hidden 会让整棵 React 树停止渲染且没有自愈，必须先向 Rust 核实真实状态
+        const win = getCurrentWindow();
+        const [isVisible, isMinimized] = await Promise.all([
+          win.isVisible().catch(() => true),
+          win.isMinimized().catch(() => false),
+        ]);
+        if (isVisible && !isMinimized) return;
+      }
       // 隐藏时停止 WebView2 GPU 渲染，释放 GPU 资源
       document.body.style.contentVisibility = visible ? "" : "hidden";
+      // 隐藏时暂停全部 CSS 动画（含 infinite 循环），由 index.css 的属性选择器接管
+      document.body.toggleAttribute("data-window-hidden", !visible);
       // 暂停/恢复视频背景
       if (!showDynamicBgRef.current) return;
       const video = videoRef.current;

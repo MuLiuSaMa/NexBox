@@ -8,11 +8,8 @@ import {
   SliderThumb,
   SliderTrack,
   Switch,
-  Tab,
-  TabList,
   TabPanel,
   TabPanels,
-  Tabs,
   Text,
   useColorModeValue,
   VStack,
@@ -21,9 +18,9 @@ import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { Blend, Contrast, Expand, Eye, Gauge, Grid3x3, LayoutGrid, Moon, RefreshCw, Ruler, Shrink, SquareStack, Type, Waves } from "lucide-react";
 import { PageHeader } from "@/components/special/page-header";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { useNavPosition } from "@/components/ui/main-layout";
-import { hexToRgba } from "@/lib/color-utils";
 
 /**
  * 从帧间隔样本中剔除异常值（掉帧 / 跨屏移动抖动）后取稳健均值，返回稳定 FPS 与帧时间(ms)。
@@ -844,9 +841,6 @@ function TestLayout({
 
 export default function ScreenTestPage() {
   const { t } = useTranslation();
-  const { config: themeConfig, getContrastTextColor } = useThemeColor();
-  const themeColorHex = themeConfig.primaryColor;
-  const themeColorRgba = (opacity: number) => hexToRgba(themeColorHex, opacity);
   const subColor = useColorModeValue("gray.500", "#888888");
   const navPosition = useNavPosition();
   const fillMinH = navPosition === "top" ? "calc(100vh - 152px)" : "calc(100vh - 88px)";
@@ -879,33 +873,17 @@ export default function ScreenTestPage() {
           {t("screenTest.desc")}
         </Text>
 
-        <Tabs variant="soft-rounded" index={tabIndex} onChange={setTabIndex} isLazy>
-          <TabList gap={2} mb={4} flexWrap="wrap">
+        <IslandTabs index={tabIndex} onChange={setTabIndex} isLazy>
+          <IslandTabList mb={4}>
             {tabs.map((tab) => {
               const Icon = tab.icon;
               return (
-                <Tab
-                  key={tab.key}
-                  _selected={{
-                    bg: themeColorHex,
-                    color: getContrastTextColor(),
-                    boxShadow: `0 2px 14px -3px ${themeColorRgba(0.5)}`,
-                    _hover: { bg: themeColorHex },
-                  }}
-                  _hover={{ bg: themeColorRgba(0.15) }}
-                  borderRadius="full"
-                  data-corner="round"
-                  fontWeight="600"
-                  fontSize="sm"
-                  px={5}
-                  py={1.5}
-                >
-                  <Icon size={15} style={{ marginRight: 6 }} />
+                <IslandTab key={tab.key} icon={<Icon size={15} />}>
                   {t(`screenTest.tabs.${tab.key}`)}
-                </Tab>
+                </IslandTab>
               );
             })}
-          </TabList>
+          </IslandTabList>
           <TabPanels>
             {tabs.map((tab) => (
               <TabPanel key={tab.key} px={0} pt={0}>
@@ -913,7 +891,7 @@ export default function ScreenTestPage() {
               </TabPanel>
             ))}
           </TabPanels>
-        </Tabs>
+        </IslandTabs>
       </VStack>
     </Box>
   );

@@ -1,4 +1,5 @@
-import { Box, Flex, Text, Heading, VStack, HStack, Badge, Checkbox, Button, Spinner, SimpleGrid, Icon, Progress, Table, Thead, Tbody, Tr, Th, Td, Tabs, TabList, Tab, TabPanels, TabPanel, Tooltip, Menu, MenuButton, MenuList, MenuItemOption, MenuOptionGroup, Portal, AlertDialog, AlertDialogOverlay, AlertDialogContent, AlertDialogHeader, AlertDialogBody, AlertDialogFooter } from "@chakra-ui/react";
+import { Box, Flex, Text, Heading, VStack, HStack, Badge, Checkbox, Button, Spinner, SimpleGrid, Icon, Progress, Table, Thead, Tbody, Tr, Th, Td, TabPanels, TabPanel, Tooltip, Menu, MenuButton, MenuList, MenuItemOption, MenuOptionGroup, Portal, AlertDialog, AlertDialogOverlay, AlertDialogContent, AlertDialogHeader, AlertDialogBody, AlertDialogFooter } from "@chakra-ui/react";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
@@ -29,12 +30,22 @@ import {
   FolderOpen,
   Trash,
   Download,
+  Bot,
 } from "lucide-react";
 import { PageBackButton } from "@/components/special/page-back-button";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { hexToRgba } from "@/lib/color-utils";
+import { formatSize } from "@/lib/format-size";
 import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
+import AiToolCleanupPanel from "@/components/storage-clean/AiToolCleanupPanel";
+import AiCacheFileModal from "@/components/storage-clean/AiCacheFileModal";
+import type {
+  AiCacheDeleteFailure,
+  AiCacheDeleteResult,
+  AiCacheEntry,
+  AiToolScanResult,
+} from "@/types/aiToolCleanup";
 
 import { useColorValue } from "@/hooks/use-color-value";
 // ============================================================================
@@ -55,6 +66,8 @@ interface QuickScanResult {
   items: CleanItem[];
   total_size: number;
   total_items: number;
+  /** 不含需要管理员权限的项:未提权时这些必然清理失败,不该算进"可清理" */
+  default_selectable_size: number;
 }
 
 interface CleanResult {
@@ -83,6 +96,8 @@ interface CategoryScanResult {
   default_select: boolean;
   total_size: number;
   file_count: number;
+  /** 跨分类去重时从本分类剔除的字节数 */
+  dedup_removed_bytes?: number;
 }
 
 interface JunkScanResult {
@@ -91,13 +106,21 @@ interface JunkScanResult {
   total_file_count: number;
   scan_duration_ms: number;
   scan_timestamp: number;
+  /** 跨分类去重剔除的条目数与字节数(界面据此解释"为什么可清理量变小了") */
+  dedup_removed_files?: number;
+  dedup_removed_dirs?: number;
+  dedup_removed_bytes?: number;
 }
 
 interface JunkDeleteResult {
   success_count: number;
   failed_count: number;
   reboot_pending_count: number;
+  /** 本次已实际释放;不含待重启删除的部分 */
   freed_size: number;
+  /** 重启后才会释放 */
+  reboot_pending_size?: number;
+  reboot_pending_paths?: string[];
   needs_reboot: boolean;
   failed_files: { path: string; reason: string }[];
 }
@@ -139,13 +162,8 @@ interface LargeFileScanProgress {
 // Helpers
 // ============================================================================
 
-function formatSize(bytes: number): string {
-  if (bytes === 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
+/** 失败明细弹窗最多渲染的条目数;超出部分用计数说明,避免上万条 DOM 拖垮弹窗 */
+const JUNK_FAILURE_DISPLAY_LIMIT = 200;
 
 function formatTime(timestamp: number): string {
   if (!timestamp) return "--";
@@ -710,6 +728,24 @@ export default function StorageCleanPage() {
   const [junkCleaning, setJunkCleaning] = useState(false);
   const [selectedCategories, setSelectedCategories] = useState<Set<string>>(new Set());
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
+  /** 最近一次深度清理的失败明细;目录改逐文件删除后失败数会变多,必须能查到原因 */
+  const [junkFailures, setJunkFailures] = useState<{ path: string; reason: string }[]>([]);
+  const [junkFailureDialogOpen, setJunkFailureDialogOpen] = useState(false);
+
+  // ---------- AI 工具清理 ----------
+  const [aiResult, setAiResult] = useState<AiToolScanResult | null>(null);
+  const [aiScanning, setAiScanning] = useState(false);
+  const [aiDeleting, setAiDeleting] = useState(false);
+  /** 选中的缓存目录路径 */
+  const [aiSelected, setAiSelected] = useState<Set<string>>(new Set());
+  /** 当前展开的工具(手风琴:同时只展开一个) */
+  const [aiExpandedTool, setAiExpandedTool] = useState<string | null>(null);
+  const [aiConfirmOpen, setAiConfirmOpen] = useState(false);
+  const [aiFailures, setAiFailures] = useState<AiCacheDeleteFailure[]>([]);
+  /** 刚把可清理项删光了:与"从没扫到过"是两回事,文案要区分 */
+  const [aiJustCleared, setAiJustCleared] = useState(false);
+  /** 正在查看明细的缓存目录;null 表示弹窗关闭 */
+  const [aiViewDir, setAiViewDir] = useState<{ path: string; name: string } | null>(null);
 
   // ---------- Winapp2 规则库(仿照图吧工具箱) ----------
   const [ruleInfo, setRuleInfo] = useState<Winapp2RuleInfo | null>(null);
@@ -956,7 +992,13 @@ export default function StorageCleanPage() {
         parts.push(t("storageClean.junkCleanSuccess", { size: formatSize(result.freed_size) }));
       }
       if (result.reboot_pending_count > 0) {
-        parts.push(t("storageClean.junkRebootPending", { count: result.reboot_pending_count }));
+        // 待重启删除的空间当下并没有释放,必须和已释放分开报,否则用户会以为清干净了
+        parts.push(
+          t("storageClean.junkRebootPending", {
+            count: result.reboot_pending_count,
+            size: formatSize(result.reboot_pending_size ?? 0),
+          })
+        );
       }
       toast({
         title: parts.join("，") || t("storageClean.cleanSuccess", { size: "0 B" }),
@@ -964,10 +1006,14 @@ export default function StorageCleanPage() {
           result.failed_count > 0
             ? t("storageClean.junkCleanFailed", { count: result.failed_count })
             : undefined,
-        status: result.failed_count > 0 ? "warning" : "success",
-        duration: 4000,
+        status:
+          result.failed_count > 0 || result.reboot_pending_count > 0 ? "warning" : "success",
+        duration: 5000,
         isClosable: true,
       });
+      // 失败明细存下来供弹窗展示:目录改逐文件删除后失败数会变多,
+      // 只给一个计数用户无法判断"是没删掉还是没东西可删"。
+      setJunkFailures(result.failed_files);
     } catch (error) {
       console.error("Failed to delete junk files:", error);
       toast({
@@ -981,6 +1027,170 @@ export default function StorageCleanPage() {
     setJunkCleaning(false);
 
     await doJunkScan();
+  };
+
+  // ---------- AI 工具清理 ----------
+  // 进入页面不自动扫描:快速/深度清理已在首屏自动跑,三个扫描并发会拖慢首屏。
+  const aiScanInFlight = useRef<Promise<void> | null>(null);
+  const aiCancelRef = useRef<HTMLButtonElement>(null);
+  const junkFailureCloseRef = useRef<HTMLButtonElement>(null);
+
+  /**
+   * @param preserveCleared 删除后的自动重扫要保留"刚清空"标记,
+   *   否则空结果会先闪一帧"没有发现可清理的缓存"再变成完成态。
+   */
+  const runAiScan = useCallback(
+    async (preserveCleared: boolean) => {
+      if (aiScanInFlight.current) return aiScanInFlight.current;
+      const run = (async () => {
+        if (!preserveCleared) setAiJustCleared(false);
+        setAiScanning(true);
+        try {
+          const next = await invoke<AiToolScanResult>("scan_ai_tool_caches");
+          setAiResult(next);
+          // 重扫后旧勾选可能指向已不存在的目录,全部清掉最安全
+          setAiSelected(new Set());
+          setAiExpandedTool(null);
+        } catch (error) {
+          console.error("Failed to scan AI tool caches:", error);
+          toast({
+            title: t("storageClean.aiTools.scanError"),
+            description: String(error),
+            status: "error",
+            duration: 3000,
+            isClosable: true,
+          });
+        }
+        setAiScanning(false);
+      })();
+      aiScanInFlight.current = run;
+      try {
+        await run;
+      } finally {
+        aiScanInFlight.current = null;
+      }
+    },
+    [t, toast]
+  );
+
+  const handleAiScan = useCallback(() => {
+    void runAiScan(false);
+  }, [runAiScan]);
+
+  const handleAiToggleExpand = useCallback((toolId: string) => {
+    setAiExpandedTool((prev) => (prev === toolId ? null : toolId));
+  }, []);
+
+  const handleAiToggleEntry = useCallback((path: string) => {
+    setAiSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
+
+  const handleAiToggleGroup = useCallback((paths: string[]) => {
+    setAiSelected((prev) => {
+      const next = new Set(prev);
+      const allSelected = paths.every((path) => next.has(path));
+      paths.forEach((path) => (allSelected ? next.delete(path) : next.add(path)));
+      return next;
+    });
+  }, []);
+
+  const handleAiSelectAll = useCallback(() => {
+    if (!aiResult) return;
+    setAiSelected(
+      new Set(aiResult.groups.flatMap((group) => group.entries.map((entry) => entry.path)))
+    );
+  }, [aiResult]);
+
+  const handleAiDeselectAll = useCallback(() => {
+    setAiSelected(new Set());
+  }, []);
+
+  const handleAiOpenFolder = useCallback(
+    (path: string) => {
+      // 复用大文件的"在资源管理器中定位":它对不存在的路径会打开父目录,正好适用
+      invoke("reveal_large_file", { path }).catch((error) => {
+        console.error("Failed to reveal AI cache folder:", error);
+        toast({
+          title: t("storageClean.bigRevealError"),
+          description: String(error),
+          status: "error",
+          duration: 3000,
+          isClosable: true,
+        });
+      });
+    },
+    [t, toast]
+  );
+
+  const aiSelectedSize = useMemo(() => {
+    if (!aiResult) return 0;
+    return aiResult.groups
+      .flatMap((group) => group.entries)
+      .filter((entry) => aiSelected.has(entry.path))
+      .reduce((sum, entry) => sum + entry.size, 0);
+  }, [aiResult, aiSelected]);
+
+  const handleAiDelete = async () => {
+    setAiConfirmOpen(false);
+    if (aiSelected.size === 0) return;
+
+    setAiDeleting(true);
+    try {
+      const result = await invoke<AiCacheDeleteResult>("delete_ai_tool_caches", {
+        paths: Array.from(aiSelected),
+      });
+      setAiFailures(result.failed);
+
+      // 三种结果分开报:工具开着时缓存文件被占用是常态,
+      // 只报"已删除 N 个"会让人以为清干净了,实际占用一点没降。
+      if (result.failed.length === 0) {
+        toast({
+          title: t("storageClean.aiTools.deletedTitle", { count: result.deleted }),
+          description: t("storageClean.aiTools.deletedDesc"),
+          status: "success",
+          duration: 4000,
+          isClosable: true,
+        });
+      } else if (result.deleted === 0) {
+        toast({
+          title: t("storageClean.aiTools.deleteFailed"),
+          description: t("storageClean.aiTools.deleteFailedDesc"),
+          status: "error",
+          duration: 4000,
+          isClosable: true,
+        });
+      } else {
+        toast({
+          title: t("storageClean.aiTools.deletePartialTitle", {
+            success: result.deleted,
+            failed: result.failed.length,
+          }),
+          description: t("storageClean.aiTools.deletePartialDesc"),
+          status: "warning",
+          duration: 5000,
+          isClosable: true,
+        });
+      }
+
+      // 标记要在重扫之前落下:删干净后列表为空,等重扫回来再置位会先闪一帧空状态
+      if (result.deleted > 0) setAiJustCleared(true);
+      await runAiScan(result.deleted > 0);
+    } catch (error) {
+      console.error("Failed to delete AI tool caches:", error);
+      toast({
+        title: t("storageClean.aiTools.deleteFailed"),
+        description: String(error),
+        status: "error",
+        duration: 4000,
+        isClosable: true,
+      });
+    }
+    setAiDeleting(false);
   };
 
   // ---------- Winapp2 规则库更新逻辑(仿照图吧工具箱) ----------
@@ -1302,68 +1512,53 @@ export default function StorageCleanPage() {
             </Button>
           </HStack>
         )}
+        {/* AI 工具清理主操作按钮同样固定右上角 */}
+        {tabIndex === 2 && (
+          <HStack spacing={2}>
+            <LiquidGlassButton
+              size="sm"
+              leftIcon={aiDeleting ? <Spinner size="sm" /> : <Trash2 size={15} />}
+              onClick={() => setAiConfirmOpen(true)}
+              isLoading={aiDeleting}
+              loadingText={t("storageClean.aiTools.deleting")}
+              disabled={aiScanning || aiSelected.size === 0}
+              bg={themeConfig.primaryColor}
+              color={getContrastTextColor()}
+              _hover={{ bg: themeConfig.primaryColor, filter: "brightness(0.9)" }}
+              _active={{ bg: themeConfig.primaryColor, filter: "brightness(0.8)" }}
+            >
+              {t("storageClean.aiTools.delete")}
+            </LiquidGlassButton>
+            <Button
+              size="sm"
+              variant="outline"
+              leftIcon={<RefreshCw size={15} />}
+              onClick={handleAiScan}
+              isLoading={aiScanning}
+              borderColor={themeConfig.primaryColor}
+              color={themeConfig.primaryColor}
+            >
+              {t("storageClean.aiTools.scan")}
+            </Button>
+          </HStack>
+        )}
       </HStack>
 
-      <Tabs variant="soft-rounded" index={tabIndex} onChange={setTabIndex} isLazy>
-        <TabList gap={2} mb={4}>
-          <Tab
-            _selected={{
-              bg: themeColorHex,
-              color: getContrastTextColor(),
-              boxShadow: `0 2px 14px -3px ${themeColorRgba(0.5)}`,
-              // 悬停已选中的胶囊时保持实心主题色，避免被下面的半透明 hover 底色冲淡成「透明」
-              _hover: { bg: themeColorHex },
-            }}
-            _hover={{ bg: themeColorRgba(0.15) }}
-            borderRadius="full"
-            data-corner="round"
-            fontWeight="600"
-            fontSize="sm"
-            px={5}
-            py={1.5}
-          >
-            <Zap size={15} style={{ marginRight: 6 }} />
+      <IslandTabs index={tabIndex} onChange={setTabIndex} isLazy>
+        <IslandTabList mb={4}>
+          <IslandTab icon={<Zap size={15} />}>
             {t("storageClean.tabQuick")}
-          </Tab>
-          <Tab
-            _selected={{
-              bg: themeColorHex,
-              color: getContrastTextColor(),
-              boxShadow: `0 2px 14px -3px ${themeColorRgba(0.5)}`,
-              // 悬停已选中的胶囊时保持实心主题色，避免被下面的半透明 hover 底色冲淡成「透明」
-              _hover: { bg: themeColorHex },
-            }}
-            _hover={{ bg: themeColorRgba(0.15) }}
-            borderRadius="full"
-            data-corner="round"
-            fontWeight="600"
-            fontSize="sm"
-            px={5}
-            py={1.5}
-          >
-            <Trash2 size={15} style={{ marginRight: 6 }} />
+          </IslandTab>
+          <IslandTab icon={<Trash2 size={15} />}>
             {t("storageClean.tabJunk")}
-          </Tab>
-          <Tab
-            _selected={{
-              bg: themeColorHex,
-              color: getContrastTextColor(),
-              boxShadow: `0 2px 14px -3px ${themeColorRgba(0.5)}`,
-              // 悬停已选中的胶囊时保持实心主题色，避免被下面的半透明 hover 底色冲淡成「透明」
-              _hover: { bg: themeColorHex },
-            }}
-            _hover={{ bg: themeColorRgba(0.15) }}
-            borderRadius="full"
-            data-corner="round"
-            fontWeight="600"
-            fontSize="sm"
-            px={5}
-            py={1.5}
-          >
-            <FolderSearch size={15} style={{ marginRight: 6 }} />
+          </IslandTab>
+          <IslandTab icon={<Bot size={15} />}>
+            {t("storageClean.tabAiTools")}
+          </IslandTab>
+          <IslandTab icon={<FolderSearch size={15} />}>
             {t("storageClean.tabBigFiles")}
-          </Tab>
-        </TabList>
+          </IslandTab>
+        </IslandTabList>
 
         <TabPanels>
           {/* ================= 快速清理 ================= */}
@@ -1376,11 +1571,21 @@ export default function StorageCleanPage() {
                     <VStack align="center">
                       <Icon as={HardDrive} color={themeConfig.primaryColor} boxSize={6} />
                       <Text fontSize="sm" color={subTextColor}>
-                        {t("storageClean.totalScanned")}
+                        {t("storageClean.cleanableSize")}
                       </Text>
                       <Text fontSize="lg" fontWeight="bold" color={headingColor}>
-                        {formatSize(scanResult.total_size)}
+                        {formatSize(scanResult.default_selectable_size)}
                       </Text>
+                      {/* 未提权时管理员项必然清理失败,不能混进"可清理"里,否则清完对不上 */}
+                      {scanResult.total_size > scanResult.default_selectable_size && (
+                        <Text fontSize="xs" color={subTextColor} textAlign="center">
+                          {t("storageClean.adminSizeNote", {
+                            size: formatSize(
+                              scanResult.total_size - scanResult.default_selectable_size
+                            ),
+                          })}
+                        </Text>
+                      )}
                     </VStack>
                     <VStack align="center">
                       <Icon as={Folder} color={themeConfig.primaryColor} boxSize={6} />
@@ -1495,6 +1700,40 @@ export default function StorageCleanPage() {
                 </LiquidGlassCard>
               )}
 
+              {/* 口径说明:去重剔除量 + 逻辑大小与磁盘占用的差异,都要让用户看得见 */}
+              {junkResult && (
+                <VStack align="stretch" spacing={1}>
+                  {(junkResult.dedup_removed_bytes ?? 0) > 0 && (
+                    <Text fontSize="xs" color={subTextColor}>
+                      {t("storageClean.dedupNote", {
+                        count:
+                          (junkResult.dedup_removed_files ?? 0) +
+                          (junkResult.dedup_removed_dirs ?? 0),
+                        size: formatSize(junkResult.dedup_removed_bytes ?? 0),
+                      })}
+                    </Text>
+                  )}
+                  <Text fontSize="xs" color={subTextColor}>
+                    {t("storageClean.sizeNote")}
+                  </Text>
+                  {junkFailures.length > 0 && (
+                    <HStack spacing={2} pt={1}>
+                      <Text fontSize="xs" color="orange.400">
+                        {t("storageClean.junkCleanFailed", { count: junkFailures.length })}
+                      </Text>
+                      <Button
+                        size="xs"
+                        variant="link"
+                        color={themeConfig.primaryColor}
+                        onClick={() => setJunkFailureDialogOpen(true)}
+                      >
+                        {t("storageClean.junkFailedDetailButton")}
+                      </Button>
+                    </HStack>
+                  )}
+                </VStack>
+              )}
+
               {/* 全选/取消全选 与 规则库更新 同行(规则库在右侧) */}
               <HStack justify="space-between" align="center" w="full" spacing={3} flexWrap="wrap">
                 <HStack spacing={2}>
@@ -1583,6 +1822,29 @@ export default function StorageCleanPage() {
                 )
               )}
             </VStack>
+          </TabPanel>
+
+          {/* ================= AI 工具清理 ================= */}
+          <TabPanel px={0} pt={0}>
+            <AiToolCleanupPanel
+              result={aiResult}
+              scanning={aiScanning}
+              selectedPaths={aiSelected}
+              expandedTool={aiExpandedTool}
+              failures={aiFailures}
+              justCleared={aiJustCleared}
+              primaryColor={themeConfig.primaryColor}
+              onScan={handleAiScan}
+              onToggleExpand={handleAiToggleExpand}
+              onToggleEntry={handleAiToggleEntry}
+              onToggleGroup={handleAiToggleGroup}
+              onViewFiles={(entry: AiCacheEntry) =>
+                setAiViewDir({ path: entry.path, name: entry.name })
+              }
+              onOpenFolder={handleAiOpenFolder}
+              onSelectAll={handleAiSelectAll}
+              onDeselectAll={handleAiDeselectAll}
+            />
           </TabPanel>
 
           {/* ================= 大文件扫描 ================= */}
@@ -1730,7 +1992,7 @@ export default function StorageCleanPage() {
             </VStack>
           </TabPanel>
         </TabPanels>
-      </Tabs>
+      </IslandTabs>
 
       {/* 大文件强制删除确认弹窗 */}
       <AlertDialog
@@ -1800,6 +2062,106 @@ export default function StorageCleanPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* AI 工具缓存删除确认:删目录不可逆,必须让用户看到删的是哪些再确认 */}
+      <AlertDialog
+        isOpen={aiConfirmOpen}
+        onClose={() => {
+          if (!aiDeleting) setAiConfirmOpen(false);
+        }}
+        leastDestructiveRef={aiCancelRef}
+        isCentered
+      >
+        <AlertDialogOverlay />
+        <AlertDialogContent bg={selectBg} borderColor={themeColorRgba(0.3)}>
+          <AlertDialogHeader fontSize="md" fontWeight="bold" color={headingColor}>
+            {t("storageClean.aiTools.confirmTitle", { count: aiSelected.size })}
+          </AlertDialogHeader>
+          <AlertDialogBody>
+            <VStack align="start" spacing={2}>
+              <Text fontSize="sm" color={subTextColor}>
+                {t("storageClean.aiTools.confirmDesc", { size: formatSize(aiSelectedSize) })}
+              </Text>
+              <Text fontSize="xs" color="red.400" fontWeight="500">
+                {t("storageClean.aiTools.confirmWarning")}
+              </Text>
+            </VStack>
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button
+              ref={aiCancelRef}
+              size="sm"
+              onClick={() => setAiConfirmOpen(false)}
+              disabled={aiDeleting}
+              color={subTextColor}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              ml={3}
+              leftIcon={aiDeleting ? <Spinner size="sm" /> : <Trash2 size={14} />}
+              onClick={handleAiDelete}
+              isLoading={aiDeleting}
+              loadingText={t("storageClean.aiTools.deleting")}
+              bg="red.500"
+              color="#fff"
+              _hover={{ bg: "red.600" }}
+              _active={{ bg: "red.700" }}
+            >
+              {t("storageClean.aiTools.delete")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 深度清理失败明细:目录改逐文件删除后失败数会变多,只给计数无法判断原因 */}
+      <AlertDialog
+        isOpen={junkFailureDialogOpen}
+        onClose={() => setJunkFailureDialogOpen(false)}
+        leastDestructiveRef={junkFailureCloseRef}
+        isCentered
+        scrollBehavior="inside"
+      >
+        <AlertDialogOverlay />
+        <AlertDialogContent bg={selectBg} borderColor={themeColorRgba(0.3)} maxW="40rem">
+          <AlertDialogHeader fontSize="md" fontWeight="bold" color={headingColor}>
+            {t("storageClean.junkFailedDetailTitle", { count: junkFailures.length })}
+          </AlertDialogHeader>
+          <AlertDialogBody>
+            <VStack align="stretch" spacing={2} maxH="24em" overflowY="auto">
+              {/* 失败条目可能上万,只渲染前 200 条,剩下的用计数说明,不静默丢弃 */}
+              {junkFailures.slice(0, JUNK_FAILURE_DISPLAY_LIMIT).map((failure) => (
+                <Box key={failure.path}>
+                  <Text fontSize="xs" color={headingColor} wordBreak="break-all">
+                    {failure.path}
+                  </Text>
+                  <Text fontSize="xs" color={subTextColor}>
+                    {failure.reason}
+                  </Text>
+                </Box>
+              ))}
+              {junkFailures.length > JUNK_FAILURE_DISPLAY_LIMIT && (
+                <Text fontSize="xs" color="orange.400">
+                  {t("storageClean.junkFailedMore", { count: JUNK_FAILURE_DISPLAY_LIMIT })}
+                </Text>
+              )}
+            </VStack>
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button ref={junkFailureCloseRef} size="sm" onClick={() => setJunkFailureDialogOpen(false)}>
+              {t("storageClean.aiTools.close")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AiCacheFileModal
+        isOpen={aiViewDir !== null}
+        dirPath={aiViewDir?.path ?? null}
+        dirName={aiViewDir?.name ?? ""}
+        onClose={() => setAiViewDir(null)}
+      />
 
       <LiquidGlassCard p={5}>
         <HStack mb={3}>

@@ -4,15 +4,16 @@
 // ============================================================================
 
 use log::{debug, error, info, warn};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::safety_constants::{
-    is_rebuildable_system_cache_path, PROTECTED_EXTENSIONS_IN_WINDOWS, PROTECTED_FILES,
-    PROTECTED_PATH_PREFIXES,
+    contains_path_segment, is_protected_extension_in_windows, is_protected_file_name,
+    is_protected_system_path, normalize_path,
 };
+use super::size::path_size_no_follow;
 use super::DeleteResult;
 use super::DeleteTarget;
 
@@ -174,7 +175,7 @@ impl DeleteEngine {
         // 直接删除 $Recycle.Bin 下的文件需要 SYSTEM 权限,SHEmptyRecycleBinW 是标准方式
         let (recycle_paths, normal_paths): (Vec<&DeleteTarget>, Vec<&DeleteTarget>) = targets
             .iter()
-            .partition(|t| t.path.to_lowercase().contains("\\$recycle.bin"));
+            .partition(|t| contains_path_segment(&normalize_path(&t.path), "$recycle.bin"));
 
         if !recycle_paths.is_empty() {
             self.delete_recycle_paths(&recycle_paths, &mut result);
@@ -183,11 +184,12 @@ impl DeleteEngine {
         self.delete_normal_paths(&normal_paths, &mut result);
 
         info!(
-            "删除完成: 成功 {} 个, 失败 {} 个, 待重启 {} 个, 释放空间 {} 字节",
+            "删除完成: 成功 {} 个, 失败 {} 个, 待重启 {} 个, 已释放 {} 字节, 待重启释放 {} 字节",
             result.success_count,
             result.failed_count,
             result.reboot_pending_count,
-            result.freed_size
+            result.freed_size,
+            result.reboot_pending_size
         );
 
         result
@@ -200,10 +202,20 @@ impl DeleteEngine {
             info!("检测到 {} 个回收站条目，按盘符调用 Shell API 清空", targets.len());
 
             // 必须在 Shell API 运行前读取大小,否则成功清空后路径已不存在,只能得到 0 字节。
+            //
+            // 同一条目被重复传入时不能重复计入:Shell 一次清空整盘,重复 add_success
+            // 会让"已释放"虚高一倍。这里按规范化路径去重后再分组。
+            let mut seen_paths: HashSet<String> = HashSet::new();
             let mut recycle_by_drive: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
             for target in targets {
+                if !seen_paths.insert(normalize_path(&target.path)) {
+                    debug!("跳过重复的回收站目标: {}", target.path);
+                    continue;
+                }
                 let file_path = Path::new(&target.path);
-                let logical_size = target.size.unwrap_or_else(|| self.get_path_size(file_path));
+                let logical_size = target
+                    .size
+                    .unwrap_or_else(|| path_size_no_follow(file_path));
                 let Some(drive_root) = recycle_drive_root(&target.path) else {
                     result.add_failure(target.path.clone(), "回收站路径缺少有效盘符".to_string());
                     continue;
@@ -235,30 +247,63 @@ impl DeleteEngine {
 
         #[cfg(not(windows))]
         {
-            let _ = (paths, result);
+            let _ = (targets, result);
         }
     }
 
-    /// 并行删除普通路径(垃圾清理的主路径)。
+    /// 删除普通路径(垃圾清理的主路径)。
     ///
-    /// 先并行删除文件(文件数量可能上万,单线程逐个删除是清理耗时的主要瓶颈),
-    /// 目录目标随后串行删除,避免目录与其内部文件的删除并发竞争。
+    /// 目录目标先展开成文件与子目录,文件并入统一队列并行删除,目录最后自底向上清理。
+    /// 展开而不是 `remove_dir_all` 的原因:目录里只要有一个文件被占用,整目录就会被
+    /// 记成 0 字节已释放,而实际上绝大部分文件已经删掉了 —— 这是"扫描 8G、清完不到
+    /// 8G"的主要来源之一。
     fn delete_normal_paths(&self, targets: &[&DeleteTarget], result: &mut DeleteResult) {
         if targets.is_empty() {
             return;
         }
 
-        // 根据删除时点是否为目录划分。目录数量通常极少,串行删除即可。
-        let (dir_targets, file_targets): (Vec<&DeleteTarget>, Vec<&DeleteTarget>) = targets
-            .iter()
-            .partition(|t| Path::new(&t.path).is_dir());
+        // 删除期去重:扫描侧已做过跨分类去重,这里是最后一道保险(前端可能重复传目标)。
+        // 重复目标直接跳过且不记失败 —— 它本来就不是一次失败,记进去会让失败数虚高。
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut file_targets: Vec<PathBuf> = Vec::new();
+        let mut dir_targets: Vec<PathBuf> = Vec::new();
+
+        for target in targets {
+            if !seen.insert(normalize_path(&target.path)) {
+                debug!("跳过重复的删除目标: {}", target.path);
+                continue;
+            }
+
+            let path = Path::new(&target.path);
+            // symlink_metadata 一次拿到类型与大小,替代 exists() + is_dir() + metadata() 三次调用
+            let Ok(metadata) = fs::symlink_metadata(path) else {
+                result.add_failure(target.path.clone(), "文件不存在".to_string());
+                continue;
+            };
+
+            if self.is_protected_path(path) {
+                result.add_failure(target.path.clone(), "系统保护路径，禁止删除".to_string());
+                continue;
+            }
+
+            if metadata.is_dir() {
+                self.expand_directory(path, &mut file_targets, &mut dir_targets, result);
+            } else {
+                file_targets.push(path.to_path_buf());
+            }
+        }
+
+        // 展开后的文件也要去重:两个目录目标存在父子关系时(扫描侧去重已尽量避免),
+        // 同一个文件会被收集两次,第二次删除必然报「文件不存在」,把失败数撑大。
+        let mut seen_files: HashSet<String> = HashSet::with_capacity(file_targets.len());
+        file_targets.retain(|path| seen_files.insert(normalize_path(&path.to_string_lossy())));
 
         // ---- 阶段1:并行删除文件 ----
         const PARALLEL_THRESHOLD: usize = 256;
         if file_targets.len() < PARALLEL_THRESHOLD {
             // 文件较少时直接串行,避免线程调度开销
-            for target in &file_targets {
-                self.delete_one_target(target, result);
+            for path in &file_targets {
+                self.delete_file(path, result);
             }
         } else {
             let worker_count = std::thread::available_parallelism()
@@ -278,7 +323,7 @@ impl DeleteEngine {
                             if idx >= file_targets.len() {
                                 break;
                             }
-                            self.delete_one_target(file_targets[idx], &mut local);
+                            self.delete_file(&file_targets[idx], &mut local);
                         }
                         local
                     });
@@ -293,178 +338,181 @@ impl DeleteEngine {
             });
         }
 
-        // ---- 阶段2:串行删除目录 ----
-        for target in dir_targets {
-            self.delete_one_target(target, result);
+        // ---- 阶段2:串行删除目录(自底向上,子目录先于父目录) ----
+        dir_targets.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+        for dir in dir_targets {
+            self.remove_empty_dir(&dir, result);
         }
     }
 
-    /// 删除单个目标并把结果写入指定 DeleteResult。
-    fn delete_one_target(&self, target: &DeleteTarget, result: &mut DeleteResult) {
-        let file_path = Path::new(&target.path);
-        // 优先复用扫描阶段已知的大小,避免删除阶段对每个文件再 stat 一次
-        let size = target.size.unwrap_or_else(|| self.get_path_size(file_path));
-
-        match self.delete_single_path(file_path, size) {
-            Ok((freed, marked_for_reboot)) => {
-                if marked_for_reboot {
-                    result.add_reboot_pending(freed);
-                    debug!("已标记重启删除: {}", target.path);
-                } else {
-                    result.add_success(freed);
-                    debug!("成功删除: {}", target.path);
+    /// 把目录目标展开成文件与子目录列表。
+    ///
+    /// 不跟随符号链接/junction:扫描侧同样不跟随,两边口径必须一致。
+    /// 根本身也进 `dirs`,让 REMOVESELF 语义(目录整体删除)成立。
+    fn expand_directory(
+        &self,
+        root: &Path,
+        files: &mut Vec<PathBuf>,
+        dirs: &mut Vec<PathBuf>,
+        result: &mut DeleteResult,
+    ) {
+        for entry in walkdir::WalkDir::new(root)
+            .follow_links(false)
+            .into_iter()
+        {
+            match entry {
+                Ok(entry) => {
+                    let path = entry.path().to_path_buf();
+                    if path == root {
+                        continue;
+                    }
+                    if entry.file_type().is_dir() {
+                        dirs.push(path);
+                    } else if entry.file_type().is_file() {
+                        files.push(path);
+                    }
+                    // 符号链接等其它类型:既不删也不统计,避免顺着链接动到别处
+                }
+                Err(error) => {
+                    // 某个子目录读不了(权限/占用)只影响它自己,不能中断整目录
+                    let path = error
+                        .path()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| root.to_string_lossy().to_string());
+                    result.add_failure(path, format!("读取目录失败: {}", error));
                 }
             }
-            Err(e) => {
-                result.add_failure(target.path.clone(), e);
-                warn!("删除失败: {}", target.path);
-            }
         }
+        dirs.push(root.to_path_buf());
     }
 
-    /// 删除单个文件或目录(多层安全检查)
-    /// 返回 (释放大小, 是否标记为重启删除)
-    fn delete_single_path(&self, path: &Path, size: u64) -> Result<(u64, bool), String> {
-        // 检查路径是否存在
-        if !path.exists() {
-            return Err("文件不存在".to_string());
-        }
+    /// 删除单个文件,把结果写入指定 DeleteResult。
+    ///
+    /// 大小一律删除前实测:扫描到删除之间文件可能被截断、被应用自己清掉或已消失,
+    /// 沿用扫描预估值会让"已释放"与磁盘实际变化对不上。
+    fn delete_file(&self, path: &Path, result: &mut DeleteResult) {
+        let path_str = path.to_string_lossy().to_string();
 
-        // 安全检查第1层:检查是否为受保护路径
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            result.add_failure(path_str, "文件不存在".to_string());
+            return;
+        };
+        let size = metadata.len();
+
         if self.is_protected_path(path) {
-            return Err("系统保护路径，禁止删除".to_string());
+            result.add_failure(path_str, "系统保护路径，禁止删除".to_string());
+            return;
         }
 
-        // 尝试删除
-        if path.is_dir() {
-            self.delete_directory(path, size)
-        } else {
-            self.delete_file(path, size)
-        }
-    }
-
-    /// 删除文件,返回 (大小, 是否标记为重启删除)
-    fn delete_file(&self, path: &Path, size: u64) -> Result<(u64, bool), String> {
         match fs::remove_file(path) {
-            Ok(_) => Ok((size, false)),
+            Ok(_) => {
+                result.add_success(size);
+                debug!("成功删除: {}", path_str);
+            }
             Err(e) => {
                 // 尝试移除只读属性后再删除
                 if e.kind() == std::io::ErrorKind::PermissionDenied {
                     #[cfg(windows)]
                     {
-                        let path_str = path.to_string_lossy();
                         if windows_api::remove_protection_attributes(&path_str).is_ok()
-                            && fs::remove_file(path).is_ok() {
-                                return Ok((size, false));
-                            }
+                            && fs::remove_file(path).is_ok()
+                        {
+                            result.add_success(size);
+                            return;
+                        }
                     }
                     #[cfg(not(windows))]
                     {
-                        let _ = e;
-                        if let Ok(metadata) = fs::metadata(path) {
-                            let mut permissions = metadata.permissions();
-                            permissions.set_readonly(false);
-                            if fs::set_permissions(path, permissions).is_ok() {
-                                if fs::remove_file(path).is_ok() {
-                                    return Ok((size, false));
-                                }
+                        if let Ok(permissions) = fs::metadata(path).map(|m| m.permissions()) {
+                            let mut writable = permissions;
+                            writable.set_readonly(false);
+                            if fs::set_permissions(path, writable).is_ok()
+                                && fs::remove_file(path).is_ok()
+                            {
+                                result.add_success(size);
+                                return;
                             }
                         }
                     }
-                    Err(format!("权限不足: {}", e))
-                } else {
-                    // 检测共享冲突(错误码 32, ERROR_SHARING_VIOLATION),
-                    // 文件正被其他进程使用时无法直接删除,标记为重启后删除
+                    result.add_failure(path_str, format!("权限不足: {}", e));
+                    return;
+                }
+
+                // 检测共享冲突(错误码 32, ERROR_SHARING_VIOLATION),
+                // 文件正被其他进程使用时无法直接删除,标记为重启后删除
+                #[cfg(windows)]
+                let is_sharing_violation = e.raw_os_error() == Some(32);
+                #[cfg(not(windows))]
+                let is_sharing_violation = false;
+
+                if is_sharing_violation && self.skip_in_use {
                     #[cfg(windows)]
-                    let is_sharing_violation = e.raw_os_error() == Some(32);
-                    #[cfg(not(windows))]
-                    let is_sharing_violation = false;
-
-                    if is_sharing_violation && self.skip_in_use {
-                        #[cfg(windows)]
-                        {
-                            let path_str = path.to_string_lossy();
-                            match windows_api::mark_for_delete_on_reboot(&path_str) {
-                                Ok(_) => {
-                                    info!("文件已标记为重启删除: {}", path_str);
-                                    return Ok((size, true));
-                                }
-                                Err(mark_err) => {
-                                    warn!("标记重启删除失败: {} - {}", path_str, mark_err);
-                                }
+                    {
+                        match windows_api::mark_for_delete_on_reboot(&path_str) {
+                            Ok(_) => {
+                                info!("文件已标记为重启删除: {}", path_str);
+                                result.add_reboot_pending(&path_str, size);
+                                return;
+                            }
+                            Err(mark_err) => {
+                                warn!("标记重启删除失败: {} - {}", path_str, mark_err);
                             }
                         }
-                        Err(format!("文件被系统占用: {}", e))
-                    } else {
-                        Err(format!("删除失败: {}", e))
                     }
-                }
-            }
-        }
-    }
-
-    /// 删除目录,返回 (大小, 是否标记为重启删除)
-    fn delete_directory(&self, path: &Path, size: u64) -> Result<(u64, bool), String> {
-        match fs::remove_dir_all(path) {
-            Ok(_) => Ok((size, false)),
-            Err(e) => {
-                if e.kind() == std::io::ErrorKind::PermissionDenied {
-                    Err(format!("权限不足: {}", e))
+                    result.add_failure(path_str, format!("文件被系统占用: {}", e));
                 } else {
-                    Err(format!("删除目录失败: {}", e))
+                    result.add_failure(path_str, format!("删除失败: {}", e));
                 }
             }
         }
     }
 
-    /// 获取路径大小
-    fn get_path_size(&self, path: &Path) -> u64 {
-        if path.is_file() {
-            fs::metadata(path).map(|m| m.len()).unwrap_or(0)
-        } else if path.is_dir() {
-            walkdir::WalkDir::new(path)
-                .into_iter()
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().is_file())
-                .filter_map(|e| e.metadata().ok())
-                .map(|m| m.len())
-                .sum()
-        } else {
-            0
+    /// 删除已清空的目录。
+    ///
+    /// 目录非空说明里面还有文件没删掉,原因已经由文件级失败记录过了,这里不再重复记
+    /// 一条 —— 否则一个占用文件会让整条祖先链都被算成失败,失败数完全失真。
+    /// 只有"目录已空却仍删不掉"才是真正需要告诉用户的失败。
+    fn remove_empty_dir(&self, dir: &Path, result: &mut DeleteResult) {
+        if let Err(error) = fs::remove_dir(dir) {
+            let is_empty = fs::read_dir(dir)
+                .map(|mut entries| entries.next().is_none())
+                .unwrap_or(false);
+            if is_empty {
+                result.add_failure(
+                    dir.to_string_lossy().to_string(),
+                    format!("删除目录失败: {}", error),
+                );
+            } else {
+                debug!("目录非空,保留: {}", dir.display());
+            }
         }
     }
 
     /// 检查是否为受保护的路径(多层安全检查)
     fn is_protected_path(&self, path: &Path) -> bool {
-        let path_str = path.to_string_lossy().to_lowercase();
+        let normalized = normalize_path(&path.to_string_lossy());
 
-        // 第1层:检查路径前缀
-        for protected in PROTECTED_PATH_PREFIXES {
-            if path_str.starts_with(protected) && !is_rebuildable_system_cache_path(&path_str) {
-                error!("安全拦截: 尝试删除受保护路径 {}", path_str);
+        // 第1层:系统受保护路径(与扫描侧共享同一套常量与豁免)
+        if is_protected_system_path(&normalized) {
+            error!("安全拦截: 尝试删除受保护路径 {}", normalized);
+            return true;
+        }
+
+        // 第2层:受保护文件名
+        if let Some(file_name) = path.file_name() {
+            let name = file_name.to_string_lossy().to_ascii_lowercase();
+            if is_protected_file_name(&name) {
+                error!("安全拦截: 尝试删除系统关键文件 {}", name);
                 return true;
             }
         }
 
-        // 第2层:检查文件名
-        if let Some(file_name) = path.file_name() {
-            let name = file_name.to_string_lossy().to_lowercase();
-            for protected in PROTECTED_FILES {
-                if name == *protected {
-                    error!("安全拦截: 尝试删除系统关键文件 {}", name);
-                    return true;
-                }
-            }
-        }
-
-        // 第3层:在Windows目录下保护特定扩展名
-        if path_str.contains("\\windows\\") {
-            if let Some(ext) = path.extension() {
-                let ext_str = ext.to_string_lossy().to_lowercase();
-                if PROTECTED_EXTENSIONS_IN_WINDOWS.contains(&ext_str.as_str()) {
-                    error!("安全拦截: 尝试删除Windows目录下的系统文件 {}", path_str);
-                    return true;
-                }
+        // 第3层:在 Windows 目录下保护特定扩展名
+        if let Some(ext) = path.extension() {
+            let ext_lower = ext.to_string_lossy().to_ascii_lowercase();
+            if is_protected_extension_in_windows(&normalized, &ext_lower) {
+                error!("安全拦截: 尝试删除Windows目录下的系统文件 {}", normalized);
+                return true;
             }
         }
 
@@ -478,15 +526,15 @@ impl DeleteEngine {
         ];
         for critical in &user_critical_paths {
             // 只保护根目录,不保护子目录
-            if path_str.ends_with(critical) {
-                error!("安全拦截: 尝试删除用户关键目录 {}", path_str);
+            if normalized.ends_with(critical) {
+                error!("安全拦截: 尝试删除用户关键目录 {}", normalized);
                 return true;
             }
         }
 
         // 第5层:检查是否是驱动器根目录
-        if path_str.len() <= 3 && path_str.ends_with("\\") {
-            error!("安全拦截: 尝试删除驱动器根目录 {}", path_str);
+        if normalized.len() <= 3 && normalized.ends_with("\\") {
+            error!("安全拦截: 尝试删除驱动器根目录 {}", normalized);
             return true;
         }
 

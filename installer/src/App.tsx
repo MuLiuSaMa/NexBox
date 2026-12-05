@@ -69,8 +69,12 @@ export default function App() {
   }, []);
 
   const handleInstallError = useCallback((msg: string) => {
-    setError(msg);
     alert(msg);
+  }, []);
+
+  // 窗口以 visible(false) 创建，握手后由 Rust 侧显示，避免 WebView2 挂载前露出白窗
+  useEffect(() => {
+    invoke("installer_ui_ready").catch(() => {});
   }, []);
 
   return (

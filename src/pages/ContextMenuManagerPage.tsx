@@ -1,5 +1,6 @@
-import { Box, Flex, Text, VStack, HStack, Input, Tab, TabList, TabPanel, TabPanels, Tabs, Spinner, Table, Thead, Tbody, Tr, Th, Td, IconButton, Tooltip, Badge, Image } from "@chakra-ui/react";
+import { Box, Flex, Text, VStack, HStack, Input, TabPanel, TabPanels, Spinner, Table, Thead, Tbody, Tr, Th, Td, IconButton, Tooltip, Badge, Image } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { useTranslation } from "react-i18next";
@@ -72,8 +73,7 @@ export default function ContextMenuManagerPage() {
   const { t } = useTranslation();
   const toast = useDynamicIsland("rocket");
   const { liquidGlassEnabled } = useBackground();
-  const { config: themeConfig, getContrastTextColor } = useThemeColor();
-  const tabTextColor = getContrastTextColor();
+  const { config: themeConfig } = useThemeColor();
 
   // 将系统报错翻译为面向用户的可读信息；权限不足时给出管理员提示
   const localErr = useCallback(
@@ -376,39 +376,30 @@ export default function ContextMenuManagerPage() {
         </LiquidGlassButton>
       </PageHeader>
 
-      <Tabs variant="soft-rounded" isLazy>
-        <TabList>
-          <Tab
-            _selected={{ bg: themeConfig.primaryColor, color: tabTextColor }}
-          >
+      <IslandTabs isLazy>
+        <IslandTabList>
+          <IslandTab>
             {t("contextMenu.menuTab")}
-          </Tab>
-          <Tab
-            _selected={{ bg: themeConfig.primaryColor, color: tabTextColor }}
-          >
+          </IslandTab>
+          <IslandTab>
             {t("contextMenu.thisPcTab")}
-          </Tab>
-        </TabList>
+          </IslandTab>
+        </IslandTabList>
         <TabPanels>
           <TabPanel px={0}>
             <VStack align="stretch" spacing={3}>
-              <Tabs
-                size="sm"
-                variant="soft-rounded"
+              <IslandTabs
                 index={menuCategoryOrder.indexOf(menuCat as (typeof menuCategoryOrder)[number])}
                 onChange={(i) => setMenuCat(menuCategoryOrder[i])}
               >
-                <TabList>
+                <IslandTabList>
                   {menuCategoryOrder.map((c) => (
-                    <Tab
-                      key={c}
-                      _selected={{ bg: themeConfig.primaryColor, color: tabTextColor }}
-                    >
+                    <IslandTab key={c}>
                       {c === "all" ? t("contextMenu.all") : menuCategoryLabels[c]}
-                    </Tab>
+                    </IslandTab>
                   ))}
-                </TabList>
-              </Tabs>
+                </IslandTabList>
+              </IslandTabs>
 
               <HStack spacing={3} justify="space-between">
                 <HStack spacing={2}>
@@ -729,7 +720,7 @@ export default function ContextMenuManagerPage() {
             </VStack>
           </TabPanel>
         </TabPanels>
-      </Tabs>
+      </IslandTabs>
     </VStack>
   );
 

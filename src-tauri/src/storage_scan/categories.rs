@@ -42,6 +42,11 @@ pub enum JunkCategory {
     InstallerTemp,
     /// 剪贴板缓存
     ClipboardCache,
+    /// 用户 AppData 下按目录名识别的应用缓存
+    ///
+    /// 与其它内置分类不同,它没有固定的路径表,而是在三个 profile 根下按目录名匹配,
+    /// 因此能接上任何把缓存放在约定目录名下的应用。扫描逻辑见 `scan_engine`。
+    AppDataCache,
     /// Winapp2 社区规则条目(携带条目名,由 deep_scan 专用引擎扫描)
     Winapp2(String),
 }
@@ -67,6 +72,7 @@ impl JunkCategory {
             JunkCategory::WindowsErrorReports => "Windows错误报告",
             JunkCategory::InstallerTemp => "安装程序临时文件",
             JunkCategory::ClipboardCache => "剪贴板缓存",
+            JunkCategory::AppDataCache => "应用数据缓存",
             JunkCategory::Winapp2(name) => name.as_str(),
         }
     }
@@ -77,7 +83,7 @@ impl JunkCategory {
             JunkCategory::WindowsTemp => "系统和应用程序产生的临时文件，可安全删除",
             JunkCategory::SystemCache => "Windows系统预读取和分发缓存文件",
             JunkCategory::BrowserCache => {
-                "浏览器保存的网页资源缓存（不含 Cookie 和登录状态），删除后网页首次访问较慢"
+                "浏览器保存的网页资源缓存（不含 Cookie、登录状态与 PWA 离线数据），删除后网页首次访问较慢"
             }
             JunkCategory::RecycleBin => "已删除但未彻底清除的文件",
             JunkCategory::WindowsUpdate => "Windows更新下载的安装包缓存",
@@ -93,12 +99,17 @@ impl JunkCategory {
             JunkCategory::OldWindowsInstallation => "系统升级后保留的旧版Windows文件",
             JunkCategory::AppCache => "各类应用程序产生的缓存文件",
             JunkCategory::ThirdPartyAppCache => {
-                "Discord、Teams、网易云音乐等第三方应用的可重建缓存，删除后应用会自动重新生成"
+                "Discord、Teams、网易云音乐等第三方应用的可重建缓存；含 npm/pnpm 等包管理器缓存，删除后重新安装依赖时需重新下载"
             }
             JunkCategory::FontCache => "Windows字体渲染缓存，删除后会自动重建",
-            JunkCategory::WindowsErrorReports => "系统和应用崩溃时生成的错误报告文件",
+            JunkCategory::WindowsErrorReports => {
+                "系统和应用崩溃时生成的错误报告，仅清理报告队列与归档"
+            }
             JunkCategory::InstallerTemp => "软件安装过程中产生的临时文件",
             JunkCategory::ClipboardCache => "剪贴板历史记录缓存文件",
+            JunkCategory::AppDataCache => {
+                "用户 AppData 下名字本身就是缓存的目录（Cache / GPUCache / Code Cache / npm-cache 等），删除后应用会自动重建"
+            }
             JunkCategory::Winapp2(_) => "来自 Winapp2 社区规则库的应用残留垃圾",
         }
     }
@@ -118,6 +129,7 @@ impl JunkCategory {
             JunkCategory::WindowsErrorReports => 2,
             JunkCategory::InstallerTemp => 2,
             JunkCategory::ThirdPartyAppCache => 2,
+            JunkCategory::AppDataCache => 2,
             JunkCategory::RecycleBin => 3,
             JunkCategory::SystemCache => 3,
             JunkCategory::AppCache => 3,
@@ -144,60 +156,18 @@ impl JunkCategory {
                 // Windows 应用程序缓存
                 ScanPath::env_path("LOCALAPPDATA", Some("Microsoft\\Windows\\Caches")),
             ],
-            JunkCategory::BrowserCache => vec![
-                // Chrome - 主缓存
-                ScanPath::glob_path("LOCALAPPDATA", "Google\\Chrome\\User Data\\Default\\Cache"),
-                ScanPath::glob_path(
-                    "LOCALAPPDATA",
-                    "Google\\Chrome\\User Data\\Default\\Code Cache",
-                ),
-                ScanPath::glob_path(
-                    "LOCALAPPDATA",
-                    "Google\\Chrome\\User Data\\Default\\GPUCache",
-                ),
-                ScanPath::glob_path(
-                    "LOCALAPPDATA",
-                    "Google\\Chrome\\User Data\\Profile *\\Cache",
-                ),
-                ScanPath::glob_path(
-                    "LOCALAPPDATA",
-                    "Google\\Chrome\\User Data\\Profile *\\Code Cache",
-                ),
-                ScanPath::glob_path("LOCALAPPDATA", "Google\\Chrome\\User Data\\ShaderCache"),
-                // Edge - 主缓存
-                ScanPath::glob_path("LOCALAPPDATA", "Microsoft\\Edge\\User Data\\Default\\Cache"),
-                ScanPath::glob_path(
-                    "LOCALAPPDATA",
-                    "Microsoft\\Edge\\User Data\\Default\\Code Cache",
-                ),
-                ScanPath::glob_path(
-                    "LOCALAPPDATA",
-                    "Microsoft\\Edge\\User Data\\Default\\GPUCache",
-                ),
-                ScanPath::glob_path(
-                    "LOCALAPPDATA",
-                    "Microsoft\\Edge\\User Data\\Profile *\\Cache",
-                ),
-                ScanPath::glob_path(
-                    "LOCALAPPDATA",
-                    "Microsoft\\Edge\\User Data\\Profile *\\Code Cache",
-                ),
-                ScanPath::glob_path("LOCALAPPDATA", "Microsoft\\Edge\\User Data\\ShaderCache"),
-                // Firefox - 具体缓存目录
-                ScanPath::glob_path("LOCALAPPDATA", "Mozilla\\Firefox\\Profiles\\*\\cache2"),
-                ScanPath::glob_path("APPDATA", "Mozilla\\Firefox\\Profiles\\*\\cache2"),
-                // Brave 浏览器
-                ScanPath::env_path(
-                    "LOCALAPPDATA",
-                    Some("BraveSoftware\\Brave-Browser\\User Data\\Default\\Cache"),
-                ),
-                ScanPath::env_path(
-                    "LOCALAPPDATA",
-                    Some("BraveSoftware\\Brave-Browser\\User Data\\Default\\Code Cache"),
-                ),
-                // Opera 浏览器
-                ScanPath::env_path("APPDATA", Some("Opera Software\\Opera Stable\\Cache")),
-            ],
+            JunkCategory::BrowserCache => {
+                let mut paths = Vec::new();
+                // Chromium 系:同一套缓存目录名,加一个浏览器只是加几行路径
+                for user_data in CHROMIUM_USER_DATA_DIRS {
+                    paths.extend(chromium_cache_paths("LOCALAPPDATA", user_data));
+                }
+                // Firefox 的缓存目录名与 Chromium 不同,单独一组
+                paths.extend(firefox_cache_paths());
+                // Opera 的 profile 目录不叫 User Data,单独处理
+                paths.extend(opera_cache_paths());
+                paths
+            }
             JunkCategory::RecycleBin => get_all_drive_letters()
                 .into_iter()
                 .map(|letter| ScanPath::fixed_path(&format!("{}:\\$Recycle.Bin", letter)))
@@ -268,13 +238,23 @@ impl JunkCategory {
                 ScanPath::glob_path("LOCALAPPDATA", "Netease\\CloudMusic\\Cache"),
                 // QQ音乐
                 ScanPath::glob_path("APPDATA", "Tencent\\QQMusic\\Cache"),
+                // 包管理器缓存:100% 可重建,重新安装依赖时重新下载。
+                // 不含 %LOCALAPPDATA%\pnpm\store —— 那是内容寻址的全局包仓库,
+                // 删掉会让所有项目都要重新 install。
+                ScanPath::env_path("LOCALAPPDATA", Some("npm-cache")),
+                ScanPath::env_path("LOCALAPPDATA", Some("pnpm-cache")),
+                ScanPath::env_path("USERPROFILE", Some(".pnpm-store")),
             ],
             JunkCategory::FontCache => vec![ScanPath::fixed_path(
                 "C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\FontCache",
             )],
             JunkCategory::WindowsErrorReports => vec![
                 ScanPath::env_path("LOCALAPPDATA", Some("Microsoft\\Windows\\WER")),
-                ScanPath::fixed_path("C:\\ProgramData\\Microsoft\\Windows\\WER"),
+                // 只扫队列与归档两个子目录:整棵 WER 树位于受保护前缀
+                // `c:\programdata\microsoft\windows` 之下,删除侧会整体拦截,
+                // 扫了也删不掉。删除侧的豁免与这里一一对应(见 safety_constants)。
+                ScanPath::fixed_path("C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportQueue"),
+                ScanPath::fixed_path("C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportArchive"),
             ],
             JunkCategory::InstallerTemp => vec![
                 // Windows Installer 补丁缓存
@@ -294,6 +274,8 @@ impl JunkCategory {
                     "Users\\*\\AppData\\Local\\Microsoft\\Windows\\Explorer",
                 ),
             ],
+            // AppDataCache 由 scan_engine 按目录名扫描,不走静态路径配置
+            JunkCategory::AppDataCache => Vec::new(),
             // Winapp2 条目由 deep_scan 专用引擎扫描,不走静态路径配置
             JunkCategory::Winapp2(_) => Vec::new(),
         }
@@ -319,11 +301,16 @@ impl JunkCategory {
             JunkCategory::WindowsErrorReports => vec!["*"],
             JunkCategory::InstallerTemp => vec!["*"],
             JunkCategory::ClipboardCache => vec!["*"],
+            JunkCategory::AppDataCache => vec!["*"],
             JunkCategory::Winapp2(_) => Vec::new(),
         }
     }
 
     /// 获取所有分类
+    ///
+    /// 顺序即跨分类去重的优先级:靠前的分类在与其他分类重叠时保留条目。
+    /// `AppDataCache` 放最后,让显式路径分类优先 —— 它按目录名匹配,覆盖面最广,
+    /// 如果让它优先,会把 Chrome 缓存这类已有专属分类的内容抢走。
     pub fn all() -> Vec<JunkCategory> {
         vec![
             JunkCategory::WindowsTemp,
@@ -343,8 +330,95 @@ impl JunkCategory {
             JunkCategory::WindowsErrorReports,
             JunkCategory::InstallerTemp,
             JunkCategory::ClipboardCache,
+            JunkCategory::AppDataCache,
         ]
     }
+}
+
+// ============================================================================
+// 浏览器缓存路径生成
+// ============================================================================
+
+/// Chromium 系浏览器的 `User Data` 目录(相对 `%LOCALAPPDATA%`)。
+///
+/// 全部用 glob 展开,浏览器没装时 `glob::glob` 返回空,零扫描开销。
+const CHROMIUM_USER_DATA_DIRS: &[&str] = &[
+    "Google\\Chrome\\User Data",
+    "Microsoft\\Edge\\User Data",
+    "BraveSoftware\\Brave-Browser\\User Data",
+    // 国产 Chromium 系
+    "Tencent\\QQBrowser\\User Data",
+    "360Chrome\\Chrome\\User Data",
+    "360se6\\User Data",
+    "UCBrowser\\User Data",
+    // 其它国际 Chromium 系
+    "Vivaldi\\User Data",
+    "YandexBrowser\\User Data",
+    "CentBrowser\\User Data",
+];
+
+/// 位于 `User Data\<Profile>\` 下的缓存目录名(用 `*` 覆盖 Default 与 Profile N)。
+const CHROMIUM_PROFILE_CACHE_DIRS: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    // 着色器编译结果:版本不同目录名会变,几个都留着,删掉只是下次启动重新编译
+    "GrShaderCache",
+    "GraphiteDawnCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    // 音视频缓冲与 Service Worker 脚本编译结果,都可重建
+    "Media Cache",
+    "ScriptCache",
+    "Jump List Icons",
+];
+
+/// 位于 `User Data\` 下的缓存目录名(不属于任何具体 profile)。
+const CHROMIUM_USER_DATA_CACHE_DIRS: &[&str] = &["ShaderCache", "Crash Reports"];
+
+/// 生成一个 Chromium 系浏览器 `User Data` 下的全部缓存路径。
+fn chromium_cache_paths(env_var: &str, user_data: &str) -> Vec<ScanPath> {
+    let mut paths: Vec<ScanPath> = CHROMIUM_PROFILE_CACHE_DIRS
+        .iter()
+        .map(|name| ScanPath::glob_path(env_var, &format!("{user_data}\\*\\{name}")))
+        .collect();
+    paths.extend(
+        CHROMIUM_USER_DATA_CACHE_DIRS
+            .iter()
+            .map(|name| ScanPath::glob_path(env_var, &format!("{user_data}\\{name}"))),
+    );
+    paths
+}
+
+/// Firefox 的缓存目录名与 Chromium 不同,单独一组。
+fn firefox_cache_paths() -> Vec<ScanPath> {
+    // Local 与 Roaming 各有一份 cache2,两个都要扫
+    let mut paths = vec![
+        ScanPath::glob_path("LOCALAPPDATA", "Mozilla\\Firefox\\Profiles\\*\\cache2"),
+        ScanPath::glob_path("APPDATA", "Mozilla\\Firefox\\Profiles\\*\\cache2"),
+    ];
+    // 启动缓存与崩溃恢复缓存,同样位于 profile 下并自动重建
+    for name in ["startupCache", "cache-tmp", "Crash Reports"] {
+        paths.push(ScanPath::glob_path(
+            "LOCALAPPDATA",
+            &format!("Mozilla\\Firefox\\Profiles\\*\\{name}"),
+        ));
+    }
+    paths
+}
+
+/// Opera 的 profile 目录直接叫 `Opera Stable` / `Opera GX Stable`,没有 `User Data` 层。
+fn opera_cache_paths() -> Vec<ScanPath> {
+    let mut paths = Vec::new();
+    for profile in ["Opera Stable", "Opera GX Stable"] {
+        for name in ["Cache", "Code Cache", "GPUCache"] {
+            paths.push(ScanPath::glob_path(
+                "APPDATA",
+                &format!("Opera Software\\{profile}\\{name}"),
+            ));
+        }
+    }
+    paths
 }
 
 /// 获取当前系统中存在的驱动器盘符

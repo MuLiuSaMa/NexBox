@@ -215,7 +215,10 @@ export function RemoteAccessCard() {
   // 初始拉一次 + 每 4s 兼顶（请求过期 / 断连兵底），再挂上后端即时事件做到秒级刷新
   useEffect(() => {
     refresh();
-    const timer = setInterval(refresh, 4000);
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      refresh();
+    }, 4000);
     const unlisten: (() => void)[] = [];
     let disposed = false;
     const sub = (ev: string) =>

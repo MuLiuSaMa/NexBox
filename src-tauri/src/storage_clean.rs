@@ -1,7 +1,7 @@
-use crate::storage_scan::{current_user_visible_size, empty_all_recycle_bins};
+use crate::storage_scan::{current_user_visible_size, dir_size_no_follow, empty_all_recycle_bins};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CleanItem {
@@ -19,6 +19,11 @@ pub struct ScanResult {
     pub items: Vec<CleanItem>,
     pub total_size: u64,
     pub total_items: u64,
+    /// 不含需要管理员权限的项。
+    ///
+    /// 未提权时这些项必然清理失败,把它们算进"可清理"会让用户看到「扫到 X,
+    /// 清完却远不到 X」。界面上以这个数字为主,全量值另行标注。
+    pub default_selectable_size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,39 +34,64 @@ pub struct CleanResult {
     pub skipped_files: Vec<String>,
 }
 
-fn get_dir_size(path: &std::path::Path) -> u64 {
-    let mut total = 0;
-    if let Ok(entries) = fs::read_dir(path) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                total += get_dir_size(&p);
-            } else if let Ok(metadata) = fs::metadata(&p) {
-                total += metadata.len();
-            }
-        }
-    }
-    total
+/// 单个文件的大小。
+///
+/// 用 `symlink_metadata` 而不是 `metadata`:链接本身不是数据,不该把链接目标的大小
+/// 算到链接头上 —— 清理侧从不跟随链接,扫描侧跟随会让两边口径不一致。
+fn get_file_size(path: &Path) -> u64 {
+    fs::symlink_metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-fn get_file_size(path: &std::path::Path) -> u64 {
-    if path.exists() && path.is_file() {
-        fs::metadata(path).map(|m| m.len()).unwrap_or(0)
-    } else {
-        0
-    }
+/// 缩略图缓存的判定:清理侧只删 `thumbcache` 前缀文件,扫描侧必须用同一判定,
+/// 否则整个 Explorer 目录的大小都会被算进去,而其中大部分文件根本删不掉。
+fn is_thumbcache_file(path: &Path) -> bool {
+    path.file_name()
+        .map(|name| name.to_string_lossy().starts_with("thumbcache"))
+        .unwrap_or(false)
 }
 
-fn scan_clean_item(id: &str, name: &str, path: PathBuf, requires_admin: bool, description: &str) -> CleanItem {
+/// 预读文件的判定:只清 `.pf`,`Layout.ini`、`ReadyBoot` 等不在清理范围内。
+fn is_prefetch_file(path: &Path) -> bool {
+    path.extension()
+        .map(|ext| ext.to_string_lossy() == "pf")
+        .unwrap_or(false)
+}
+
+/// 按文件名条件统计目录大小,遍历口径与 `collect_and_delete` 完全一致。
+fn filtered_dir_size(dir: &Path, keep: &dyn Fn(&Path) -> bool) -> u64 {
+    walkdir::WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| keep(entry.path()))
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
+/// 扫描单个清理项。`filter` 为 `Some` 时只统计满足条件的文件。
+fn scan_clean_item(
+    id: &str,
+    name: &str,
+    path: PathBuf,
+    requires_admin: bool,
+    description: &str,
+    filter: Option<&dyn Fn(&Path) -> bool>,
+) -> CleanItem {
     let exists = path.exists();
-    let size_bytes = if exists {
-        if path.is_dir() {
-            get_dir_size(&path)
-        } else {
-            get_file_size(&path)
+    let size_bytes = if !exists {
+        0
+    } else if path.is_dir() {
+        match filter {
+            Some(keep) => filtered_dir_size(&path, keep),
+            None => dir_size_no_follow(&path),
         }
     } else {
-        0
+        match filter {
+            Some(keep) if !keep(&path) => 0,
+            _ => get_file_size(&path),
+        }
     };
     CleanItem {
         id: id.to_string(),
@@ -137,7 +167,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
             "用户临时文件",
             temp,
             false,
-            "程序运行时产生的中间文件，可安全删除"
+            "程序运行时产生的中间文件，可安全删除",
+            None,
         ));
     }
 
@@ -146,7 +177,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
         "系统临时文件",
         get_windows_temp(),
         true,
-        "系统级临时文件，需要管理员权限"
+        "系统级临时文件，需要管理员权限",
+        None,
     ));
 
     items.push(CleanItem {
@@ -167,7 +199,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
             "缩略图缓存",
             local.join("Microsoft").join("Windows").join("Explorer"),
             false,
-            "图片、视频预览图缓存，删除后自动重建"
+            "图片、视频预览图缓存，删除后自动重建",
+            Some(&is_thumbcache_file),
         ));
 
         items.push(scan_clean_item(
@@ -175,7 +208,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
             "错误报告存档",
             local.join("Microsoft").join("Windows").join("WER").join("ReportArchive"),
             false,
-            "程序崩溃错误报告存档"
+            "程序崩溃错误报告存档",
+            None,
         ));
 
         items.push(scan_clean_item(
@@ -183,7 +217,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
             "错误报告队列",
             local.join("Microsoft").join("Windows").join("WER").join("ReportQueue"),
             false,
-            "待上报的错误报告"
+            "待上报的错误报告",
+            None,
         ));
 
         items.push(scan_clean_item(
@@ -191,7 +226,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
             "崩溃转储",
             local.join("CrashDumps"),
             false,
-            "应用程序崩溃转储文件"
+            "应用程序崩溃转储文件",
+            None,
         ));
 
     }
@@ -201,7 +237,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
         "预读文件",
         windows_dir.join("Prefetch"),
         true,
-        "程序启动预读数据，删除后首次启动略慢"
+        "程序启动预读数据，删除后首次启动略慢",
+        Some(&is_prefetch_file),
     ));
 
     items.push(scan_clean_item(
@@ -209,7 +246,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
         "完整内存转储",
         windows_dir.join("MEMORY.DMP"),
         true,
-        "蓝屏完整内存转储文件"
+        "蓝屏完整内存转储文件",
+        None,
     ));
 
     items.push(scan_clean_item(
@@ -217,7 +255,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
         "蓝屏精简转储",
         windows_dir.join("Minidump"),
         true,
-        "蓝屏精简转储文件，排查问题后可删除"
+        "蓝屏精简转储文件，排查问题后可删除",
+        None,
     ));
 
     items.push(scan_clean_item(
@@ -225,7 +264,8 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
         "系统日志",
         windows_dir.join("Logs"),
         true,
-        "Windows各组件运行日志"
+        "Windows各组件运行日志",
+        None,
     ));
 
     if let Some(_local) = &local_app_data {
@@ -242,12 +282,34 @@ pub async fn scan_storage_items() -> Result<ScanResult, String> {
 
     let total_size = items.iter().map(|i| i.size_bytes).sum();
     let total_items = items.iter().filter(|i| i.exists && i.size_bytes > 0).count() as u64;
+    let default_selectable_size = items
+        .iter()
+        .filter(|item| !item.requires_admin)
+        .map(|item| item.size_bytes)
+        .sum();
 
     Ok(ScanResult {
         items,
         total_size,
         total_items,
+        default_selectable_size,
     })
+}
+
+/// 按文件名条件收集目录内的文件并删除。
+///
+/// 遍历口径与 `filtered_dir_size` 完全一致(同样不跟随链接、同样递归),保证
+/// 「扫到多少就能删掉多少」—— 扫描整目录而清理只删子集是"清完对不上"的老来源。
+fn collect_and_delete(dir: &Path, keep: &dyn Fn(&Path) -> bool) -> (u64, Vec<String>) {
+    let files: Vec<PathBuf> = walkdir::WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| entry.path().to_path_buf())
+        .filter(|path| keep(path))
+        .collect();
+    delete_files_parallel(&files)
 }
 
 fn clean_dir_contents(path: &PathBuf) -> (u64, Vec<String>) {
@@ -263,16 +325,21 @@ fn clean_dir_contents(path: &PathBuf) -> (u64, Vec<String>) {
     // 避免上万文件时每个文件都等待一次串行系统调用。
     let mut files: Vec<PathBuf> = Vec::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for entry in walkdir::WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
+    for entry in walkdir::WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         let p = entry.path().to_path_buf();
         if p == *path {
             continue;
         }
         if entry.file_type().is_dir() {
             dirs.push(p);
-        } else {
+        } else if entry.file_type().is_file() {
             files.push(p);
         }
+        // 符号链接等其它类型不删也不统计,与扫描口径一致
     }
 
     let (file_freed, file_skipped) = delete_files_parallel(&files);
@@ -441,45 +508,16 @@ pub async fn clean_storage_items(item_ids: Vec<String>) -> Result<CleanResult, S
             }
             "thumbnail_cache" => {
                 if let Some(local) = &local_app_data {
-                    let cache_dir = local.join("Microsoft").join("Windows").join("Explorer");
-                    let mut freed = 0u64;
-                    let mut skipped = Vec::new();
-
-                    if let Ok(entries) = fs::read_dir(&cache_dir) {
-                        for entry in entries.flatten() {
-                            let p = entry.path();
-                            if p.file_name().map(|n| n.to_string_lossy().starts_with("thumbcache")).unwrap_or(false) {
-                                let size = get_file_size(&p);
-                                match fs::remove_file(&p) {
-                                    Ok(_) => freed += size,
-                                    Err(_) => skipped.push(p.to_string_lossy().to_string()),
-                                }
-                            }
-                        }
-                    }
-                    (freed, skipped)
+                    collect_and_delete(
+                        &local.join("Microsoft").join("Windows").join("Explorer"),
+                        &is_thumbcache_file,
+                    )
                 } else {
                     (0, Vec::new())
                 }
             }
             "prefetch" => {
-                let prefetch_dir = windows_dir.join("Prefetch");
-                let mut freed = 0u64;
-                let mut skipped = Vec::new();
-
-                if let Ok(entries) = fs::read_dir(&prefetch_dir) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if p.extension().map(|e| e.to_string_lossy() == "pf").unwrap_or(false) {
-                            let size = get_file_size(&p);
-                            match fs::remove_file(&p) {
-                                Ok(_) => freed += size,
-                                Err(_) => skipped.push(p.to_string_lossy().to_string()),
-                            }
-                        }
-                    }
-                }
-                (freed, skipped)
+                collect_and_delete(&windows_dir.join("Prefetch"), &is_prefetch_file)
             }
             "wer_archive" => {
                 if let Some(local) = &local_app_data {

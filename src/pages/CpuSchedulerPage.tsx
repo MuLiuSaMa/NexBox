@@ -16,9 +16,6 @@ import {
   Divider,
   IconButton,
   Tooltip,
-  Tabs,
-  TabList,
-  Tab,
   TabPanels,
   TabPanel,
 } from "@chakra-ui/react";
@@ -40,6 +37,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { PageHeader } from "@/components/special/page-header";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
@@ -215,6 +213,7 @@ export default function CpuSchedulerPage() {
   useEffect(() => {
     if (searchQuery) return;
     refreshTimerRef.current = setInterval(() => {
+      if (document.hidden) return;
       invoke<ProcessInfo[]>("get_process_list")
         .then(data => {
           setProcesses(data);
@@ -379,47 +378,15 @@ export default function CpuSchedulerPage() {
   const content = (
     <VStack align="start" spacing={6}>
       {/* ── 模式切换 Tab ── */}
-      <Tabs variant="soft-rounded" defaultIndex={0} isLazy w="full">
-        <TabList gap={2} mb={4}>
-          <Tab
-            _selected={{
-              bg: themeColorHex,
-              color: contrastText,
-              boxShadow: `0 2px 14px -3px ${themeColorRgba(0.5)}`,
-              // 悬停已选中的胶囊时保持实心主题色，避免被下面的半透明 hover 底色冲淡成「透明」
-              _hover: { bg: themeColorHex },
-            }}
-            _hover={{ bg: themeColorRgba(0.15) }}
-            borderRadius="full"
-            data-corner="round"
-            fontWeight="600"
-            fontSize="sm"
-            px={6}
-            py={2}
-          >
-            <Cpu size={15} style={{ marginRight: 6 }} />
+      <IslandTabs defaultIndex={0} isLazy w="full">
+        <IslandTabList mb={4}>
+          <IslandTab icon={<Cpu size={15} />}>
             {t("optimization.cpuScheduler.coreIsolation.assignmentTab")}
-          </Tab>
-          <Tab
-            _selected={{
-              bg: themeColorHex,
-              color: contrastText,
-              boxShadow: `0 2px 14px -3px ${themeColorRgba(0.5)}`,
-              // 悬停已选中的胶囊时保持实心主题色，避免被下面的半透明 hover 底色冲淡成「透明」
-              _hover: { bg: themeColorHex },
-            }}
-            _hover={{ bg: themeColorRgba(0.15) }}
-            borderRadius="full"
-            data-corner="round"
-            fontWeight="600"
-            fontSize="sm"
-            px={6}
-            py={2}
-          >
-            <Layers size={15} style={{ marginRight: 6 }} />
+          </IslandTab>
+          <IslandTab icon={<Layers size={15} />}>
             {t("optimization.cpuScheduler.coreIsolation.tab")}
-          </Tab>
-        </TabList>
+          </IslandTab>
+        </IslandTabList>
         <TabPanels>
           <TabPanel px={0} pt={0}>
       {/* ── CPU Topology ── */}
@@ -932,7 +899,7 @@ export default function CpuSchedulerPage() {
             />
           </TabPanel>
         </TabPanels>
-      </Tabs>
+      </IslandTabs>
     </VStack>
   );
 

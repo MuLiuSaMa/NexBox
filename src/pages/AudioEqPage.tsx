@@ -1,7 +1,9 @@
-import { Box, Text, VStack, HStack, Button, Badge, Spinner, IconButton, Tabs, TabList, TabPanels, TabPanel, Tab, Input, Modal, ModalOverlay, ModalContent, ModalHeader, ModalFooter, ModalBody, ModalCloseButton, useDisclosure, FormControl, FormLabel } from "@chakra-ui/react";
+import { Box, Text, VStack, HStack, Button, Badge, Spinner, IconButton, TabPanels, TabPanel, Input, Modal, ModalOverlay, ModalContent, ModalHeader, ModalFooter, ModalBody, ModalCloseButton, useDisclosure, FormControl, FormLabel } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { rafThrottle } from "@/lib/raf-throttle";
 import { useTranslation } from "react-i18next";
 import {
   Volume2,
@@ -296,18 +298,19 @@ function FreqKnob({
   useEffect(() => {
     if (!isDragging) return;
     const step = (maxFreq - minFreq) / 100;
-    const onMove = (e: MouseEvent) => {
+    const onMove = rafThrottle((e: MouseEvent) => {
       let a = (getAngle(e.clientX, e.clientY) - START) % (Math.PI * 2);
       if (a < 0) a += Math.PI * 2;
       if (a > RANGE) return; // gap 区域：不更新，值保持不变
       const t = a / RANGE;
       const v = minFreq + t * (maxFreq - minFreq);
       onChange(Math.min(maxFreq, Math.max(minFreq, Math.round(v / step) * step)));
-    };
+    });
     const onUp = () => setIsDragging(false);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
+      onMove.cancel();
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -579,6 +582,7 @@ export default function AudioEqPage() {
   // 定时刷新引擎状态
   useEffect(() => {
     const interval = setInterval(async () => {
+      if (document.hidden) return;
       try {
         const status = await invoke<EngineStatus>("get_eq_engine_status");
         setEngineStatus(status);
@@ -1430,12 +1434,12 @@ ${bandsStr}`;
           {/* 预设卡片：绝对定位，top=0 bottom=0 强制限高 */}
           <Box position="absolute" right={0} top={0} bottom={0} w="230px" display="flex" flexDirection="column" overflow="hidden">
             <LiquidGlassCard p={4} flex={1} display="flex" flexDirection="column" minH={0} overflow="hidden">
-              <Tabs index={tabIndex} onChange={setTabIndex} variant="soft-rounded" size="sm" isFitted
+              <IslandTabs index={tabIndex} onChange={setTabIndex}
                 display="flex" flexDirection="column" flex={1} minH={0}>
-                <TabList mb={3} flexShrink={0}>
-                  <Tab fontSize="xs" py={1} _selected={{ color: activeColor }}>{t("audioEq.presets")}</Tab>
-                  <Tab fontSize="xs" py={1} _selected={{ color: activeColor }}>{t("audioEq.import") ?? "导入"}</Tab>
-                </TabList>
+                <IslandTabList mb={3} flexShrink={0}>
+                  <IslandTab>{t("audioEq.presets")}</IslandTab>
+                  <IslandTab>{t("audioEq.import") ?? "导入"}</IslandTab>
+                </IslandTabList>
                 <TabPanels display="flex" flexDirection="column" flex={1} minH={0}>
                   <TabPanel p={0} flex={1} overflowY="auto" minH={0} className="eq-preset-scroll">
                     <VStack spacing={1} align="stretch">
@@ -1540,7 +1544,7 @@ ${bandsStr}`;
                     </VStack>
                   </TabPanel>
                 </TabPanels>
-              </Tabs>
+              </IslandTabs>
               {selectedPresetId && (
                 <VStack spacing={2} mt={2} flexShrink={0}>
                   {importedPresets.some((p) => p.id === selectedPresetId) ? (

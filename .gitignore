@@ -216,3 +216,8 @@ doralite_lite-main/
 
 # 临时构建产物（验证构建用，勿提交）
 .verify-build*/
+.tmp-build*/
+
+# 重复锁文件/依赖副本（以 package-lock.json 与 monitor 的 NuGet 引用为准）
+bun.lock
+LibreHardwareMonitorLib.dll

@@ -14,7 +14,11 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 pub const ISLAND_WINDOW_LABEL: &str = "dynamic-island";
 
 /// 窗口标题（同时用于识别残留窗口，改动时与 `ensure_island_window` 保持一致）
-const ISLAND_WINDOW_TITLE: &str = "NexBox Dynamic Island";
+///
+/// 这个标题会被系统界面（音量合成器 / 媒体浮层）当作应用名展示 —— 主窗口最小化到托盘时，
+/// 灵动岛是唯一可见窗口，系统就拿它的标题当应用名。所以这里直接和主窗口同名「新境盒」。
+/// ⚠️ 同名意味着 `purge_stray_island_windows` 必须显式排除主窗口 HWND，否则会把主窗隐藏掉。
+const ISLAND_WINDOW_TITLE: &str = "新境盒";
 
 /// 建窗串行锁：
 /// `set_dynamic_island_enabled` 是 async 命令，启动对账与设置页开关可能并发打进来。
@@ -51,7 +55,7 @@ fn ensure_island_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     // 走到这里说明 Tauri 没有托管任何灵动岛窗口 —— 此时任何同名窗口都是
     // 「已解除管理但 Win32 还活着」的残留，先清掉再建，否则它会一直挡点击
     #[cfg(windows)]
-    purge_stray_island_windows();
+    purge_stray_island_windows(app);
 
     let builder = WebviewWindowBuilder::new(
         app,
@@ -105,6 +109,7 @@ pub async fn set_dynamic_island_enabled(app: AppHandle, enabled: bool) -> Result
         // 关掉开关时窗口会自己 hide() 退场（不等销毁），重新开启必须显式 show，
         // 否则复用同一个隐藏窗口 → 桌面上永远不再出现岛
         let _ = win.show();
+        crate::emit_window_visibility(&app, ISLAND_WINDOW_LABEL, true);
         // show() 会重新下发窗口样式，可能把上面那次穿透吃掉；show 之后再补一次，
         // 保证「出现即穿透」，不必等前端 60ms 的 tick 起来
         #[cfg(windows)]
@@ -119,6 +124,7 @@ pub async fn set_dynamic_island_enabled(app: AppHandle, enabled: bool) -> Result
         let _ = apply_click_through(&win, true);
         // 先 hide 再销毁：即使销毁被系统/杀软拖慢，桌面岛也会立即从屏幕上消失
         let _ = win.hide();
+        crate::emit_window_visibility(&app, ISLAND_WINDOW_LABEL, false);
         // 通知主窗口退回内嵌渲染（前端也会自己处理，这里是销毁方的权威信号）
         let _ = app.emit("island:closed", ());
         if let Err(e) = win.destroy() {
@@ -130,9 +136,42 @@ pub async fn set_dynamic_island_enabled(app: AppHandle, enabled: bool) -> Result
         // 解除管理 —— 于是残留一个可点击、永不穿透的置顶窗口盖住一截屏幕。
         // 这里兜底再清一遍同名残留窗口。
         #[cfg(windows)]
-        purge_stray_island_windows();
+        purge_stray_island_windows(&app);
     }
     Ok(())
+}
+
+/// 灵动岛光标探测：一次 IPC 返回「光标位置 + 窗口原点」，
+/// 替代前端每 tick 分别调用 `get_cursor_position` 与 `outerPosition()`（两次 IPC 往返）。
+#[derive(serde::Serialize)]
+pub struct IslandCursorProbe {
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+    pub win_x: i32,
+    pub win_y: i32,
+}
+
+#[tauri::command]
+pub fn island_cursor_probe(app: AppHandle) -> Result<IslandCursorProbe, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        return Err("island_cursor_probe is only supported on Windows".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let win = app
+            .get_webview_window(ISLAND_WINDOW_LABEL)
+            .ok_or_else(|| "dynamic-island window not found".to_string())?;
+        let pos = win.outer_position().map_err(|e| e.to_string())?;
+        let cursor = crate::utils::cursor::get_cursor_position()?;
+        Ok(IslandCursorProbe {
+            cursor_x: cursor.x,
+            cursor_y: cursor.y,
+            win_x: pos.x,
+            win_y: pos.y,
+        })
+    }
 }
 
 /// 设置鼠标穿透：空闲（光标不在岛体上）时整窗穿透，避免常驻窗口挡住顶部一条区域。
@@ -217,14 +256,24 @@ fn apply_click_through_hwnd(hwnd_raw: windows_sys::Win32::Foundation::HWND, igno
 ///   · DestroyWindow 只能销毁本线程创建的窗口，这里跨越消息循环线程，会失败；
 ///   · 隐藏 + 穿透已经足够让用户立刻恢复点击，且不会误伤正在关闭中的窗口。
 #[cfg(windows)]
-fn purge_stray_island_windows() {
+fn purge_stray_island_windows(app: &AppHandle) {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, TRUE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, ShowWindow,
         SW_HIDE,
     };
 
-    unsafe extern "system" fn on_window(hwnd: HWND, _lparam: LPARAM) -> i32 {
+    // 灵动岛与主窗口同名，清理时必须跳过主窗口，否则启动时会把主窗一起隐藏
+    let main_hwnd = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+
+    unsafe extern "system" fn on_window(hwnd: HWND, lparam: LPARAM) -> i32 {
+        if hwnd as isize == lparam as isize {
+            return TRUE;
+        }
         let len = GetWindowTextLengthW(hwnd);
         if len <= 0 {
             return TRUE;
@@ -254,7 +303,7 @@ fn purge_stray_island_windows() {
     }
 
     unsafe {
-        EnumWindows(Some(on_window), 0);
+        EnumWindows(Some(on_window), main_hwnd as LPARAM);
     }
 }
 

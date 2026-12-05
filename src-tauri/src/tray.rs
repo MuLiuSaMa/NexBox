@@ -398,6 +398,11 @@ pub async fn minimize_to_tray<R: Runtime>(window: Window<R>) -> Result<(), Strin
     if crate::AUTOSTART_MODE.load(std::sync::atomic::Ordering::SeqCst) {
         log::info!("[autostart] 前端已就绪，正常进入最小化启动");
     }
+    // 隐藏的是调用方窗口，广播的却是主窗口可见性：非主窗口调用会把在屏的主界面打成不可见（整窗停止渲染）
+    if window.label() != "main" {
+        log::warn!("[tray] minimize_to_tray 被非主窗口 {} 调用，已忽略", window.label());
+        return Ok(());
+    }
     // 节约内存(实验性)：销毁主窗口释放内存；被守卫拦下（音乐播放中）则回退为仅隐藏
     if crate::main_window::memory_saving_enabled()
         && crate::main_window::destroy_main_window(window.app_handle())

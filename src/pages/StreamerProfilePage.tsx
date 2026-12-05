@@ -34,6 +34,7 @@ import { PageBackButton } from "@/components/special/page-back-button";
 import { PageHeader } from "@/components/special/page-header";
 import { Surface } from "@/components/df/surface";
 import { StreamerProfileCard } from "@/components/df/StreamerProfileCard";
+import { IslandTabBar, IslandTabItem } from "@/components/ui/island-tabs";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import {
   loadStreamerLibrary,
@@ -351,32 +352,10 @@ function TabButton({
   label: string;
   onClick: () => void;
 }) {
-  const { getActiveColor, getContrastTextColor } = useThemeColor();
-  const primaryColor = getActiveColor();
-  const contrastText = getContrastTextColor();
-  const textColor = useColorModeValue("#000000", "#ffffff");
-  const idleColor = useColorModeValue("gray.500", "#9a9a9a");
-
   return (
-    <HStack
-      as="button"
-      spacing={2}
-      px={3}
-      py={2}
-      borderRadius="lg"
-      bg={active ? primaryColor : "transparent"}
-      color={active ? contrastText : idleColor}
-      _hover={active ? { filter: "brightness(0.88)" } : { color: textColor }}
-      transition="background-color 0.15s, color 0.15s, filter 0.15s"
-      onClick={onClick}
-      whiteSpace="nowrap"
-      flexShrink={0}
-    >
-      {icon}
-      <Text fontSize="sm" fontWeight={active ? "700" : "500"}>
-        {label}
-      </Text>
-    </HStack>
+    <IslandTabItem active={active} icon={icon} onClick={onClick}>
+      {label}
+    </IslandTabItem>
   );
 }
 
@@ -440,7 +419,6 @@ export default function StreamerProfilePage() {
   const { getActiveColor } = useThemeColor();
   const primaryColor = getActiveColor();
   const subTextColor = useColorModeValue("gray.500", "#8a8a8a");
-  const borderColor = useColorModeValue("gray.200", "#2c2c2c");
 
   const [entries, setEntries] = useState<StreamerEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -566,19 +544,7 @@ export default function StreamerProfilePage() {
         <Box flex={1} minW={0} w={{ base: "100%", md: "auto" }}>
           <Surface p={0} overflow="hidden" data-backdrop-filter="">
             {/* 顶层分区 */}
-            <HStack
-              px={3}
-              pt={2}
-              pb={0}
-              spacing={1}
-              overflowX="auto"
-              borderBottom="1px solid"
-              borderColor={borderColor}
-              sx={{
-                "&::-webkit-scrollbar": { height: "4px" },
-                "&::-webkit-scrollbar-thumb": { background: "#555", borderRadius: "2px" },
-              }}
-            >
+            <IslandTabBar px={3} pt={2}>
               {tabs.map((tb) => (
                 <TabButton
                   key={tb}
@@ -590,20 +556,11 @@ export default function StreamerProfilePage() {
                   }}
                 />
               ))}
-            </HStack>
+            </IslandTabBar>
 
             {/* 搜索框已按需求移除；二级标签（仅游戏设置） */}
             {activeTab === "game" && subTabs.length > 1 && (
-              <HStack
-                px={4}
-                pt={3}
-                spacing={1}
-                overflowX="auto"
-                sx={{
-                  "&::-webkit-scrollbar": { height: "4px" },
-                  "&::-webkit-scrollbar-thumb": { background: "#555", borderRadius: "2px" },
-                }}
-              >
+              <IslandTabBar px={4} pt={3}>
                 {subTabs.map((sb) => (
                   <TabButton
                     key={sb}
@@ -613,7 +570,7 @@ export default function StreamerProfilePage() {
                     onClick={() => setActiveSub(sb)}
                   />
                 ))}
-              </HStack>
+              </IslandTabBar>
             )}
 
             {/* 工具条：计数 / 显示未填写项 */}

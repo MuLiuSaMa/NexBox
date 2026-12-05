@@ -72,6 +72,9 @@ pub struct CategoryScanResult {
     pub total_size: u64,
     /// 文件数量
     pub file_count: usize,
+    /// 跨分类去重时从本分类剔除的字节数(用于界面解释"为什么可清理量变小了")
+    #[serde(default)]
+    pub dedup_removed_bytes: u64,
 }
 
 impl CategoryScanResult {
@@ -86,6 +89,7 @@ impl CategoryScanResult {
             default_select: true,
             total_size: 0,
             file_count: 0,
+            dedup_removed_bytes: 0,
         }
     }
 
@@ -94,6 +98,20 @@ impl CategoryScanResult {
         self.total_size += file.size;
         self.file_count += 1;
         self.files.push(file);
+    }
+
+    /// 按条件剔除条目并整体重算聚合值,返回被剔除的字节数。
+    ///
+    /// 必须重算而不是从 `total_size` 里减:`add_file` 是增量累加,去重后如果只做减法,
+    /// 一旦同一路径被剔除两次就会算错,而重复正是去重要处理的常态。
+    pub fn retain_and_recompute(&mut self, keep: impl Fn(&FileInfo) -> bool) -> u64 {
+        let before = self.total_size;
+        self.files.retain(keep);
+        self.total_size = self.files.iter().map(|file| file.size).sum();
+        self.file_count = self.files.len();
+        let removed = before.saturating_sub(self.total_size);
+        self.dedup_removed_bytes = self.dedup_removed_bytes.saturating_add(removed);
+        removed
     }
 
     /// 是否有可清理内容
@@ -120,6 +138,15 @@ pub struct JunkScanResult {
     pub scan_duration_ms: u64,
     /// 扫描时间戳
     pub scan_timestamp: i64,
+    /// 跨分类去重剔除的文件数(界面据此说明"数字变小是修正重复统计")
+    #[serde(default)]
+    pub dedup_removed_files: usize,
+    /// 跨分类去重剔除的目录目标数
+    #[serde(default)]
+    pub dedup_removed_dirs: usize,
+    /// 跨分类去重剔除的字节数
+    #[serde(default)]
+    pub dedup_removed_bytes: u64,
 }
 
 impl JunkScanResult {
@@ -131,6 +158,9 @@ impl JunkScanResult {
             total_file_count: 0,
             scan_duration_ms: 0,
             scan_timestamp: chrono::Utc::now().timestamp(),
+            dedup_removed_files: 0,
+            dedup_removed_dirs: 0,
+            dedup_removed_bytes: 0,
         }
     }
 
@@ -139,6 +169,21 @@ impl JunkScanResult {
         self.total_size += result.total_size;
         self.total_file_count += result.file_count;
         self.categories.push(result);
+    }
+
+    /// 清零后按分类重累加,并丢弃空分类。
+    ///
+    /// `add_category_result` 是增量累加,去重剔除条目之后必须整体重算,
+    /// 否则 `total_size` 与 `categories` 里的实际内容对不上。
+    pub fn recompute_totals(&mut self) {
+        self.categories.retain(|category| !category.is_empty_result());
+        self.total_size = self.categories.iter().map(|c| c.total_size).sum();
+        self.total_file_count = self.categories.iter().map(|c| c.file_count).sum();
+        self.dedup_removed_bytes = self
+            .categories
+            .iter()
+            .map(|c| c.dedup_removed_bytes)
+            .sum();
     }
 
     /// 设置扫描耗时
@@ -175,14 +220,21 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-/// 删除目标:携带扫描阶段已获取的文件大小,避免删除阶段对每个文件重复 stat
+/// 删除目标。
+///
+/// `size` 只是扫描期的预估值:删除引擎一律在删除前重新 stat 取得实测大小,
+/// 不信任这个字段(扫描到删除之间文件可能被截断、被应用自己清掉或已消失)。
+/// 保留字段是因为前端与大文件删除命令都在传它,删掉会破坏两处调用契约。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteTarget {
     pub path: String,
-    /// 已知的文件大小(字节);为 None 时删除引擎会自行查询
+    /// 扫描期预估大小(字节);仅用于日志与偏差统计,不参与已释放空间计算
     #[serde(default)]
     pub size: Option<u64>,
 }
+
+/// 待重启删除项在结果里最多保留的路径条数(界面只需要能说明"有多少没删掉")。
+const MAX_REBOOT_PENDING_PATHS: usize = 50;
 
 /// 删除操作结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,8 +245,17 @@ pub struct DeleteResult {
     pub failed_count: usize,
     /// 标记为重启后删除的文件数
     pub reboot_pending_count: usize,
-    /// 释放的空间大小(字节)
+    /// 本次已实际释放的空间(字节);不含待重启删除的部分
     pub freed_size: u64,
+    /// 重启后才会释放的空间(字节)。
+    ///
+    /// 必须与 `freed_size` 分开:被占用的文件只是登记了重启删除,当下磁盘一个字节
+    /// 都没释放,算进 `freed_size` 会让"已清理"与实际可用空间对不上。
+    #[serde(default)]
+    pub reboot_pending_size: u64,
+    /// 待重启删除的路径(截断到 MAX_REBOOT_PENDING_PATHS 条)
+    #[serde(default)]
+    pub reboot_pending_paths: Vec<String>,
     /// 是否需要重启完成清理
     pub needs_reboot: bool,
     /// 失败的文件列表及原因
@@ -209,6 +270,8 @@ impl DeleteResult {
             failed_count: 0,
             reboot_pending_count: 0,
             freed_size: 0,
+            reboot_pending_size: 0,
+            reboot_pending_paths: Vec::new(),
             needs_reboot: false,
             failed_files: Vec::new(),
         }
@@ -220,11 +283,14 @@ impl DeleteResult {
         self.freed_size += size;
     }
 
-    /// 记录重启后删除
-    pub fn add_reboot_pending(&mut self, size: u64) {
+    /// 记录重启后删除:空间当下未释放,单独计入 `reboot_pending_size`
+    pub fn add_reboot_pending(&mut self, path: &str, size: u64) {
         self.reboot_pending_count += 1;
         self.needs_reboot = true;
-        self.freed_size += size; // 文件将在重启后删除,计入释放空间
+        self.reboot_pending_size += size;
+        if self.reboot_pending_paths.len() < MAX_REBOOT_PENDING_PATHS {
+            self.reboot_pending_paths.push(path.to_string());
+        }
     }
 
     /// 记录删除失败
@@ -239,8 +305,15 @@ impl DeleteResult {
         self.failed_count += other.failed_count;
         self.reboot_pending_count += other.reboot_pending_count;
         self.freed_size += other.freed_size;
+        self.reboot_pending_size += other.reboot_pending_size;
         self.needs_reboot |= other.needs_reboot;
         self.failed_files.extend(other.failed_files);
+        for path in other.reboot_pending_paths {
+            if self.reboot_pending_paths.len() >= MAX_REBOOT_PENDING_PATHS {
+                break;
+            }
+            self.reboot_pending_paths.push(path);
+        }
     }
 }
 

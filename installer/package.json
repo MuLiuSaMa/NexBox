@@ -1,6 +1,6 @@
 {
   "name": "nexbox-installer",
-  "version": "10.6.7",
+  "version": "10.8.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,9 +14,9 @@
     "@chakra-ui/react": "^2.10.9",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
-    "@tauri-apps/api": "^2.11.1",
-    "@tauri-apps/plugin-dialog": "^2.2.1",
-    "@tauri-apps/plugin-shell": "^2.3.5",
+    "@tauri-apps/api": "^2.12.4",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "@tauri-apps/plugin-shell": "^2.6.0",
     "framer-motion": "^11.18.2",
     "i18next": "^26.0.5",
     "react": "^19.0.0",
@@ -25,7 +25,7 @@
     "react-icons": "^5.7.0"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.11.4",
+    "@tauri-apps/cli": "^2.12.4",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
