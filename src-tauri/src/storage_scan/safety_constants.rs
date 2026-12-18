@@ -209,13 +209,17 @@ mod tests {
     fn canonicalized_paths_match_plain_paths() {
         // 回归保护:内置分类的扫描根会过 fs::canonicalize,Windows 上返回逐字路径且不带
         // 尾随分隔符。如果哪天这条假设变了,跨分类去重会静默失效。
-        let temp = std::env::temp_dir();
-        let Ok(canonical) = std::fs::canonicalize(&temp) else {
+        // 不用 temp_dir():GitHub Windows Runner 的 TEMP 是 8.3 短路径(RUNNER~1),
+        // canonicalize 会展开成长路径,测试会因运行器环境而非实现变化失败。
+        let Ok(probe) = std::env::current_exe() else {
+            return;
+        };
+        let Ok(canonical) = std::fs::canonicalize(&probe) else {
             return;
         };
         assert_eq!(
             normalize_path(&canonical.to_string_lossy()),
-            normalize_path(&temp.to_string_lossy())
+            normalize_path(&probe.to_string_lossy())
         );
     }
 
