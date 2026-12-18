@@ -137,6 +137,7 @@ class Program
 
         var sensors = new List<SensorReading>();
         SafeCollectSensors(_computer.Hardware, sensors);
+        SafeAppendTemperatureFallbacks(sensors);
 
         var response = new SensorsResponse
         {
@@ -169,6 +170,9 @@ class Program
                 // 注：net48 上没有 float.IsFinite，用 IsNaN/IsInfinity 组合判断
                 if (float.IsNaN(value) || float.IsInfinity(value))
                     continue;
+                if (sensor.SensorType == SensorType.Temperature
+                    && !TemperatureFallback.IsPlausibleTemperature(value))
+                    continue;
 
                 var reading = new SensorReading
                 {
@@ -199,6 +203,18 @@ class Program
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[NexBoxMonitor] CollectSensors 异常: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    static void SafeAppendTemperatureFallbacks(List<SensorReading> sensors)
+    {
+        try
+        {
+            TemperatureFallback.AppendSensors(sensors);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[NexBoxMonitor] 温度兜底读取异常: {ex.GetType().Name}: {ex.Message}");
         }
     }
 

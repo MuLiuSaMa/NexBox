@@ -19,6 +19,10 @@ import { useDynamicIsland } from "@/components/ui/dynamic-island";
 
 import { useColorValue } from "@/hooks/use-color-value";
 import { getBorderGlowStyle } from "@/hooks/use-glow-effect";
+
+const EXPAND_ENTER_TRANSITION = "260ms cubic-bezier(0.22, 1, 0.36, 1)";
+const EXPAND_EXIT_TRANSITION = "180ms cubic-bezier(0.4, 0, 1, 1)";
+
 interface GroupedResults {
   [key: string]: SearchItem[];
 }
@@ -65,6 +69,14 @@ export function GlobalSearch() {
 
   // 模糊立即生效
   const effectiveBlur = liquidGlassEnabled ? liquidGlassBlur : 0;
+  const dropdownBackdropFilter = liquidGlassEnabled
+    ? `blur(${effectiveBlur}px) saturate(1)`
+    : "none";
+  const dropdownShadow =
+    "0 25px 50px -12px rgba(0, 0, 0, 0.25)";
+  const expandTransition = isOpen
+    ? EXPAND_ENTER_TRANSITION
+    : EXPAND_EXIT_TRANSITION;
 
   const inputBg = cm(
     liquidGlassEnabled ? "rgba(255,255,255,0.25)" : "rgba(255,255,255,0.9)",
@@ -93,7 +105,6 @@ export function GlobalSearch() {
         // 搜索浮层打开时 Esc 只关闭浮层，不触发全局 Esc 返回
         e.stopPropagation();
         setIsOpen(false);
-        setQuery("");
       }
     };
 
@@ -105,7 +116,6 @@ export function GlobalSearch() {
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setIsOpen(false);
-        setQuery("");
       }
     };
 
@@ -128,6 +138,12 @@ export function GlobalSearch() {
       }
     };
   }, [query]);
+
+  useEffect(() => {
+    if (isOpen) return;
+    const timer = window.setTimeout(() => setQuery(""), 240);
+    return () => window.clearTimeout(timer);
+  }, [isOpen]);
 
   const allSearchItems = useMemo(() => {
     const items: SearchItem[] = [...searchIndex];
@@ -208,7 +224,6 @@ export function GlobalSearch() {
         navigate(item.path);
       }
       setIsOpen(false);
-      setQuery("");
     },
     [navigate, toast, t]
   );
@@ -282,25 +297,38 @@ export function GlobalSearch() {
         )}
       </InputGroup>
 
-      {isOpen && (
+      <div
+        data-state={isOpen ? "open" : "closed"}
+        aria-hidden={!isOpen}
+        inert={!isOpen}
+        style={{
+          position: "absolute",
+          top: "calc(100% + 8px)",
+          left: 0,
+          width: "320px",
+          zIndex: 1000,
+          pointerEvents: isOpen ? "auto" : "none",
+          visibility: isOpen ? "visible" : "hidden",
+          transform: isOpen ? "translateY(0)" : "translateY(-6px)",
+          transition: `transform ${expandTransition}, visibility 0s linear ${
+            isOpen ? "0s" : "200ms"
+          }`,
+        }}
+      >
         <Box
-          position="absolute"
-          top="calc(100% + 8px)"
-          left={0}
-          w="320px"
-          maxH="400px"
-          overflowY="auto"
-          bg={inputBg}
-          borderRadius="xl"
-          border="1px solid"
-          borderColor={inputBorderColor}
-          boxShadow="2xl"
-          backdropFilter={`blur(${effectiveBlur}px)`}
+          data-backdrop-filter
+          style={{
+            backgroundColor: isOpen ? inputBg : "rgba(0, 0, 0, 0)",
+            borderColor: isOpen ? inputBorderColor : "rgba(0, 0, 0, 0)",
+            boxShadow: isOpen ? dropdownShadow : "0 0 0 0 rgba(0, 0, 0, 0)",
+            backdropFilter: dropdownBackdropFilter,
+            WebkitBackdropFilter: dropdownBackdropFilter,
+            transition: `background-color ${expandTransition}, border-color ${expandTransition}, box-shadow ${expandTransition}`,
+          }}
           sx={{
             transform: "translateZ(0)",
             WebkitTransform: "translateZ(0)",
             willChange: "auto",
-            transition: "backdrop-filter 0.45s cubic-bezier(0.4, 0, 0.2, 1)",
             "&::-webkit-scrollbar": {
               width: "4px",
             },
@@ -312,64 +340,74 @@ export function GlobalSearch() {
               borderRadius: "2px",
             },
           }}
-          zIndex={1000}
+          border="1px solid"
+          borderRadius="xl"
+          maxH="400px"
+          overflowY="auto"
           py={2}
         >
-          {liquidGlassEnabled && (
-            <Box aria-hidden style={getBorderGlowStyle(glowColor)} />
-          )}
-          {totalResults === 0 ? (
-            <Text px={4} py={3} color={noResultColor} fontSize="sm" textAlign="center">
-              {query.trim() ? t("search.noResults") : t("search.typeToSearch") || "输入关键词搜索..."}
-            </Text>
-          ) : (
-            <VStack align="stretch" spacing={1}>
-              {categoryOrder.map((category) => {
-                const items = results[category];
-                if (!items || items.length === 0) return null;
+          <div
+            style={{
+              opacity: isOpen ? 1 : 0,
+              transition: `opacity ${expandTransition}`,
+            }}
+          >
+            {liquidGlassEnabled && (
+              <Box aria-hidden style={getBorderGlowStyle(glowColor)} />
+            )}
+            {totalResults === 0 ? (
+              <Text px={4} py={3} color={noResultColor} fontSize="sm" textAlign="center">
+                {query.trim() ? t("search.noResults") : t("search.typeToSearch") || "输入关键词搜索..."}
+              </Text>
+            ) : (
+              <VStack align="stretch" spacing={1}>
+                {categoryOrder.map((category) => {
+                  const items = results[category];
+                  if (!items || items.length === 0) return null;
 
-                return (
-                  <Box key={category}>
-                    <Text px={4} py={1} fontSize="xs" fontWeight="medium" color={categoryColor} textTransform="uppercase">
-                      {t(categoryLabels[category])}
-                    </Text>
-                    {items.map((item) => {
-                      const globalIndex = flatResults.indexOf(item);
-                      const isSelected = globalIndex === selectedIndex;
+                  return (
+                    <Box key={category}>
+                      <Text px={4} py={1} fontSize="xs" fontWeight="medium" color={categoryColor} textTransform="uppercase">
+                        {t(categoryLabels[category])}
+                      </Text>
+                      {items.map((item) => {
+                        const globalIndex = flatResults.indexOf(item);
+                        const isSelected = globalIndex === selectedIndex;
 
-                      return (
-                        <Box
-                          key={item.id}
-                          px={3}
-                          py={2}
-                          mx={2}
-                          borderRadius="lg"
-                          cursor="pointer"
-                          bg={isSelected ? activeBg : "transparent"}
-                          color={isSelected ? activeIconColor : textColor}
-                          onMouseEnter={() => setSelectedIndex(globalIndex)}
-                          onClick={() => handleSelect(item)}
-                          transition="all 0.15s"
-                          _hover={{
-                            bg: isSelected ? activeBg : resultItemHoverBg,
-                          }}
-                        >
-                          <HStack spacing={3}>
-                            <Icon as={item.icon} boxSize={4} />
-                            <Text fontSize="sm" fontWeight="medium">
-                              {t(item.nameKey)}
-                            </Text>
-                          </HStack>
-                        </Box>
-                      );
-                    })}
-                  </Box>
-                );
-              })}
-            </VStack>
-          )}
+                        return (
+                          <Box
+                            key={item.id}
+                            px={3}
+                            py={2}
+                            mx={2}
+                            borderRadius="lg"
+                            cursor="pointer"
+                            bg={isSelected ? activeBg : "transparent"}
+                            color={isSelected ? activeIconColor : textColor}
+                            onMouseEnter={() => setSelectedIndex(globalIndex)}
+                            onClick={() => handleSelect(item)}
+                            transition="all 0.15s"
+                            _hover={{
+                              bg: isSelected ? activeBg : resultItemHoverBg,
+                            }}
+                          >
+                            <HStack spacing={3}>
+                              <Icon as={item.icon} boxSize={4} />
+                              <Text fontSize="sm" fontWeight="medium">
+                                {t(item.nameKey)}
+                              </Text>
+                            </HStack>
+                          </Box>
+                        );
+                      })}
+                    </Box>
+                  );
+                })}
+              </VStack>
+            )}
+          </div>
         </Box>
-      )}
+      </div>
     </Box>
   );
 }

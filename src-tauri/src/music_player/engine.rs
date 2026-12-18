@@ -20,7 +20,7 @@ pub enum Source {
 }
 
 pub enum Cmd {
-    Play { source: Source, meta: TrackMeta },
+    Play { source: Source, meta: TrackMeta, start_ms: u64 },
     Pause,
     Resume,
     Toggle,
@@ -143,7 +143,7 @@ impl Engine {
 
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Play { source, meta } => self.play(source, meta),
+            Cmd::Play { source, meta, start_ms } => self.play(source, meta, start_ms),
             Cmd::Pause => self.pause(),
             Cmd::Resume => self.resume(),
             Cmd::Toggle => {
@@ -164,7 +164,7 @@ impl Engine {
 
     // ── 播放控制 ──────────────────────────────────────────────
 
-    fn play(&mut self, source: Source, meta: TrackMeta) {
+    fn play(&mut self, source: Source, meta: TrackMeta, start_ms: u64) {
         self.stop_output();
         self.pending.clear();
         self.eof = false;
@@ -176,7 +176,7 @@ impl Engine {
             Source::File(path) => Decoder::open(path),
             Source::Url(url) => Decoder::open_url(url),
         };
-        let decoder = match decoder {
+        let mut decoder = match decoder {
             Ok(d) => d,
             Err(e) => {
                 self.fail(&e);
@@ -189,6 +189,20 @@ impl Engine {
         } else {
             meta.duration_ms
         };
+        // 从指定位置续播（自愈重新取址后回到暂停点）：先 seek 再开输出，
+        // 避免先从头出声再跳转造成的爆音/错位。
+        let start_ms = if self.duration_ms > 0 {
+            start_ms.min(self.duration_ms.saturating_sub(1))
+        } else {
+            start_ms
+        };
+        if start_ms > 0 {
+            if let Err(e) = decoder.seek_ms(start_ms) {
+                self.fail(&e);
+                return;
+            }
+        }
+        self.base_ms = start_ms;
         self.decoder = Some(decoder);
 
         {
@@ -201,7 +215,7 @@ impl Engine {
             s.duration_ms = self.duration_ms;
         }
 
-        if let Err(e) = self.start_output(0) {
+        if let Err(e) = self.start_output(start_ms) {
             self.fail(&e);
             return;
         }
@@ -209,7 +223,8 @@ impl Engine {
         self.playing = true;
         self.dirty = true;
         log::info!(
-            "[music-player] 开始播放：{}",
+            "[music-player] 开始播放（{}ms 起）：{}",
+            start_ms,
             match &source {
                 Source::File(p) => p.as_str(),
                 Source::Url(u) => u.as_str(),
@@ -309,9 +324,7 @@ impl Engine {
         let src_rate = decoder.sample_rate;
         let src_ch = decoder.channels;
 
-        let td = Instant::now();
         let info: DeviceInfo = output::default_device()?;
-        eprintln!("[t] default_device {}ms", td.elapsed().as_millis());
         let rate = info.config.sample_rate.0;
         let channels = info.config.channels as usize;
         self.out_rate = rate;
@@ -319,9 +332,7 @@ impl Engine {
 
         let converter = Converter::new(src_rate, src_ch, rate, channels)?;
         let pair = ring::new_ring(rate, channels);
-        let ts = Instant::now();
         let out = output::start_with(info, pair.cons, self.gain.clone())?;
-        eprintln!("[t] start_with {}ms", ts.elapsed().as_millis());
 
         self.converter = Some(converter);
         self.producer = Some(pair.prod);
@@ -331,7 +342,6 @@ impl Engine {
         self.idle_ticks = 0;
         // 先把缓冲填起来，避免输出流刚启动时先吐一小段静音
         self.pump();
-        eprintln!("[t] start_output total {}ms", t0.elapsed().as_millis());
         log::info!("[music-player] 输出就绪，用时 {}ms", t0.elapsed().as_millis());
         Ok(())
     }
@@ -352,6 +362,18 @@ impl Engine {
         let low_water = rate * ch / 4;
 
         loop {
+            // 先把上一轮没塞进环形缓冲的余量补进去（此前只追加不消费：一旦发生部分写入，
+            // 余量会永远卡在 pending，detect_end 判不出播完，歌曲放完也不会切下一首）
+            if !self.pending.is_empty() {
+                let prod = self.producer.as_mut().unwrap();
+                let n = prod.push_slice(&self.pending);
+                if n > 0 {
+                    self.pending.drain(..n);
+                }
+                if !self.pending.is_empty() {
+                    break;
+                }
+            }
             {
                 let prod = self.producer.as_ref().unwrap();
                 if ring::free_samples(prod) <= low_water {

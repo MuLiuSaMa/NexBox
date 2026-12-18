@@ -16,9 +16,16 @@ export default defineConfig(async () => ({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    // Tauri/WebView2 下部分小体积图片以内联 data URL 形式会加载失败；
+    // 统一输出为独立资源，保证品牌 Logo 和工具图标稳定显示。
+    assetsInlineLimit: 0,
+    // 打包时不再额外计算每个产物的 gzip 体积，减少无意义的压缩统计耗时。
+    reportCompressedSize: false,
+  },
   clearScreen: false,
   server: {
-    port: 3000,
+    port: 47829,
     host: "127.0.0.1",
     strictPort: true,
     watch: {

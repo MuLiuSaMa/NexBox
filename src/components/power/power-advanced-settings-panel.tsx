@@ -11,11 +11,10 @@ import {
   useDisclosure,
   useColorModeValue,
   AlertDialog,
+  AlertDialogContent,
   AlertDialogBody,
   AlertDialogFooter,
   AlertDialogHeader,
-  AlertDialogContent,
-  AlertDialogOverlay,
   AlertDialogCloseButton,
 } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
@@ -26,7 +25,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { store } from "@/lib/store";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
+import { GlassModalOverlay } from "@/components/special/glass-modal";
 import { useThemeColor } from "@/contexts/theme-color-context";
+import { useBackground } from "@/contexts/background-context";
 import { hexToRgba } from "@/lib/color-utils";
 import { powerAdvancedSettings } from "@/config/power-advanced-settings";
 import PowerAdvancedSettingCard, {
@@ -54,6 +55,7 @@ export default function PowerAdvancedSettingsPanel() {
   const { t } = useTranslation();
   const toast = useDynamicIsland("power");
   const { getActiveColor, getBorderColor } = useThemeColor();
+  const { liquidGlassEnabled } = useBackground();
 
   const primaryColor = getActiveColor();
 
@@ -292,7 +294,7 @@ export default function PowerAdvancedSettingsPanel() {
                 return (
                   <motion.div
                     key={def.id}
-                    initial={{ opacity: 0, y: 12 }}
+                    initial={{ opacity: liquidGlassEnabled ? 1 : 0, y: 12 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.25, delay: Math.min(idx * 0.03, 0.3) }}
                   >
@@ -317,48 +319,43 @@ export default function PowerAdvancedSettingsPanel() {
 
       {/* 免责声明弹窗 */}
       <AlertDialog isOpen={isOpen} leastDestructiveRef={cancelRef} onClose={onClose} isCentered>
-        <AlertDialogOverlay>
-          <AlertDialogContent bg={useColorModeValue("#ffffff", "#171923")} maxW="md">
-            <AlertDialogHeader fontSize="lg" fontWeight="bold" color={useColorModeValue("#C53030", "#FC8181")}>
-              {t("powerAdvanced.disclaimerTitle")}
-            </AlertDialogHeader>
-            <AlertDialogCloseButton />
-            <AlertDialogBody>
-              <Text fontSize="sm" color={subTextColor} lineHeight="tall" whiteSpace="pre-wrap">
-                {t("powerAdvanced.disclaimerText")}
+        <GlassModalOverlay />
+        <AlertDialogContent bg={useColorModeValue("#ffffff", "#171923")} maxW="md">
+          <AlertDialogHeader fontSize="lg" fontWeight="bold" color={useColorModeValue("#C53030", "#FC8181")}>
+            {t("powerAdvanced.disclaimerTitle")}
+          </AlertDialogHeader>
+          <AlertDialogCloseButton />
+          <AlertDialogBody>
+            <Text fontSize="sm" color={subTextColor} lineHeight="tall" whiteSpace="pre-wrap">
+              {t("powerAdvanced.disclaimerText")}
+            </Text>
+            <Checkbox
+              mt={4}
+              isChecked={agreeChecked}
+              onChange={(e) => setAgreeChecked(e.target.checked)}
+              colorScheme="red"
+            >
+              <Text fontSize="sm" color={headingColor}>
+                {t("powerAdvanced.agreeCheck")}
               </Text>
-              <Checkbox
-                mt={4}
-                size="sm"
-                isChecked={agreeChecked}
-                onChange={(e) => setAgreeChecked(e.target.checked)}
-                colorScheme="red"
-                sx={{
-                  ".chakra-checkbox__control": { borderRadius: "sm" },
-                }}
-              >
-                <Text fontSize="sm" color={headingColor}>
-                  {t("powerAdvanced.agreeCheck")}
-                </Text>
-              </Checkbox>
-            </AlertDialogBody>
-            <AlertDialogFooter>
-              <Button ref={cancelRef} onClick={onClose}>
-                {t("powerAdvanced.cancel")}
-              </Button>
-              <LiquidGlassButton
-                ml={3}
-                isDisabled={!agreeChecked}
-                isLoading={unlockLoading}
-                onClick={handleUnlock}
-                bg="#E53E3E"
-                _hover={{ bg: "#C53030" }}
-              >
-                <Text color="#ffffff">{t("powerAdvanced.confirmUnlock")}</Text>
-              </LiquidGlassButton>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
+            </Checkbox>
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button ref={cancelRef} onClick={onClose}>
+              {t("powerAdvanced.cancel")}
+            </Button>
+            <LiquidGlassButton
+              ml={3}
+              isDisabled={!agreeChecked}
+              isLoading={unlockLoading}
+              onClick={handleUnlock}
+              bg="#E53E3E"
+              _hover={{ bg: "#C53030" }}
+            >
+              <Text color="#ffffff">{t("powerAdvanced.confirmUnlock")}</Text>
+            </LiquidGlassButton>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       </AlertDialog>
     </VStack>
   );

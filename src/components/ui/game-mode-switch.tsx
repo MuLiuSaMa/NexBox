@@ -1,5 +1,4 @@
 import { Box, Flex, HStack, Text, useColorModeValue } from "@chakra-ui/react";
-import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -7,6 +6,9 @@ import { LuSettings } from "react-icons/lu";
 import { useBackground } from "@/contexts/background-context";
 import { useDynamicIsland, type IslandStatus } from "@/components/ui/dynamic-island";
 import { ThemeSwitch } from "@/components/special/theme-switch";
+
+const EXPAND_ENTER_TRANSITION = "260ms cubic-bezier(0.22, 1, 0.36, 1)";
+const EXPAND_EXIT_TRANSITION = "180ms cubic-bezier(0.4, 0, 1, 1)";
 
 type Preset = "default" | "regular" | "competitive";
 
@@ -59,6 +61,9 @@ export function GameModeSwitch() {
   const [preset, setPreset] = useState<Preset>("default");
   // 自动打开设置：内联浮层 + 开关状态
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const expandTransition = settingsOpen
+    ? EXPAND_ENTER_TRANSITION
+    : EXPAND_EXIT_TRANSITION;
   const [autoOn, setAutoOn] = useState(false);
   const [saving, setSaving] = useState(false);
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -213,46 +218,62 @@ export function GameModeSwitch() {
         </Box>
       </Flex>
 
-      <AnimatePresence>
-        {settingsOpen && (
-          <motion.div
-            ref={popupRef}
-            initial={{ opacity: 0, y: -6, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.98 }}
-            transition={{ duration: 0.15 }}
+      <div
+        ref={popupRef}
+        data-state={settingsOpen ? "open" : "closed"}
+        aria-hidden={!settingsOpen}
+        inert={!settingsOpen}
+        style={{
+          position: "absolute",
+          top: "calc(100% + 8px)",
+          right: 0,
+          zIndex: 30,
+          pointerEvents: settingsOpen ? "auto" : "none",
+          visibility: settingsOpen ? "visible" : "hidden",
+          transform: settingsOpen ? "translateY(0)" : "translateY(-6px)",
+          transition: `transform ${expandTransition}, visibility 0s linear ${
+            settingsOpen ? "0s" : "200ms"
+          }`,
+        }}
+      >
+        <div
+          data-backdrop-filter
+          style={{
+            border: "1px solid",
+            borderRadius: "0.5rem",
+            minWidth: "260px",
+            overflow: "hidden",
+            backgroundColor: settingsOpen ? popupBg : "rgba(0, 0, 0, 0)",
+            borderColor: settingsOpen ? popupBorderColor : "rgba(0, 0, 0, 0)",
+            boxShadow: settingsOpen
+              ? "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)"
+              : "0 0 0 0 rgba(0, 0, 0, 0)",
+            backdropFilter: popupBackdropFilter,
+            WebkitBackdropFilter: popupBackdropFilter,
+            transition: `background-color ${expandTransition}, border-color ${expandTransition}, box-shadow ${expandTransition}`,
+          }}
+        >
+          <HStack
+            justify="space-between"
+            px={5}
+            py={4}
+            spacing={4}
             style={{
-              position: "absolute",
-              top: "calc(100% + 8px)",
-              right: 0,
-              zIndex: 30,
-              pointerEvents: "auto",
+              opacity: settingsOpen ? 1 : 0,
+              transition: `opacity ${expandTransition}`,
             }}
           >
-            <Box
-              data-backdrop-filter
-              bg={popupBg}
-              border="1px solid"
-              borderColor={popupBorderColor}
-              borderRadius="lg"
-              boxShadow="lg"
-              minW="260px"
-              style={{ backdropFilter: popupBackdropFilter, WebkitBackdropFilter: popupBackdropFilter }}
-            >
-              <HStack justify="space-between" px={5} py={4} spacing={4}>
-                <Text fontSize="sm" color={labelColor} whiteSpace="nowrap">
-                  游戏启动时自动打开
-                </Text>
-                <ThemeSwitch
-                  size="md"
-                  isChecked={autoOn}
-                  onChange={(e) => handleAutoToggle(e.target.checked)}
-                />
-              </HStack>
-            </Box>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <Text fontSize="sm" color={labelColor} whiteSpace="nowrap">
+              游戏启动时自动打开
+            </Text>
+            <ThemeSwitch
+              size="md"
+              isChecked={autoOn}
+              onChange={(e) => handleAutoToggle(e.target.checked)}
+            />
+          </HStack>
+        </div>
+      </div>
     </Box>
   );
 }

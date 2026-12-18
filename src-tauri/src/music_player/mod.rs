@@ -190,6 +190,7 @@ mod tests {
                 name: "test".into(),
                 ..Default::default()
             },
+            start_ms: 0,
         })
         .unwrap();
 

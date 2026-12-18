@@ -1626,7 +1626,7 @@
   },
   "mood": {
     "title": "心境",
-    "connecting": "正在连接到 www.nexbox.top/love ..."
+    "connecting": "正在连接到 www.nexbox.cn/love ..."
   },
   "builtinTools": {
     "title": "内置工具",
@@ -2260,6 +2260,7 @@
       "closeBehavior": "关闭行为",
       "closeBehaviorLabel": "点击关闭按钮时",
       "closeBehaviorDesc": "选择点击关闭按钮时的行为",
+      "askEveryTime": "每次询问",
       "closeDirectly": "直接关闭",
       "minimizeToTray": "最小化到托盘",
       "navPositionLabel": "导航栏位置",
@@ -2502,8 +2503,6 @@
       "disableDiagAutoLoggerDesc": "关闭 AutoLogger-Diagtrack-Listener，阻止遥测诊断 trace 后台持续写盘。",
       "disableWifiSense": "禁用 Wi-Fi 感知",
       "disableWifiSenseDesc": "关闭 Wi-Fi 自动连接开放热点与共享，提升隐私与连接稳定性。",
-      "lockTcpAutoTuning": "锁定 TCP 自动调优为禁用",
-      "lockTcpAutoTuningDesc": "将 TcpAutotuningLevel 固定为禁用，部分游戏场景下可降低延迟，需重启生效。",
       "disableECN": "禁用 ECN 显式拥塞通知",
       "disableECNDesc": "关闭显式拥塞通知，避免部分路由器兼容性问题，需重启生效。",
       "disableRSC": "禁用接收段合并 (RSC)",
@@ -3408,8 +3407,6 @@
     "tabAiTools": "AI工具清理",
     "cleanableSize": "可清理",
     "adminSizeNote": "另有 {{size}} 需要管理员权限",
-    "dedupNote": "已自动排除 {{count}} 项与其它分类重复的内容（{{size}}），避免重复计数",
-    "sizeNote": "按文件逻辑大小统计；NTFS 压缩或稀疏文件的实际磁盘占用可能不同。",
     "junkFailedDetailButton": "查看失败原因",
     "junkFailedDetailTitle": "{{count}} 个文件未能删除",
     "junkFailedMore": "仅显示前 {{count}} 条",
@@ -3471,8 +3468,9 @@
     }
   },
   "closeDialog": {
-    "title": "关闭确认",
-    "message": "您希望如何关闭应用？",
+    "title": "关闭窗口时，希望新境盒如何表现？",
+    "message": "新境盒会继续在后台运行，你可以从系统托盘重新打开。",
+    "cancel": "取消",
     "closeApp": "直接关闭",
     "minimizeToTray": "最小化到托盘",
     "dontAskAgain": "不再提醒"

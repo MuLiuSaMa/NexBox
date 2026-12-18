@@ -1,6 +1,5 @@
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
@@ -13,6 +12,7 @@ import {
 } from "@chakra-ui/react";
 import { useState, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 
 interface PawnioInstallModalProps {
   isOpen: boolean;
@@ -60,7 +60,7 @@ export function PawnioInstallModal({ isOpen, onClose, onSuccess }: PawnioInstall
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} closeOnOverlayClick={phase === "failure"} closeOnEsc={phase === "failure"}>
-      <ModalOverlay />
+      <BlurredModalOverlay />
       <ModalContent>
         {/* 确认阶段 */}
         {phase === "confirm" && (

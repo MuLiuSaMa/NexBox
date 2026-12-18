@@ -36,10 +36,8 @@ export function CustomSelect({
   
   const textColor = useColorModeValue("gray.700", "#ffffff");
   const iconColor = useColorModeValue("gray.500", "#999999");
-  const dropdownBg = useColorModeValue("white", "#111111");
-  const itemBg = useColorModeValue("white", "#111111");
   // 主题色适配：选中项高亮使用主题色
-  const { getActiveColor, getHoverColor, getBorderColor } = useThemeColor();
+  const { getActiveColor, getHoverColor } = useThemeColor();
   const itemBgActive = getHoverColor();
   const itemText = useColorModeValue("gray.600", "#cccccc");
   const itemTextActive = useColorModeValue("gray.900", getActiveColor());
@@ -171,15 +169,18 @@ export function CustomSelect({
             bottom={dropdownPos.bottom}
             left={dropdownPos.left}
             width={`${dropdownPos.width}px`}
-            bg={dropdownBg}
+            data-backdrop-filter
+            bg="var(--nexbox-dropdown-bg, rgba(255,255,255,0.72))"
             border="1px solid"
-            borderColor={getBorderColor()}
+            borderColor="var(--nexbox-dropdown-border, rgba(255,255,255,0.72))"
             borderRadius="2xl"
-            boxShadow="2xl"
+            boxShadow="var(--nexbox-dropdown-shadow, 0 18px 48px rgba(15,23,42,0.16))"
             zIndex={99999}
             maxH="280px"
             overflowY="auto"
+            backdropFilter="var(--nexbox-dropdown-blur, blur(14px) saturate(1.25))"
             sx={{
+              WebkitBackdropFilter: "var(--nexbox-dropdown-blur, blur(14px) saturate(1.25))",
               "&::-webkit-scrollbar": {
                 width: "6px",
               },
@@ -201,7 +202,7 @@ export function CustomSelect({
                 px={3}
                 py={2}
                 cursor="pointer"
-                bg={itemBg}
+                bg="transparent"
                 color={option.value === value ? itemTextActive : itemText}
                 _hover={{ bg: itemBgActive }}
                 onClick={() => {

@@ -4,7 +4,7 @@
 //! 三档：默认 / 常规 / 竞技。
 //! - 默认：不压制。
 //! - 常规：将明显占资源的后台进程压制到 `Eco`（省电）级，保留后台可用。
-//! - 竞技：将除豁免外的所有后台进程压制到 `Isolated`（隔离）级，只放行前台全屏游戏家族。
+//! - 竞技：将豁免清单之外的所有后台进程压制到 `Isolated`（隔离）级，只留名单内游戏家族与前台窗口家族。
 //!
 //! 豁免（永不压制）：
 //! - 核心系统/系统 UI 进程（内核、DWM、explorer、输入法宿主、WSL 等，对齐 Pavise 预设白名单）
@@ -19,7 +19,8 @@
 //! - 弹窗可设「游戏启动时自动切换」档位（默认=关）：游戏运行时且用户未手动覆盖时，
 //!   自动切到该档位；手动覆盖仅对当前游戏会话生效，游戏退出后自动清除，
 //!   下次启动游戏仍按自动档切换（除非用户改了自动档设置）。
-//!   竞技档下，滤镜名单内正在运行的游戏进程家族会被豁免（只压制其他后台进程）。
+//!   滤镜名单内正在运行的游戏进程家族在所有档位都豁免（常规档不能只靠前台窗口保护，
+//!   否则用户切走的瞬间游戏会被当成后台进程压制）。
 //!
 //! 压制采用"完整组合 + 快照还原"：记录每个进程的原始值（优先级/亲和/I/O/内存/EcoQoS/GPU），
 //! 模式关闭或进程退出时逐项还原。参考 `optimization.rs` 的 ACE 自动检测模式
@@ -373,7 +374,7 @@ fn is_oem_console(name: &str) -> bool {
     OEM_CONSOLE_KEYWORDS.iter().any(|&k| low.contains(k))
 }
 
-// ─── 收集 pid 及其所有后代进程（用于竞技档只放行游戏家族） ───
+// ─── 收集 pid 及其所有后代进程（游戏家族 / 前台家族，放行判定用） ───
 
 /// 当前前台窗口所属进程 PID（用户正在交互的对象，永不压制）
 fn foreground_pid() -> Option<u32> {
@@ -607,13 +608,13 @@ fn sweep_loop(app: tauri::AppHandle, generation: u64) {
         let background_mask = anticheat::get_e_core_mask();
         let self_pid = std::process::id() as u32;
 
-        // 竞技档：识别滤镜名单内正在运行的游戏进程，只放行其进程家族
+        // 滤镜名单内正在运行的游戏进程：各档位一律放行其进程家族。
+        // 常规档若只靠前台窗口保护，用户点开 NexBox 开关或切到任务管理器的那一轮扫描里，
+        // 游戏就不是前台窗口，会被当成"占资源的后台进程"压到低于正常。
         let game_pids = game_filter::running_game_pids(&system);
         let mut game_family: HashSet<u32> = HashSet::new();
-        if effective == GameModePreset::Competitive {
-            for pid in &game_pids {
-                game_family.extend(collect_family(*pid, &system));
-            }
+        for pid in &game_pids {
+            game_family.extend(collect_family(*pid, &system));
         }
 
         // 前台窗口进程家族：无论档位与名单，用户正在交互的对象一律放行

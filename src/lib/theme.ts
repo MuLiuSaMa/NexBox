@@ -51,6 +51,39 @@ const config: ThemeConfig = {
   useSystemColorMode: false,
 };
 
+const unifiedCheckboxSize = {
+  control: {
+    w: "20px",
+    h: "20px",
+    "--checkbox-size": "20px",
+  },
+  label: {
+    fontSize: "sm",
+    marginStart: "10px",
+    lineHeight: "1.4",
+  },
+  icon: {
+    fontSize: "13px",
+  },
+};
+
+const roundedCheckMask = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 8.4L6.2 11.5L13 4.7" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+)}")`;
+
+const dropdownGlassStyle = {
+  backgroundColor:
+    "var(--nexbox-dropdown-bg, rgba(255,255,255,0.72)) !important",
+  borderColor:
+    "var(--nexbox-dropdown-border, rgba(255,255,255,0.72)) !important",
+  boxShadow:
+    "var(--nexbox-dropdown-shadow, 0 18px 48px rgba(15,23,42,0.16)) !important",
+  backdropFilter:
+    "var(--nexbox-dropdown-blur, blur(14px) saturate(1.25)) !important",
+  WebkitBackdropFilter:
+    "var(--nexbox-dropdown-blur, blur(14px) saturate(1.25)) !important",
+} as const;
+
 const theme = extendTheme({
   config,
   fonts: {
@@ -92,9 +125,99 @@ const theme = extendTheme({
         bg: props.colorMode === 'dark' ? '#000000' : '#f7fafc',
         color: props.colorMode === 'dark' ? '#e0e0e0' : '#1a202c',
       },
+      ".chakra-modal__overlay": {
+        backdropFilter: "var(--nexbox-modal-backdrop-blur, blur(10px) saturate(1.15))",
+        WebkitBackdropFilter: "var(--nexbox-modal-backdrop-blur, blur(10px) saturate(1.15))",
+      },
+      // 弹窗内容统一只做淡入淡出，移除 Chakra 默认的 scale 缩放动画。
+      "section.chakra-modal__content": {
+        transform: "none !important",
+      },
+      // 弹窗不能有玻璃：内部控件全部去掉模糊与玻璃描边，改用实色底。
+      "section.chakra-modal__content :is(.jelly-bounce-card, .jelly-bounce-button, [data-backdrop-filter])":
+        {
+          backdropFilter: "none !important",
+          WebkitBackdropFilter: "none !important",
+        },
+      "section.chakra-modal__content .jelly-bounce-card": {
+        backgroundColor:
+          props.colorMode === "dark" ? "#2d3748 !important" : "#f7fafc !important",
+        borderColor:
+          props.colorMode === "dark" ? "#4a5568 !important" : "#e2e8f0 !important",
+        color: props.colorMode === "dark" ? "#ffffff !important" : "gray.900 !important",
+        textShadow: "none !important",
+      },
+      "section.chakra-modal__content [data-liquid-glass-glow]": {
+        display: "none !important",
+      },
+      ".chakra-menu__menu-list": dropdownGlassStyle,
+      ".chakra-popover__content": {
+        ...dropdownGlassStyle,
+        "--popper-arrow-bg":
+          "var(--nexbox-dropdown-arrow-bg, rgba(255,255,255,0.9)) !important",
+        "--popper-arrow-shadow-color":
+          "var(--nexbox-dropdown-border, rgba(255,255,255,0.72)) !important",
+      },
     }),
   },
   components: {
+    Checkbox: {
+      baseStyle: {
+        container: {
+          cursor: "pointer",
+        },
+        control: {
+          w: "20px",
+          h: "20px",
+          "--checkbox-size": "20px",
+          borderWidth: "2px",
+          borderRadius: "6px",
+          transition:
+            "background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease",
+          "&[data-checked]:not([data-indeterminate])": {
+            "& svg, & > div": {
+              display: "none",
+            },
+            "&::after": {
+              content: '""',
+              display: "block",
+              width: "14px",
+              height: "14px",
+              backgroundColor: "currentColor",
+              maskImage: roundedCheckMask,
+              maskRepeat: "no-repeat",
+              maskPosition: "center",
+              maskSize: "contain",
+              WebkitMaskImage: roundedCheckMask,
+              WebkitMaskRepeat: "no-repeat",
+              WebkitMaskPosition: "center",
+              WebkitMaskSize: "contain",
+            },
+          },
+          "&[data-indeterminate] svg": {
+            width: "14px",
+            height: "14px",
+          },
+          "&[data-indeterminate] svg line": {
+            strokeLinecap: "round",
+            strokeWidth: "3.6",
+          },
+        },
+        label: {
+          fontSize: "sm",
+          marginStart: "10px",
+          lineHeight: "1.4",
+        },
+        icon: {
+          fontSize: "13px",
+        },
+      },
+      sizes: {
+        sm: unifiedCheckboxSize,
+        md: unifiedCheckboxSize,
+        lg: unifiedCheckboxSize,
+      },
+    },
     Button: {
       baseStyle: {
         borderRadius: "xl",
@@ -105,9 +228,20 @@ const theme = extendTheme({
       baseStyle: {
         list: {
           borderRadius: "2xl",
+          ...dropdownGlassStyle,
         },
         item: {
           borderRadius: "xl",
+          bg: "transparent",
+          _focus: {
+            bg: "var(--nexbox-dropdown-item-hover, rgba(15,23,42,0.06))",
+          },
+          _active: {
+            bg: "var(--nexbox-dropdown-item-hover, rgba(15,23,42,0.06))",
+          },
+          _expanded: {
+            bg: "var(--nexbox-dropdown-item-hover, rgba(15,23,42,0.06))",
+          },
         },
       },
     },

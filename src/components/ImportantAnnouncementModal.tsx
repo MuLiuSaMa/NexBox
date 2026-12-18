@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
@@ -12,6 +11,7 @@ import {
   Badge,
   HStack,
 } from "@chakra-ui/react";
+import { GlassModalOverlay } from "@/components/special/glass-modal";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
@@ -93,7 +93,6 @@ export function ImportantAnnouncementModal() {
       await store.save();
 
       setIsOpen(false);
-      setCurrentAnnouncement(null);
     })();
   };
 
@@ -103,11 +102,12 @@ export function ImportantAnnouncementModal() {
     <Modal
       isOpen={isOpen}
       onClose={() => {}}
+      onCloseComplete={() => setCurrentAnnouncement(null)}
       isCentered
       closeOnOverlayClick={false}
       closeOnEsc={false}
     >
-      <ModalOverlay />
+      <GlassModalOverlay />
       <ModalContent bg={modalBg} borderColor={modalBorderColor} borderRadius="3xl">
         <ModalHeader color={labelColor}>
           <VStack align="start" spacing={1}>

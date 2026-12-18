@@ -105,6 +105,11 @@ static AUTOSTART_MODE: AtomicBool = AtomicBool::new(false);
 /// 供启动诊断判断“是否只启动后端、前端未起来”。
 pub(crate) static AUTOSTART_FRONTEND_READY: AtomicBool = AtomicBool::new(false);
 
+/// 开机自启离屏预热是否仍在等待前端就绪（true = 预热窗口还没证明 WebView2 活着）。
+/// 前端调用 minimize_to_tray（证明能加载）或被用户主动打开（走按需重建）时清零；
+/// 置位期间若用户点托盘/任务栏，show_main_window 会丢弃预热窗口重新建，避免 show 出空壳。
+pub(crate) static AUTOSTART_PREWARM_PENDING: AtomicBool = AtomicBool::new(false);
+
 /// 全窗口统一的 WebView2 启动参数：禁用 Chromium 自动媒体会话（避免与 smtc.rs
 /// 注册的「新境盒」媒体会话重复）。**所有窗口必须逐字一致**，否则 WebView2
 /// 环境冲突导致新窗口创建失败（节约内存模式重建主窗口也必须用它）。
@@ -630,16 +635,21 @@ pub fn run() {
                         tauri::PhysicalPosition { x: -30000, y: -30000 },
                     ));
                     let _ = main_window.show();
+                    AUTOSTART_PREWARM_PENDING.store(true, Ordering::SeqCst);
                     log::info!("开机自启模式：主窗口离屏预热，前端初始化后隐藏到托盘");
 
-                    // 开机自启诊断（只记日志，不自愈）：若一段时间后前端(WebView2)仍未就绪，
-                    // 说明出现“只启动后端、前端未起来”的情况，便于从 %LOCALAPPDATA%/NexBox/nexbox.log 定位。
+                    // 预热看门狗：登录早期 WebView2 可能起不来（GPU/桌面/DWM 未就绪、运行时初始化失败），
+                    // 此时预热窗口是个「有窗口无前端」的空壳：之后从托盘/任务栏/任务栏固定图标打开只会
+                    // show 出这扇空壳，怎么点都没反应（只能杀进程重开）。20 秒仍未就绪就丢弃它，
+                    // 之后用户打开时由 show_main_window 走按需重建（复用节约内存模式的重建链路）。
+                    let app_handle = app.handle().clone();
                     tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-                        if !AUTOSTART_FRONTEND_READY.load(Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                        if AUTOSTART_PREWARM_PENDING.swap(false, Ordering::SeqCst) {
                             log::warn!(
-                                "[autostart] 前端 10 秒内未就绪：疑似只启动了后端、前端(WebView2)未加载，请检查该机 WebView2 运行时/GPU/登录时序"
+                                "[autostart] 前端 20 秒内未就绪（WebView2 未加载）：丢弃离屏预热主窗口，改为首次打开时按需重建"
                             );
+                            crate::main_window::discard_main_window(&app_handle);
                         }
                     });
                 } else {

@@ -9,7 +9,6 @@ import {
   AlertDialogContent,
   AlertDialogFooter,
   AlertDialogHeader,
-  AlertDialogOverlay,
   Badge,
   Box,
   Button,
@@ -25,7 +24,6 @@ import {
   ModalContent,
   ModalFooter,
   ModalHeader,
-  ModalOverlay,
   Spinner,
   Switch,
   Text,
@@ -34,6 +32,7 @@ import {
   useColorModeValue,
 } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Ban,
@@ -597,7 +596,7 @@ export default function HiddenFeaturesPage() {
 
       {/* 首次进入温馨提示 */}
       <Modal isOpen={tipOpen} onClose={() => setTipOpen(false)} isCentered size="lg">
-        <ModalOverlay />
+        <BlurredModalOverlay />
         <ModalContent>
           <ModalHeader>
             <HStack spacing={2}>
@@ -637,55 +636,54 @@ export default function HiddenFeaturesPage() {
         leastDestructiveRef={cancelRef}
         onClose={() => setPending(null)}
       >
-        <AlertDialogOverlay>
-          <AlertDialogContent>
-            <AlertDialogHeader fontSize="lg" fontWeight="bold">
-              {t(confirmTitleKey)}
-            </AlertDialogHeader>
-            <AlertDialogBody>
-              {pending &&
-                t(confirmBodyKey, {
-                  id: pending.entry.feature_id,
-                  name: pending.entry.name ?? pending.entry.feature_id.toString(),
-                })}
-              {pending?.kind !== "reset" && persistBoot && (
-                <Text fontSize="xs" color={subLabelColor} mt={2}>
-                  {t("hiddenFeatures.persistBootHint")}
-                </Text>
+        <BlurredModalOverlay />
+        <AlertDialogContent>
+          <AlertDialogHeader fontSize="lg" fontWeight="bold">
+            {t(confirmTitleKey)}
+          </AlertDialogHeader>
+          <AlertDialogBody>
+            {pending &&
+              t(confirmBodyKey, {
+                id: pending.entry.feature_id,
+                name: pending.entry.name ?? pending.entry.feature_id.toString(),
+              })}
+            {pending?.kind !== "reset" && persistBoot && (
+              <Text fontSize="xs" color={subLabelColor} mt={2}>
+                {t("hiddenFeatures.persistBootHint")}
+              </Text>
+            )}
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button ref={cancelRef} onClick={() => setPending(null)} isDisabled={isOperating}>
+              {t("hiddenFeatures.cancel")}
+            </Button>
+            <Button
+              bg={pending?.kind === "disable" ? "#E53E3E" : primaryColor}
+              color={contrastText}
+              onClick={() => pending && void runAction(pending)}
+              isLoading={isOperating}
+              loadingText={t("hiddenFeatures.operating")}
+              ml={3}
+              leftIcon={
+                pending?.kind === "enable" ? (
+                  <FlaskConical size={14} />
+                ) : pending?.kind === "disable" ? (
+                  <Ban size={14} />
+                ) : (
+                  <RotateCcw size={14} />
+                )
+              }
+            >
+              {t(
+                pending?.kind === "enable"
+                  ? "hiddenFeatures.actionEnable"
+                  : pending?.kind === "disable"
+                    ? "hiddenFeatures.actionDisable"
+                    : "hiddenFeatures.actionReset"
               )}
-            </AlertDialogBody>
-            <AlertDialogFooter>
-              <Button ref={cancelRef} onClick={() => setPending(null)} isDisabled={isOperating}>
-                {t("hiddenFeatures.cancel")}
-              </Button>
-              <Button
-                bg={pending?.kind === "disable" ? "#E53E3E" : primaryColor}
-                color={contrastText}
-                onClick={() => pending && void runAction(pending)}
-                isLoading={isOperating}
-                loadingText={t("hiddenFeatures.operating")}
-                ml={3}
-                leftIcon={
-                  pending?.kind === "enable" ? (
-                    <FlaskConical size={14} />
-                  ) : pending?.kind === "disable" ? (
-                    <Ban size={14} />
-                  ) : (
-                    <RotateCcw size={14} />
-                  )
-                }
-              >
-                {t(
-                  pending?.kind === "enable"
-                    ? "hiddenFeatures.actionEnable"
-                    : pending?.kind === "disable"
-                      ? "hiddenFeatures.actionDisable"
-                      : "hiddenFeatures.actionReset"
-                )}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       </AlertDialog>
     </Box>
   );

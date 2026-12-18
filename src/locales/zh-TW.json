@@ -1327,7 +1327,7 @@
   },
   "mood": {
     "title": "心境",
-    "connecting": "正在連線到 www.nexbox.top/love ..."
+    "connecting": "正在連線到 www.nexbox.cn/love ..."
   },
   "builtinTools": {
     "title": "內建工具",
@@ -1706,6 +1706,7 @@
       "closeBehavior": "關閉行為",
       "closeBehaviorLabel": "點擊關閉按鈕時",
       "closeBehaviorDesc": "選擇點擊關閉按鈕時的行為",
+      "askEveryTime": "每次詢問",
       "closeDirectly": "直接關閉",
       "minimizeToTray": "最小化到系統匣",
       "navPositionLabel": "導航欄位置",
@@ -1918,8 +1919,9 @@
     "warningDesc": "此操作會先停用全部顯示卡驅動，再自動重新啟用。過程中螢幕會短暫黑屏數秒，請先確認沒有正在進行的重要操作（如遊戲、檔案編輯等）。若重新啟用失敗，可能需要重新開機恢復顯示。此功能適用於顯示卡顯示異常、花屏、卡頓及顯示卡改名後生效等情形，僅限 Windows 系統使用，且需要管理員權限。"
   },
   "closeDialog": {
-    "title": "關閉確認",
-    "message": "您希望如何關閉應用？",
+    "title": "關閉視窗時，希望新境盒如何表現？",
+    "message": "新境盒會繼續在背景執行，你可以從系統匣重新開啟。",
+    "cancel": "取消",
     "closeApp": "直接關閉",
     "minimizeToTray": "最小化到系統匣",
     "dontAskAgain": "不再提醒"

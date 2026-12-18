@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalBody,
   ModalFooter,
@@ -13,6 +12,7 @@ import {
 } from "@chakra-ui/react";
 import { store } from "@/lib/store";
 import { useThemeColor } from "@/contexts/theme-color-context";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 
 const REPO_URL = "https://github.com/MuLiuSaMa/NexBox";
 const STORE_KEY = "nexbox_star_prompt";
@@ -99,7 +99,7 @@ export function StarPromptModal() {
 
   return (
     <Modal isOpen={isOpen} onClose={handleLater} isCentered>
-      <ModalOverlay />
+      <BlurredModalOverlay />
       <ModalContent
         bg={modalBg}
         borderColor={modalBorderColor}

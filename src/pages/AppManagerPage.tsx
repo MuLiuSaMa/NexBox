@@ -13,7 +13,6 @@ import {
   Tooltip,
   useColorModeValue,
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
@@ -24,7 +23,6 @@ import {
   AlertDialogContent,
   AlertDialogFooter,
   AlertDialogHeader,
-  AlertDialogOverlay,
 } from "@chakra-ui/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -39,6 +37,7 @@ import {
 
 import { PageHeader } from "@/components/special/page-header";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { CustomSelect } from "@/components/special/custom-select";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useThemeColor } from "@/contexts/theme-color-context";
@@ -483,36 +482,35 @@ export default function AppManagerPage() {
         leastDestructiveRef={cancelRef}
         onClose={() => setConfirmApp(null)}
       >
-        <AlertDialogOverlay>
-          <AlertDialogContent borderRadius="12px">
-            <AlertDialogHeader fontSize="lg" fontWeight="bold">
-              确认卸载「{confirmApp?.name}」？
-            </AlertDialogHeader>
-            <AlertDialogBody>
-              将调用该应用自带的卸载程序，可能弹出 UAC 授权窗口。
-              <br />
-              此操作将从本机移除该软件，请谨慎确认。
-            </AlertDialogBody>
-            <AlertDialogFooter>
-              <Button ref={cancelRef} borderRadius="8px" onClick={() => setConfirmApp(null)}>
-                取消
-              </Button>
-              <Button
-                colorScheme="red"
-                borderRadius="8px"
-                ml={3}
-                onClick={handleUninstallConfirm}
-              >
-                确认卸载
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
+        <BlurredModalOverlay />
+        <AlertDialogContent borderRadius="12px">
+          <AlertDialogHeader fontSize="lg" fontWeight="bold">
+            确认卸载「{confirmApp?.name}」？
+          </AlertDialogHeader>
+          <AlertDialogBody>
+            将调用该应用自带的卸载程序，可能弹出 UAC 授权窗口。
+            <br />
+            此操作将从本机移除该软件，请谨慎确认。
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button ref={cancelRef} borderRadius="8px" onClick={() => setConfirmApp(null)}>
+              取消
+            </Button>
+            <Button
+              colorScheme="red"
+              borderRadius="8px"
+              ml={3}
+              onClick={handleUninstallConfirm}
+            >
+              确认卸载
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       </AlertDialog>
 
       {/* 详情 */}
       <Modal isOpen={!!detailApp} onClose={() => setDetailApp(null)} size="md">
-        <ModalOverlay />
+        <BlurredModalOverlay />
         <ModalContent borderRadius="12px">
           <ModalHeader>应用详情</ModalHeader>
           <ModalCloseButton />

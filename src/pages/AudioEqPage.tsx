@@ -1,4 +1,4 @@
-import { Box, Text, VStack, HStack, Button, Badge, Spinner, IconButton, TabPanels, TabPanel, Input, Modal, ModalOverlay, ModalContent, ModalHeader, ModalFooter, ModalBody, ModalCloseButton, useDisclosure, FormControl, FormLabel } from "@chakra-ui/react";
+import { Box, Text, VStack, HStack, Button, Badge, Spinner, IconButton, TabPanels, TabPanel, Input, Modal, ModalContent, ModalHeader, ModalFooter, ModalBody, ModalCloseButton, useDisclosure, FormControl, FormLabel } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { PageHeader } from "@/components/special/page-header";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { CustomSelect } from "@/components/special/custom-select";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { store } from "@/lib/store";
@@ -1628,7 +1629,7 @@ ${bandsStr}`;
 
       {/* 保存为预设 模态框 */}
       <Modal isOpen={saveModalOpen} onClose={onSaveModalClose} isCentered size="sm">
-        <ModalOverlay bg="blackAlpha.600" />
+        <BlurredModalOverlay />
         <ModalContent bg={saveModalBg} border="1px solid" borderColor={saveModalBorder}>
           <ModalHeader fontSize="md" color={headingColor}>保存为预设</ModalHeader>
           <ModalCloseButton color={descColor} />

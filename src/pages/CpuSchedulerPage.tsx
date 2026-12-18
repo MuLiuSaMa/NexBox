@@ -680,7 +680,6 @@ export default function CpuSchedulerPage() {
                                 key={lp}
                                 isChecked={selectedCores.has(lp)}
                                 onChange={() => handleToggleCore(lp)}
-                                size="md"
                                 sx={pCoreCheckboxSx}
                               >
                                 <Text color={textColor} fontSize="sm">CPU{lp}</Text>
@@ -709,7 +708,6 @@ export default function CpuSchedulerPage() {
                                 key={lp}
                                 isChecked={selectedCores.has(lp)}
                                 onChange={() => handleToggleCore(lp)}
-                                size="md"
                                 sx={eCoreCheckboxSx}
                               >
                                 <Text color={textColor} fontSize="sm">CPU{lp}</Text>
@@ -738,7 +736,6 @@ export default function CpuSchedulerPage() {
                                 key={lp}
                                 isChecked={selectedCores.has(lp)}
                                 onChange={() => handleToggleCore(lp)}
-                                size="md"
                                 sx={pCoreCheckboxSx}
                               >
                                 <Text color={textColor} fontSize="sm">CPU{lp}</Text>

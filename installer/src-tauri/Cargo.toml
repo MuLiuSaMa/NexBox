@@ -1,6 +1,6 @@
 [package]
 name = "nexbox-installer"
-version = "10.8.4"
+version = "10.9.4"
 description = "NexBox Installer"
 authors = ["MuLiu"]
 edition = "2021"
@@ -10,10 +10,19 @@ name = "nexbox_installer_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [profile.release]
-lto = true
-codegen-units = 1
+opt-level = 2
+lto = false
+codegen-units = 16
+debug = false
 strip = true
-opt-level = "z"
+incremental = false
+
+[profile.dev]
+debug = 1
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
 
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
@@ -33,6 +42,7 @@ mslnk = "0.1"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Threading",
     "Win32_UI_Shell",

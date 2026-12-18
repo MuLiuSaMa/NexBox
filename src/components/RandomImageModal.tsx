@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalCloseButton,
@@ -17,6 +16,7 @@ import {
   Center,
   useColorModeValue,
 } from "@chakra-ui/react";
+import { GlassModalOverlay } from "@/components/special/glass-modal";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useTranslation } from "react-i18next";
 import { FaRotate, FaDownload, FaImage } from "react-icons/fa6";
@@ -187,7 +187,7 @@ export default function RandomImageModal({ isOpen, onClose }: RandomImageModalPr
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="lg">
-      <ModalOverlay />
+      <GlassModalOverlay />
       <ModalContent bg={modalBg} borderColor={modalBorderColor} borderRadius="3xl">
         <ModalHeader color={labelColor} fontSize="lg" fontWeight="bold">
           {t("home.randomImage.modalTitle") || "随机图片"}

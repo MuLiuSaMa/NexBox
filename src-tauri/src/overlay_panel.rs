@@ -491,6 +491,8 @@ fn extract_sensor(
                 && hardware.is_none_or(|h| s.hardware == h)
                 && s.name.contains(name)
                 && (!skip_zero || s.value > 0.0)
+                && (!s.sensor_type.eq_ignore_ascii_case("Temperature")
+                    || crate::sensor::is_plausible_temperature(s.value))
         }) {
             return Some((s.value, s.name.clone()));
         }
@@ -574,7 +576,14 @@ fn collect_all_gpu_sensors(
 
         let temperature = extract_sensor(
             sensors, "Temperature", &hw_type, Some(hw_name),
-            &["GPU Core", "GPU", "Core", "GPU Temperature"],
+            &[
+                "GPU Core",
+                "GPU Temperature",
+                "EC GPU Temperature",
+                "AMD PMLog GPU Temperature",
+                "GPU",
+                "Core",
+            ],
             false,
         ).map(|(v, _)| v);
 
@@ -739,11 +748,17 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
                     "Temperature",
                     "CPU",
                     None,
-                    &["Core (Tctl/Tdie)", "CPU Package", "Tctl", "Core"],
+                    &[
+                        "Core (Tctl/Tdie)",
+                        "CPU Package",
+                        "Tctl",
+                        "Core",
+                        "AMD PMLog CPU Temperature",
+                    ],
                     false,
                 )
-                    .or_else(|| extract_sensor(&response.sensors, "Temperature", "SuperIO", None, &["CPU", "CPU Core", "CPU Temperature", "Core"], false))
-                    .or_else(|| extract_sensor(&response.sensors, "Temperature", "Motherboard", None, &["CPU", "CPU Core", "CPU Temperature", "Core"], false))
+                    .or_else(|| extract_sensor(&response.sensors, "Temperature", "SuperIO", None, &["CPU", "CPU Core", "CPU Temperature", "Core", "EC CPU Temperature"], false))
+                    .or_else(|| extract_sensor(&response.sensors, "Temperature", "Motherboard", None, &["EC CPU Temperature", "Thermal Zone Temperature", "CPU", "CPU Core", "CPU Temperature", "Core"], false))
                     .unzip();
                 // CPU 频率 (老AMD可能通过SuperIO报告总线频率)
                 let (cpu_clock, cpu_clock_name) = extract_sensor(
@@ -818,6 +833,16 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
                                 && s.name == "Temperature #1"
                                 && s.value > 0.0
                         }).map(|s| (s.value, s.name.clone()))
+                    })
+                    .or_else(|| {
+                        extract_sensor(
+                            &response.sensors,
+                            "Temperature",
+                            "Motherboard",
+                            Some("ACPI Thermal Zone"),
+                            &["Thermal Zone Temperature"],
+                            true,
+                        )
                     })
                     .map(|(v, _)| v);
 

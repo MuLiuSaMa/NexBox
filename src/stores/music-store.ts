@@ -262,6 +262,8 @@ interface MusicState {
   clearQueue: () => void;
   setQueuePanelOpen: (open: boolean) => void;
   togglePlay: () => void;
+  /** 重新取址并从指定位置续播（暂停过久直链过期 / 播放中断时自愈用），成功返回 true */
+  resumeWithFreshUrl: (song: Song, positionSec: number) => Promise<boolean>;
   /** 关闭播放：停止音频并清空当前歌曲/队列，底部播放条随之收起 */
   closePlayback: () => void;
   nextTrack: () => void;
@@ -574,11 +576,22 @@ let smtcBoundAudio: HTMLAudioElement | null = null;
 function onSmtcTimeUpdate() {
   pushSmtc();
 }
+// 最近一次进入暂停态的时刻（0 表示当前不在暂停态）。暂停很久后各平台的带签名直链可能已过期，
+// 恢复播放时据此判断是否需要重新取址，避免引擎拿旧链接 seek/读取失败导致「按播放没反应」。
+let pausedAtMs = 0;
+// 防止连按播放键/错误自愈并发触发多次重新取址
+let resumeRefreshInFlight = false;
+// playSong 正在取址/切歌中：此时按播放键不能去恢复引擎里上一首的旧解码器
+let playSongInFlight = false;
+// 无版权/无法播放时的延迟自动跳过定时器：新一次 playSong 必须让它失效，否则会把新歌再跳掉
+let autoSkipTimer: ReturnType<typeof setTimeout> | null = null;
 function onSmtcPlay() {
+  pausedAtMs = 0;
   useMusicStore.setState({ isPlaying: true });
   pushSmtc(true);
 }
 function onSmtcPause() {
+  pausedAtMs = Date.now();
   useMusicStore.setState({ isPlaying: false });
   pushSmtc(true);
 }
@@ -643,6 +656,42 @@ function bindUnloadCleanup() {
   if (unloadCleanupBound) return;
   unloadCleanupBound = true;
   window.addEventListener("beforeunload", cleanupMusicListeners);
+}
+
+/** 暂停超过该时长后恢复播放：各平台返回的音频直链带时效签名，旧链大概率已过期 */
+const RESUME_REFRESH_AFTER_MS = 5 * 60 * 1000;
+
+/** 按歌曲所属平台取播放地址（每次调用都会拿到一条新的带时效直链） */
+async function fetchSongSource(song: Song, quality: PlaybackQuality): Promise<SongUrlResult> {
+  if (song.provider === "kugou") {
+    return invoke<SongUrlResult>("kugou_song_url", {
+      hash: song.hash || song.id,
+      albumId: song.album_id,
+      albumAudioId: song.album_audio_id,
+      quality,
+      hqHash: song.hq_hash,
+      sqHash: song.sq_hash,
+      resHash: song.res_hash,
+    });
+  }
+  if (song.provider === "qqmusic") {
+    return invoke<SongUrlResult>("qq_song_url", {
+      mid: song.mid || song.id,
+      mediaMid: song.media_mid,
+      quality,
+    });
+  }
+  if (song.provider === "migu") {
+    return invoke<SongUrlResult>("migu_song_url", {
+      contentId: song.content_id || song.id,
+      copyrightId: song.id,
+      quality,
+    });
+  }
+  if (song.provider === "qishui") {
+    return invoke<SongUrlResult>("qishui_song_url", { id: song.id, quality });
+  }
+  return invoke<SongUrlResult>("music_song_url", { id: song.id, quality });
 }
 
 async function getProxyAudioUrl(rawUrl: string, proxyPort: number): Promise<string> {
@@ -1777,11 +1826,23 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     const audio = state.audioRef;
     if (!audio) return;
 
-    // 立即停止当前播放，防止旧歌在新 URL 获取期间播完并触发 ended → nextTrack 竞态
-    // 同时递增序列号，使任何正在飞行中的 playSong 调用被忽略
+    // 立即停止当前播放并清掉引擎里的旧解码器，防止旧歌在新 URL 获取期间播完并触发
+    // ended → nextTrack 竞态；同时递增序列号，使任何正在飞行中的 playSong 调用被忽略。
+    // 用 music_stop 而不是 music_pause：新歌取址期间（汽水解密可能要数秒）若用户按播放，
+    // 引擎里残留的上一首解码器会被 resume 出来（界面显示新歌、声音却是上一首）。
     const mySeq = ++playSongSeq;
-    // 取消进行中的音量渐变，防止旧定时器在切歌后拉低新歌音量甚至误暂停
-    audio.pause();
+    playSongInFlight = true;
+    if (autoSkipTimer) {
+      clearTimeout(autoSkipTimer);
+      autoSkipTimer = null;
+    }
+    const settle = () => {
+      if (mySeq === playSongSeq) playSongInFlight = false;
+    };
+    void invoke("music_stop").catch(() => {});
+    // 进度归零：否则新歌首帧事件到达前 audio.currentTime 还是上一首的位置，
+    // 失败自愈时会拿错位置去续播
+    audio.currentTime = 0;
 
     // 设置播放队列
     if (queue) {
@@ -1857,37 +1918,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       }
 
       // 根据歌曲 provider 调用对应 API
-      const result = song.provider === "kugou"
-        ? await invoke<SongUrlResult>("kugou_song_url", {
-            hash: song.hash || song.id,
-            albumId: song.album_id,
-            albumAudioId: song.album_audio_id,
-            quality: state.playbackQuality,
-            hqHash: song.hq_hash,
-            sqHash: song.sq_hash,
-            resHash: song.res_hash,
-          })
-        : song.provider === "qqmusic"
-        ? await invoke<SongUrlResult>("qq_song_url", {
-            mid: song.mid || song.id,
-            mediaMid: song.media_mid,
-            quality: state.playbackQuality,
-          })
-        : song.provider === "migu"
-        ? await invoke<SongUrlResult>("migu_song_url", {
-            contentId: song.content_id || song.id,
-            copyrightId: song.id,
-            quality: state.playbackQuality,
-          })
-        : song.provider === "qishui"
-        ? await invoke<SongUrlResult>("qishui_song_url", {
-            id: song.id,
-            quality: state.playbackQuality,
-          })
-        : await invoke<SongUrlResult>("music_song_url", {
-            id: song.id,
-            quality: state.playbackQuality,
-          });
+      const result = await fetchSongSource(song, state.playbackQuality);
 
       // 检查是否有更新的 playSong 调用覆盖了本次请求
       if (mySeq !== playSongSeq) return;
@@ -1909,8 +1940,11 @@ export const useMusicStore = create<MusicState>((set, get) => ({
               message: isCopyright ? "无版权" : (result.message || "无法播放"),
             },
           });
-          // 延迟跳转，让 toast 可见
-          setTimeout(() => {
+          // 延迟跳转，让 toast 可见；切歌/再次播放时该定时器在 playSong 开头失效，
+          // 且这里再校一次序列号，避免把用户刚切到的新歌再跳掉
+          autoSkipTimer = setTimeout(() => {
+            autoSkipTimer = null;
+            if (mySeq !== playSongSeq) return;
             if (get().playQueue.length > 1) {
               get().nextTrack();
             }
@@ -1957,6 +1991,8 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       if (mySeq !== playSongSeq) return;
       console.error("Play failed:", e);
       notifyQishuiDepsMissing(e);
+    } finally {
+      settle();
     }
   },
 
@@ -2032,10 +2068,97 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   setQueuePanelOpen: (open) => set({ queuePanelOpen: open }),
 
   togglePlay: async () => {
-    const { audioRef } = get();
+    const state = get();
+    const { audioRef, currentSong } = state;
     if (!audioRef) return;
-    // 播放状态由 music:state 事件回填，这里只下发意图
-    await invoke("music_toggle").catch(() => {});
+    // 按界面显示的状态表达意图（暂停/播放），不再让引擎自己 toggle：
+    // 引擎状态与界面短暂不同步时（切歌取址中、事件还没回填），toggle 会反向执行，
+    // 表现为按暂停却继续放、或按播放却把歌暂停。
+    if (state.isPlaying) {
+      // 乐观翻转图标；若引擎其实已经停了不会回发 pause 事件，也不会把界面卡在「播放中」
+      set({ isPlaying: false });
+      pushSmtc(true);
+      await invoke("music_pause").catch(() => {});
+      return;
+    }
+    if (!currentSong) return;
+    // 新歌取址中：等 playSong 自己开播，此时绝不能去恢复引擎里上一首的旧解码器
+    if (playSongInFlight) return;
+    // 暂停很久后再按播放：各平台直链带时效签名，旧链大概率已过期；直接让引擎恢复会在
+    // seek/读取时失败，表现为按热键/播放键没反应、只能换首歌重新取址。超过阈值就先
+    // 重新取址，从暂停位置接着播；短时间暂停与本地文件仍走原来的即时恢复。
+    const pausedLongEnough = pausedAtMs > 0 && Date.now() - pausedAtMs >= RESUME_REFRESH_AFTER_MS;
+    if (currentSong.provider !== "local" && pausedLongEnough) {
+      // 失败时已提示并保留暂停态，不再下发必然失败的 resume
+      await get().resumeWithFreshUrl(currentSong, audioRef.currentTime);
+      return;
+    }
+    // 引擎里解码器对应的不是当前歌（切歌取址失败/无版权停在暂停态，旧歌已被 stop 清掉）：
+    // 直接 resume 什么都不会发生，改为重新取当前歌的地址从头播
+    try {
+      const snap = await invoke<{ songId?: string }>("music_state");
+      if ((snap?.songId || "") !== currentSong.id) {
+        await get().resumeWithFreshUrl(currentSong, 0);
+        return;
+      }
+    } catch {}
+    await invoke("music_resume").catch(() => {});
+  },
+
+  resumeWithFreshUrl: async (song, positionSec) => {
+    const state = get();
+    const audio = state.audioRef;
+    if (!audio || resumeRefreshInFlight) return false;
+    resumeRefreshInFlight = true;
+    const startSec = Math.max(0, positionSec || 0);
+    const startMs = Math.round(startSec * 1000);
+    // 期间若用户切了别的歌（playSong 自增序列号），放弃本次续播的结果
+    const seq = playSongSeq;
+    try {
+      if (song.provider === "local") {
+        const localPath = song._localPath || song.hash;
+        if (!localPath) return false;
+        await invoke("music_set_volume", { level: state.volume }).catch(() => {});
+        if (seq !== playSongSeq) return false;
+        await invoke("music_play_file", { path: localPath, meta: songMeta(song), startMs });
+      } else {
+        const result = await fetchSongSource(song, state.playbackQuality);
+        if (seq !== playSongSeq) return false;
+        if (!result.playable || !result.url) {
+          console.warn("Cannot resume:", result.message);
+          set({ musicToast: { type: "warning", message: result.message || "无法播放" } });
+          return false;
+        }
+        if (result.url.startsWith("file://")) {
+          await invoke("music_play_file", {
+            path: fileUrlToPath(result.url),
+            meta: songMeta(song),
+            startMs,
+          });
+        } else {
+          const audioUrl = await getProxyAudioUrl(result.url, get().proxyPort || state.proxyPort);
+          if (seq !== playSongSeq) return false;
+          await invoke("music_play_url", { url: audioUrl, meta: songMeta(song), startMs });
+        }
+        if (seq !== playSongSeq) return false;
+        set({ currentQuality: qualityLabel(result.quality), currentBitrate: result.br });
+      }
+      // 先对齐前端时间基准，避免首帧 position 事件到达前进度条闪回 0
+      audio.currentTime = startSec;
+      set({ currentTime: startSec, isPlaying: true });
+      if (get().desktopLyricsVisible) {
+        emit("desktop-lyrics:state", { isPlaying: true, playMode: get().playMode, volume: get().volume });
+      }
+      return true;
+    } catch (e) {
+      console.error("Resume with fresh url failed:", e);
+      if (!notifyQishuiDepsMissing(e)) {
+        set({ musicToast: { type: "warning", message: "播放地址已失效，重新获取失败，请稍后重试" } });
+      }
+      return false;
+    } finally {
+      resumeRefreshInFlight = false;
+    }
   },
 
   closePlayback: () => {

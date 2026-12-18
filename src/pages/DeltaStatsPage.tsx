@@ -790,8 +790,8 @@ function BattleStats({ onSessionExpired }: { onSessionExpired?: () => void }) {
   const imgBg = cm("blackAlpha.50", "whiteAlpha.50");
   const rowBg = cm("rgba(255,255,255,0.55)", "rgba(255,255,255,0.06)");
   const rowBorder = cm("rgba(180,190,205,0.5)", "rgba(255,255,255,0.1)");
-  const modalBorder = cm("rgba(255,255,255,0.75)", "rgba(255,255,255,0.14)");
-  const modalBg = cm("rgba(250,250,252,0.82)", "rgba(22,26,33,0.88)");
+  const modalBorder = cm("gray.200", "#333333");
+  const modalBg = cm("white", "#1a1a1a");
   // 详情弹窗关闭按钮的悬停底色：提到组件顶部，避免在 JSX 条件分支里调用 hook
   const iconHoverBg = cm("blackAlpha.100", "whiteAlpha.100");
   const [mode, setMode] = useState<"sol" | "tdm">("sol");
@@ -1098,7 +1098,6 @@ function BattleStats({ onSessionExpired }: { onSessionExpired?: () => void }) {
             bg={modalBg}
             boxShadow="2xl"
             onClick={(e) => e.stopPropagation()}
-            sx={{ backdropFilter: "blur(22px) saturate(130%)", WebkitBackdropFilter: "blur(22px) saturate(130%)" }}
           >
             {/* 标题栏 */}
             <HStack justify="space-between" p={4} borderBottom="1px solid" borderColor={trackBorder}>
@@ -1858,8 +1857,8 @@ function Collections() {
   const { colorMode } = useColorMode();
   const isDark = colorMode === "dark";
   const previewDivider = cm("rgba(160,170,190,0.4)", "rgba(255,255,255,0.1)");
-  const modalBorder = cm("rgba(255,255,255,0.75)", "rgba(255,255,255,0.14)");
-  const modalBg = cm("rgba(250,250,252,0.82)", "rgba(22,26,33,0.88)");
+  const modalBorder = cm("gray.200", "#333333");
+  const modalBg = cm("white", "#1a1a1a");
   // 预览弹窗关闭按钮的悬停底色：提到组件顶部，避免在 JSX 条件分支里调用 hook
   const iconHoverBg = cm("blackAlpha.100", "whiteAlpha.100");
   const [items, setItems] = useState<Record<string, unknown>[]>([]);
@@ -2124,7 +2123,6 @@ function Collections() {
             bg={modalBg}
             boxShadow="2xl"
             onClick={(e) => e.stopPropagation()}
-            sx={{ backdropFilter: "blur(22px) saturate(135%)", WebkitBackdropFilter: "blur(22px) saturate(135%)" }}
           >
             <HStack justify="space-between" p={4} borderBottom="1px solid" borderColor={previewDivider}>
               <VStack spacing={0} align="start">

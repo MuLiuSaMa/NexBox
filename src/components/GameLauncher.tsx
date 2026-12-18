@@ -8,7 +8,6 @@ import {
   IconButton,
   useDisclosure,
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
@@ -19,6 +18,7 @@ import {
   VStack,
   Spinner,
 } from "@chakra-ui/react";
+import { GlassModalOverlay } from "@/components/special/glass-modal";
 import { Gamepad2, Plus, X, FolderOpen, GripVertical, FileBox } from "lucide-react";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -747,7 +747,7 @@ export default function GameLauncher() {
       </Box>
 
       <Modal isOpen={isOpen} onClose={onClose} isCentered>
-        <ModalOverlay />
+        <GlassModalOverlay />
         <ModalContent bg={useColorModeValue("white", "#111111")} borderRadius="3xl">
           <ModalHeader color={titleColor}>{t("gameLauncher.addGame")}</ModalHeader>
           <ModalCloseButton />

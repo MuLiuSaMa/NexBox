@@ -1,8 +1,9 @@
-import { Box, Text, VStack, useColorModeValue, Modal, ModalOverlay, ModalContent, ModalHeader, ModalBody, ModalCloseButton, useDisclosure, Badge, Divider, HStack, Spinner } from "@chakra-ui/react";
+import { Box, Text, VStack, useColorModeValue, Modal, ModalContent, ModalHeader, ModalBody, ModalCloseButton, useDisclosure, Badge, Divider, HStack, Spinner } from "@chakra-ui/react";
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { useBackground } from "@/contexts/background-context";
 import { store } from "@/lib/store";
 
@@ -140,7 +141,7 @@ export function AnnouncementCard() {
 
   const modalContent = (
     <Modal isOpen={isOpen} onClose={onClose} size="lg" scrollBehavior="inside">
-      <ModalOverlay />
+      <BlurredModalOverlay />
       <ModalContent maxH="80vh" bg={modalBg}>
         <ModalHeader>{t("home.announcementList")}</ModalHeader>
         <ModalCloseButton />

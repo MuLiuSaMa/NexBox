@@ -1,4 +1,5 @@
-import { Box } from "@chakra-ui/react";
+import { Box, useColorModeValue } from "@chakra-ui/react";
+import { useState } from "react";
 import amdLogo from "@/assets/brands/amd.svg";
 import intelLogo from "@/assets/brands/intel.svg";
 import nvidiaLogo from "@/assets/brands/nvidia.svg";
@@ -64,6 +65,25 @@ const BRAND_RULES: BrandRule[] = [
   { key: "nvidia", matchers: [/nvidia|geforce|rtx|gtx|quadro/], logo: nvidiaLogo, displayH: 26 },
 ];
 
+const BRAND_LABELS: Record<BrandKey, string> = {
+  amd: "AMD",
+  intel: "Intel",
+  nvidia: "NVIDIA",
+  asus: "ASUS",
+  msi: "MSI",
+  gigabyte: "GIGABYTE",
+  asrock: "ASRock",
+  zotac: "ZOTAC",
+  sapphire: "SAPPHIRE",
+  xfx: "XFX",
+  evga: "EVGA",
+  powercolor: "PowerColor",
+  colorful: "COLORFUL",
+  galax: "GALAX",
+  maxsun: "MAXSUN",
+  biostar: "BIOSTAR",
+};
+
 export function detectBrand(text?: string | null): BrandKey | null {
   if (!text) return null;
   const lower = text.toLowerCase();
@@ -88,22 +108,43 @@ const BRAND_SIZE: Record<BrandKey, { h: number; maxW?: number }> = Object.fromEn
  * 图片均为透明背景，直接叠放；未识别到品牌时不渲染任何内容。
  */
 export function BrandLogo({ text }: { text?: string | null }) {
+  const [failedLogo, setFailedLogo] = useState<string | null>(null);
+  const fallbackColor = useColorModeValue("gray.500", "gray.400");
   const brand = detectBrand(text);
   const logo = brand ? BRAND_LOGOS[brand] : null;
   if (!logo) return null;
   const size = BRAND_SIZE[brand];
+  const label = BRAND_LABELS[brand];
+
+  if (failedLogo === logo) {
+    return (
+      <Box
+        as="span"
+        fontSize="xs"
+        fontWeight="700"
+        letterSpacing="0.04em"
+        lineHeight="1"
+        color={fallbackColor}
+        whiteSpace="nowrap"
+        flexShrink={0}
+      >
+        {label}
+      </Box>
+    );
+  }
 
   return (
     <Box
       as="img"
       src={logo}
-      alt={brand}
+      alt={label}
       h={`${size.h}px`}
       maxW={`${size.maxW ?? 64}px`}
       objectFit="contain"
       draggable={false}
       userSelect="none"
       flexShrink={0}
+      onError={() => setFailedLogo(logo)}
     />
   );
 }

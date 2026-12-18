@@ -208,7 +208,8 @@ function GeneralSettings() {
   const [homeUsername, setHomeUsername] = useState("");
   const [splashLogo, setSplashLogo] = useState<string | null>(null);
   const [closeBehavior, setCloseBehavior] = useState<string>(() => {
-    return localStorage.getItem("nexbox_close_behavior") || "ask";
+    const saved = localStorage.getItem("nexbox_close_behavior");
+    return saved === "close" || saved === "minimize" ? saved : "ask";
   });
   const [sidebarShowLabel, setSidebarShowLabel] = useState(() => localStorage.getItem("nexbox_sidebar_show_label") !== "false");
   const [navVisibility, setNavVisibility] = useState<Record<string, boolean>>({});
@@ -401,11 +402,11 @@ function GeneralSettings() {
 
       // 关闭行为
       const cb = await store.get<string>("nexbox_close_behavior");
-      if (cb) {
+      if (cb === "ask" || cb === "close" || cb === "minimize") {
         setCloseBehavior(cb);
       } else {
         const ls = localStorage.getItem("nexbox_close_behavior");
-        if (ls) setCloseBehavior(ls);
+        if (ls === "ask" || ls === "close" || ls === "minimize") setCloseBehavior(ls);
       }
 
       // 启动 Logo
@@ -687,7 +688,7 @@ function GeneralSettings() {
     setCloseBehavior(value);
     localStorage.setItem("nexbox_close_behavior", value);
     store.set("nexbox_close_behavior", value).then(() => store.save());
-    window.dispatchEvent(new CustomEvent("close-behavior-changed"));
+    window.dispatchEvent(new CustomEvent("close-behavior-changed", { detail: value }));
   };
 
   const handleSidebarShowLabelChange = (value: string) => {
@@ -1285,6 +1286,7 @@ function GeneralSettings() {
               value={closeBehavior}
               onChange={handleCloseBehaviorChange}
               options={[
+                { value: "ask", label: t("settings.generalSettings.askEveryTime") },
                 { value: "close", label: t("settings.generalSettings.closeDirectly") },
                 { value: "minimize", label: t("settings.generalSettings.minimizeToTray") },
               ]}
@@ -3177,7 +3179,7 @@ function AboutSettings() {
   // 卡片图标底色（浅色/深色适配）
   const iconBg = cm("#f1f2f4", "#262626");
 
-  const currentVersion = "10.8.4";
+  const currentVersion = "10.9.4";
   const [currentRelease, setCurrentRelease] = useState<ReleaseInfo | null>(null);
   const [isLoadingChangelog, setIsLoadingChangelog] = useState(true);
 
@@ -3526,7 +3528,7 @@ function AboutSettings() {
           flex="1"
           minW="200px"
           cursor="pointer"
-          onClick={() => handleOpenLink("https://nexbox.top/feedback")}
+          onClick={() => handleOpenLink("https://nexbox.cn/feedback")}
           tabIndex={0}
           transition="border-color 0.2s"
           _hover={{ borderColor: getActiveColor() }}
@@ -3553,7 +3555,7 @@ function AboutSettings() {
                 {t("settings.aboutSettings.feedbackTitle")}
               </Text>
               <Text fontSize="sm" color={subLabelColor} noOfLines={1}>
-                nexbox.top/feedback
+                nexbox.cn/feedback
               </Text>
             </VStack>
             <Box color={cm("gray.400", "#6b7280")} _groupHover={{ color: getActiveColor() }}>

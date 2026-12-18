@@ -1,4 +1,4 @@
-import { Box, Text, Heading, VStack, HStack, Badge, Spinner, SimpleGrid, Input, InputGroup, InputLeftElement, Button, Modal, ModalOverlay, ModalContent, ModalHeader, ModalBody, ModalFooter, ModalCloseButton, Textarea, FormControl, FormLabel, Wrap, WrapItem, Divider, IconButton } from "@chakra-ui/react";
+import { Box, Text, Heading, VStack, HStack, Badge, Spinner, SimpleGrid, Input, InputGroup, InputLeftElement, Button, Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, ModalCloseButton, Textarea, FormControl, FormLabel, Wrap, WrapItem, Divider, IconButton } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -23,6 +23,7 @@ import {
 import { Link } from "react-router-dom";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { CustomSelect } from "@/components/special/custom-select";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
@@ -650,9 +651,7 @@ const GunLoadoutBrowser = memo(function GunLoadoutBrowser() {
   const { t } = useTranslation();
   const toast = useDynamicIsland("target");
   const { getActiveColor } = useThemeColor();
-  const { liquidGlassEnabled, liquidGlassBlur } = useBackground();
-  // 模糊立即生效
-  const effectiveBlur = liquidGlassEnabled ? liquidGlassBlur : 0;
+  const { liquidGlassEnabled } = useBackground();
 
   const primaryColor = getActiveColor();
   const textColor = cm("#000000", "#ffffff");
@@ -660,9 +659,7 @@ const GunLoadoutBrowser = memo(function GunLoadoutBrowser() {
   const cardBg = cm("white", "#111111");
   const cardHoverBg = cm("gray.100", "#222222");
   const borderColor = cm("gray.200", "#333333");
-  const uploadModalGlassBg = cm("rgba(255,255,255,0.2)", "rgba(0,0,0,0.25)");
   const uploadModalSolidBg = cm("white", "#1a1a1a");
-  const uploadModalGlassBorder = cm("rgba(255,255,255,0.2)", "rgba(255,255,255,0.08)");
   const uploadModalTextColor = cm("#000", "#fff");
 
   const [categories, setCategories] = useState<Category[]>([]);
@@ -1112,13 +1109,9 @@ const GunLoadoutBrowser = memo(function GunLoadoutBrowser() {
       )}
 
       <Modal isOpen={isUploadOpen} onClose={() => setIsUploadOpen(false)} isCentered size="md">
-        <ModalOverlay
-          backdropFilter={liquidGlassEnabled ? `blur(${effectiveBlur}px)` : "blur(4px)"}
-        />
+        <BlurredModalOverlay />
         <ModalContent
-          bg={liquidGlassEnabled ? uploadModalGlassBg : uploadModalSolidBg}
-          backdropFilter={liquidGlassEnabled ? `blur(${effectiveBlur}px)` : undefined}
-          borderColor={liquidGlassEnabled ? uploadModalGlassBorder : undefined}
+          bg={uploadModalSolidBg}
           color={uploadModalTextColor}
         >
           <ModalHeader>{t("deltaForce.upload")}</ModalHeader>

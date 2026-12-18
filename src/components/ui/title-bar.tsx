@@ -10,6 +10,12 @@ import { GameModeSwitch } from "./game-mode-switch";
 import { CloseConfirmDialog } from "../CloseConfirmDialog";
 import { store } from "@/lib/store";
 
+type CloseBehavior = "ask" | "close" | "minimize";
+
+function isCloseBehavior(value: unknown): value is CloseBehavior {
+  return value === "ask" || value === "close" || value === "minimize";
+}
+
 export function TitleBar() {
   const iconColor = useColorModeValue("gray.600", "gray.400");
   const hoverColor = useColorModeValue("gray.800", "gray.200");
@@ -98,15 +104,26 @@ export function TitleBar() {
 
 
   // 存储 close_behavior 的引用，供 handleClose 使用
-  const closeBehaviorRef = useRef<string>("ask");
+  const closeBehaviorRef = useRef<CloseBehavior>("ask");
+  const closeBehaviorChangedRef = useRef(false);
   useEffect(() => {
     (async () => {
-      let cb = await store.get<string>("nexbox_close_behavior");
-      if (!cb) {
-        cb = localStorage.getItem("nexbox_close_behavior") || "ask";
+      const stored = await store.get<string>("nexbox_close_behavior");
+      const behavior = stored || localStorage.getItem("nexbox_close_behavior");
+      if (!closeBehaviorChangedRef.current && isCloseBehavior(behavior)) {
+        closeBehaviorRef.current = behavior;
       }
-      closeBehaviorRef.current = cb;
     })();
+    const handleCloseBehaviorChanged = (event: Event) => {
+      const behavior =
+        (event as CustomEvent<unknown>).detail ?? localStorage.getItem("nexbox_close_behavior");
+      if (isCloseBehavior(behavior)) {
+        closeBehaviorChangedRef.current = true;
+        closeBehaviorRef.current = behavior;
+      }
+    };
+    window.addEventListener("close-behavior-changed", handleCloseBehaviorChanged);
+    return () => window.removeEventListener("close-behavior-changed", handleCloseBehaviorChanged);
   }, []);
 
   const handleMouseDown = useCallback(async (e: React.MouseEvent) => {

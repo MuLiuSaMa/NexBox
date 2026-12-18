@@ -45,7 +45,7 @@ fn default_thanks() -> Vec<ThanksItem> {
         },
         ThanksItem {
             name: "Pyisland".to_string(),
-            url: "https://www.pyisland.com/".to_string(),
+            url: "https://silenthim.top/".to_string(),
             logo: "https://raw.giteeusercontent.com/muliuawa/nexbox/raw/master/web/Pyisland.webp".to_string(),
         },
         ThanksItem {

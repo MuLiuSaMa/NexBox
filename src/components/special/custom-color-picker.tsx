@@ -28,9 +28,7 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const cardBorder = cm("gray.200", "#333333");
-  const panelBg = cm("white", "#1a1a1a");
   const hexTextColor = cm("gray.700", "#e0e0e0");
-  const panelShadow = cm("0 4px 20px rgba(0,0,0,0.15)", "0 4px 20px rgba(0,0,0,0.4)");
   const [hexInput, setHexInput] = useState(colorToHex(color));
 
   useEffect(() => { setHexInput(colorToHex(color)); }, [color]);
@@ -174,11 +172,16 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
             top={`${popoverPos.top}px`}
             left={`${popoverPos.left}px`}
             zIndex={9999}
-            bg={panelBg}
+            data-backdrop-filter
+            bg="var(--nexbox-dropdown-bg, rgba(255,255,255,0.72))"
             borderRadius="3xl"
-            boxShadow={panelShadow}
+            boxShadow="var(--nexbox-dropdown-shadow, 0 18px 48px rgba(15,23,42,0.16))"
             border="1px solid"
-            borderColor={cardBorder}
+            borderColor="var(--nexbox-dropdown-border, rgba(255,255,255,0.72))"
+            backdropFilter="var(--nexbox-dropdown-blur, blur(14px) saturate(1.25))"
+            sx={{
+              WebkitBackdropFilter: "var(--nexbox-dropdown-blur, blur(14px) saturate(1.25))",
+            }}
             p={3}
             w={`${SV_PANEL_W + 24}px`}
           >

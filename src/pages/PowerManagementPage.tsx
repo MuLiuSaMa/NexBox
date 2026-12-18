@@ -1,8 +1,9 @@
-import { Box, Flex, Text, VStack, HStack, Badge, Button, Spinner, useDisclosure, AlertDialog, AlertDialogBody, AlertDialogFooter, AlertDialogHeader, AlertDialogContent, AlertDialogOverlay, Divider } from "@chakra-ui/react";
+import { Box, Flex, Text, VStack, HStack, Badge, Button, Spinner, useDisclosure, AlertDialog, AlertDialogBody, AlertDialogFooter, AlertDialogHeader, AlertDialogContent, Divider } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { AnimatePresence, motion } from "framer-motion";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import PowerAdvancedSettingsPanel from "@/components/power/power-advanced-settings-panel";
 import { useTranslation } from "react-i18next";
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { PageHeader } from "@/components/special/page-header";
+import { useBackground } from "@/contexts/background-context";
 
 import { useColorValue } from "@/hooks/use-color-value";
 interface BuiltinPowerPlan {
@@ -278,6 +280,7 @@ export default function PowerManagementPage() {
   const cm = useColorValue();
   const { t } = useTranslation();
   const toast = useDynamicIsland("power");
+  const { liquidGlassEnabled } = useBackground();
 
   const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -620,7 +623,7 @@ export default function PowerManagementPage() {
                   {systemPlans.map((plan) => (
                     <motion.div
                       key={plan.guid}
-                      initial={{ opacity: 0, x: -10 }}
+                      initial={{ opacity: liquidGlassEnabled ? 1 : 0, x: -10 }}
                       animate={{ opacity: 1, x: 0 }}
                       transition={{ duration: 0.2 }}
                     >
@@ -681,7 +684,7 @@ export default function PowerManagementPage() {
                   {builtinPlans.map((plan) => (
                     <motion.div
                       key={plan.id}
-                      initial={{ opacity: 0, x: 10 }}
+                      initial={{ opacity: liquidGlassEnabled ? 1 : 0, x: 10 }}
                       animate={{ opacity: 1, x: 0 }}
                       transition={{ duration: 0.2 }}
                     >
@@ -715,28 +718,27 @@ export default function PowerManagementPage() {
         leastDestructiveRef={cancelRef}
         onClose={onDeleteClose}
       >
-        <AlertDialogOverlay>
-          <AlertDialogContent>
-            <AlertDialogHeader fontSize="lg" fontWeight="bold">
-              {t("optimization.powerManagement.deleteConfirmTitle")}
-            </AlertDialogHeader>
+        <BlurredModalOverlay />
+        <AlertDialogContent>
+          <AlertDialogHeader fontSize="lg" fontWeight="bold">
+            {t("optimization.powerManagement.deleteConfirmTitle")}
+          </AlertDialogHeader>
 
-            <AlertDialogBody>
-              {t("optimization.powerManagement.deleteConfirmText", {
-                name: deleteTarget?.name || "",
-              })}
-            </AlertDialogBody>
+          <AlertDialogBody>
+            {t("optimization.powerManagement.deleteConfirmText", {
+              name: deleteTarget?.name || "",
+            })}
+          </AlertDialogBody>
 
-            <AlertDialogFooter>
-              <Button ref={cancelRef} onClick={onDeleteClose}>
-                {t("optimization.powerManagement.cancel")}
-              </Button>
-              <Button colorScheme="red" onClick={handleDeleteConfirm} ml={3}>
-                {t("optimization.powerManagement.delete")}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
+          <AlertDialogFooter>
+            <Button ref={cancelRef} onClick={onDeleteClose}>
+              {t("optimization.powerManagement.cancel")}
+            </Button>
+            <Button colorScheme="red" onClick={handleDeleteConfirm} ml={3}>
+              {t("optimization.powerManagement.delete")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       </AlertDialog>
     </>
   );

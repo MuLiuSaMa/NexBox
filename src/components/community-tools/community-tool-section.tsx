@@ -1,4 +1,4 @@
-import { Box, Flex, Grid, Text, Badge, VStack, HStack, Divider, Button, Input, IconButton, Tooltip, Icon, Modal, ModalOverlay, ModalContent, ModalHeader, ModalBody, ModalCloseButton, ModalFooter, AlertDialog, AlertDialogBody, AlertDialogFooter, AlertDialogHeader, AlertDialogContent, AlertDialogOverlay, AlertDialogCloseButton, Progress, Spinner } from "@chakra-ui/react";
+import { Box, Flex, Grid, Text, Badge, VStack, HStack, Divider, Button, Input, IconButton, Tooltip, Icon, Modal, ModalContent, ModalHeader, ModalBody, ModalCloseButton, ModalFooter, AlertDialog, AlertDialogBody, AlertDialogFooter, AlertDialogHeader, AlertDialogContent, AlertDialogCloseButton, Progress, Spinner } from "@chakra-ui/react";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -21,6 +21,7 @@ import {
   Boxes,
 } from "lucide-react";
 import { LiquidGlassToolCard } from "@/components/special/liquid-glass-tool-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { CustomSelect } from "@/components/special/custom-select";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
@@ -443,7 +444,7 @@ export function CommunityToolSection() {
       />
 
       <AlertDialog isOpen={!!installTool} leastDestructiveRef={cancelRef as never} onClose={() => setInstallTool(null)}>
-        <AlertDialogOverlay backdropFilter="blur(4px)" />
+        <BlurredModalOverlay />
         <AlertDialogContent bg={cm("white", "#000000")}>
           <AlertDialogHeader fontSize="lg" fontWeight="bold">
             {installTool?.name}
@@ -467,7 +468,7 @@ export function CommunityToolSection() {
 
       {/* 详情弹窗：完整信息 + 下载/打开 + 进度条 */}
       <Modal isOpen={!!detailTool} onClose={() => setDetailTool(null)} isCentered size="lg" scrollBehavior="inside" closeOnOverlayClick={!installing}>
-        <ModalOverlay backdropFilter="blur(4px)" />
+        <BlurredModalOverlay />
         <ModalContent bg={cm("white", "#000000")}>
           <ModalHeader fontSize="lg">
             {detailLive?.name}
@@ -559,7 +560,7 @@ export function CommunityToolSection() {
       </Modal>
 
       <AlertDialog isOpen={!!deleteTool} leastDestructiveRef={cancelRef as never} onClose={() => setDeleteTool(null)}>
-        <AlertDialogOverlay backdropFilter="blur(4px)" />
+        <BlurredModalOverlay />
         <AlertDialogContent bg={cm("white", "#000000")}>
           <AlertDialogHeader fontSize="lg" fontWeight="bold">
             {t("tools.community.deleteTitle")}
@@ -579,7 +580,7 @@ export function CommunityToolSection() {
 
       {/* 删除进行中：正在提交 PR */}
       <Modal isOpen={removing} onClose={() => {}} isCentered size="sm" closeOnOverlayClick={false} closeOnEsc={false}>
-        <ModalOverlay backdropFilter="blur(4px)" />
+        <BlurredModalOverlay />
         <ModalContent bg={cm("white", "#000000")}>
           <ModalHeader fontSize="md">正在提交 PR</ModalHeader>
           <ModalBody pb={4}>
@@ -594,7 +595,7 @@ export function CommunityToolSection() {
       </Modal>
 
       <Modal isOpen={!!prLink} onClose={() => setPrLink(null)} isCentered size="md">
-        <ModalOverlay backdropFilter="blur(4px)" />
+        <BlurredModalOverlay />
         <ModalContent>
           <ModalHeader fontSize="lg">{t("tools.community.prCreated")}</ModalHeader>
           <ModalCloseButton />

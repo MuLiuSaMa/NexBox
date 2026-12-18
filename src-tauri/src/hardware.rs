@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use thiserror::Error;
 use sysinfo::System;
@@ -184,6 +184,60 @@ fn is_generic_monitor_name(name: &str) -> bool {
         || lower.contains("standard monitor")
         || lower.contains("digital display")
         || lower.contains("analog display")
+}
+
+/// 清洗 SMBIOS/WMI 返回的主板与系统字符串，过滤 OEM 固件常见的占位值。
+fn clean_smbios_text(value: &str) -> Option<String> {
+    let cleaned = value
+        .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    let upper = cleaned.to_uppercase();
+    let placeholder = matches!(
+        upper.as_str(),
+        "UNKNOWN"
+            | "DEFAULT STRING"
+            | "TO BE FILLED BY O.E.M."
+            | "TO BE FILLED BY O.E.M"
+            | "TO BE FILLED BY OEM"
+            | "BASE BOARD PRODUCT NAME"
+            | "BASE BOARD VERSION"
+            | "BASE BOARD SERIAL NUMBER"
+            | "SYSTEM PRODUCT NAME"
+            | "SYSTEM VERSION"
+            | "SYSTEM SERIAL NUMBER"
+            | "SYSTEM MANUFACTURER"
+            | "NOT SPECIFIED"
+            | "NOT AVAILABLE"
+            | "NOT APPLICABLE"
+            | "N/A"
+            | "NONE"
+            | "NULL"
+            | "OEM"
+            | "O.E.M."
+            | "<BAD INDEX>"
+    ) || cleaned.chars().all(|c| c == '0')
+        || cleaned.chars().all(|c| c.eq_ignore_ascii_case(&'f'));
+
+    if placeholder {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn clean_wmi_smbios(
+    row: Option<&std::collections::HashMap<String, wmi_query::Variant>>,
+    key: &str,
+) -> Option<String> {
+    row.and_then(|r| r.get(key))
+        .and_then(wmi_query::v_str)
+        .and_then(|value| clean_smbios_text(&value))
 }
 
 /// 从 PNPDeviceID（如 "DISPLAY\DELA409\5&1f7..." 或 "MONITOR\DELA0A1A\..."）
@@ -889,12 +943,23 @@ fn get_gpus_from_lhml() -> Vec<GpuInfo> {
             .map(|s| s.value / 1024.0)
             .filter(|v| *v > 0.0);
 
-        let temperature = ["GPU Core", "GPU", "Core", "GPU Temperature"]
+        let temperature = [
+            "GPU Core",
+            "GPU",
+            "Core",
+            "GPU Temperature",
+            "EC GPU Temperature",
+            "AMD PMLog GPU Temperature",
+        ]
             .iter()
             .find_map(|n| {
                 sensors
                     .iter()
-                    .find(|s| s.sensor_type == "Temperature" && s.name == *n)
+                    .find(|s| {
+                        s.sensor_type == "Temperature"
+                            && s.name == *n
+                            && crate::sensor::is_plausible_temperature(s.value)
+                    })
             })
             .map(|s| s.value);
 
@@ -1321,6 +1386,35 @@ pub(crate) fn get_cpu_dynamic_info() -> Option<u16> {
     Some(usage)
 }
 
+/// 与性能页共用同一套 CPU 核心计数，避免 WMI 在虚拟机 / 多插槽环境下
+/// 返回单颗虚拟处理器或宿主机视角的错误 NumberOfCores。
+pub(crate) fn sys_cpu_counts() -> (u32, u32) {
+    static COUNTS: OnceLock<(u32, u32)> = OnceLock::new();
+    *COUNTS.get_or_init(|| {
+        let mut sys = System::new();
+        sys.refresh_cpu();
+        let logical = sys.cpus().len() as u32;
+        let cores = sys.physical_core_count().unwrap_or(0) as u32;
+        (cores, logical)
+    })
+}
+
+fn apply_sysinfo_cpu_counts(
+    cores: &mut u32,
+    threads: &mut u32,
+    enabled_cores: &mut Option<u32>,
+    sys_cores: u32,
+    sys_logical: u32,
+) {
+    if sys_cores > 0 {
+        *cores = sys_cores;
+        *enabled_cores = Some(sys_cores);
+    }
+    if sys_logical > 0 {
+        *threads = sys_logical;
+    }
+}
+
 /// 免驱动读取当前 CPU 频率（MHz），取所有逻辑处理器的最大值。
 /// CallNtPowerInformation(ProcessorInformation) 用户态即可调用，任何 CPU 都支持。
 /// 用于 LHML 无 CPU 频率传感器时的兜底：
@@ -1593,26 +1687,57 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
     let errors_mobo = errors.clone();
     let mobo_handle = thread::spawn(move || {
 
-        // 4 个独立的 WMI COM 查询（无需 PowerShell）
+        // 5 个独立的 WMI COM 查询（无需 PowerShell）
         let mobo_rows = wmi_query::wmi_query("SELECT Manufacturer, Product, SerialNumber, Version FROM Win32_BaseBoard").unwrap_or_default();
         let sys_rows  = wmi_query::wmi_query("SELECT Manufacturer, Model, SystemType FROM Win32_ComputerSystem").unwrap_or_default();
+        let csp_rows  = wmi_query::wmi_query("SELECT Vendor, Name, Version, IdentifyingNumber FROM Win32_ComputerSystemProduct").unwrap_or_default();
         let bios_rows = wmi_query::wmi_query("SELECT Manufacturer, SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS").unwrap_or_default();
         let chassis_rows = wmi_query::wmi_query("SELECT ChassisTypes FROM Win32_SystemEnclosure").unwrap_or_default();
 
         let mobo_row = mobo_rows.first();
         let sys_row = sys_rows.first();
+        let csp_row = csp_rows.first();
         let bios_row = bios_rows.first();
         let chassis_row = chassis_rows.first();
 
-        // 日志
-        if let Some(m) = mobo_row {
-            let manu = m.get("Manufacturer").and_then(wmi_query::v_str).unwrap_or_default();
-            let prod = m.get("Product").and_then(wmi_query::v_str).unwrap_or_default();
-            log::info!("主板: {} {}", manu, prod);
-        } else if let Some(s) = sys_row {
-            let manu = s.get("Manufacturer").and_then(wmi_query::v_str).unwrap_or_default();
-            let model = s.get("Model").and_then(wmi_query::v_str).unwrap_or_default();
-            log::info!("主板(Win32_BaseBoard 为空，回退 Win32_ComputerSystem): {} {}", manu, model);
+        let board_manufacturer = clean_wmi_smbios(mobo_row, "Manufacturer");
+        let raw_board_product = clean_wmi_smbios(mobo_row, "Product");
+        // 部分 OEM 把品牌名重复填进 Product；这种值无法代表型号，继续回退到系统产品名。
+        let board_product = raw_board_product.filter(|product| {
+            !board_manufacturer
+                .as_deref()
+                .is_some_and(|manufacturer| product.eq_ignore_ascii_case(manufacturer))
+        });
+        let csp_vendor = clean_wmi_smbios(csp_row, "Vendor");
+        let csp_name = clean_wmi_smbios(csp_row, "Name");
+        let sys_manufacturer = clean_wmi_smbios(sys_row, "Manufacturer");
+        let sys_model = clean_wmi_smbios(sys_row, "Model");
+        let bios_vendor = clean_wmi_smbios(bios_row, "Manufacturer");
+
+        // 兜底链：BaseBoard → ComputerSystemProduct → ComputerSystem → BIOS
+        let product = board_product
+            .clone()
+            .or_else(|| csp_name.clone())
+            .or_else(|| sys_model.clone())
+            .unwrap_or_else(|| "未知".to_string());
+        let manufacturer = board_manufacturer
+            .clone()
+            .or_else(|| csp_vendor.clone())
+            .or_else(|| sys_manufacturer.clone())
+            .or_else(|| bios_vendor.clone())
+            .unwrap_or_else(|| "未知".to_string());
+
+        log::info!("主板: {} {}", manufacturer, product);
+        if mobo_row.is_none() || board_product.is_none() || board_manufacturer.is_none() {
+            log::info!(
+                "主板 WMI 空值/占位值已回退: board=({:?}, {:?}) csp=({:?}, {:?}) sys=({:?}, {:?})",
+                clean_wmi_smbios(mobo_row, "Manufacturer"),
+                clean_wmi_smbios(mobo_row, "Product"),
+                csp_vendor,
+                csp_name,
+                sys_manufacturer,
+                sys_model,
+            );
         }
         if let Some(b) = bios_row {
             let ver = b.get("SMBIOSBIOSVersion").and_then(wmi_query::v_str).unwrap_or_default();
@@ -1622,19 +1747,9 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
         // 主板信息为空时上报 warning
         if mobo_row.is_none() {
             if let Ok(mut errs) = errors_mobo.lock() {
-                errs.push("主板: WMI查询失败 (Win32_BaseBoard 返回空，已用 Win32_ComputerSystem 回退)".to_string());
+                errs.push("主板: WMI查询失败 (Win32_BaseBoard 返回空，已用 ComputerSystemProduct/ComputerSystem 回退)".to_string());
             }
         }
-
-        // 兜底：BaseBoard 为空时用 ComputerSystem 的 Manufacturer / Model
-        let product = mobo_row
-            .and_then(|m| m.get("Product").and_then(wmi_query::v_str))
-            .or_else(|| sys_row.and_then(|s| s.get("Model").and_then(wmi_query::v_str)))
-            .unwrap_or_else(|| "未知".to_string());
-        let manufacturer = mobo_row
-            .and_then(|m| m.get("Manufacturer").and_then(wmi_query::v_str))
-            .or_else(|| sys_row.and_then(|s| s.get("Manufacturer").and_then(wmi_query::v_str)))
-            .unwrap_or_else(|| "未知".to_string());
 
         let chassis_types = chassis_row
             .and_then(|c| c.get("ChassisTypes"))
@@ -1644,14 +1759,24 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
         Some(MotherboardInfo {
             product,
             manufacturer,
-            serial_number: mobo_row.and_then(|m| m.get("SerialNumber").and_then(wmi_query::v_str)).unwrap_or_else(|| "未知".to_string()),
-            version: mobo_row.and_then(|m| m.get("Version").and_then(wmi_query::v_str)).unwrap_or_else(|| "未知".to_string()),
-            bios_vendor: bios_row.and_then(|b| b.get("Manufacturer").and_then(wmi_query::v_str)).unwrap_or_else(|| "未知".to_string()),
-            bios_version: bios_row.and_then(|b| b.get("SMBIOSBIOSVersion").and_then(wmi_query::v_str)).unwrap_or_else(|| "未知".to_string()),
-            bios_release_date: bios_row.and_then(|b| b.get("ReleaseDate").and_then(wmi_query::v_str)).unwrap_or_else(|| "未知".to_string()),
-            system_manufacturer: sys_row.and_then(|s| s.get("Manufacturer").and_then(wmi_query::v_str)).unwrap_or_else(|| "未知".to_string()),
-            system_model: sys_row.and_then(|s| s.get("Model").and_then(wmi_query::v_str)).unwrap_or_else(|| "未知".to_string()),
-            system_type: sys_row.and_then(|s| s.get("SystemType").and_then(wmi_query::v_str)).unwrap_or_else(|| "未知".to_string()),
+            serial_number: clean_wmi_smbios(mobo_row, "SerialNumber")
+                .or_else(|| clean_wmi_smbios(csp_row, "IdentifyingNumber"))
+                .unwrap_or_else(|| "未知".to_string()),
+            version: clean_wmi_smbios(mobo_row, "Version")
+                .or_else(|| clean_wmi_smbios(csp_row, "Version"))
+                .unwrap_or_else(|| "未知".to_string()),
+            bios_vendor: bios_vendor.unwrap_or_else(|| "未知".to_string()),
+            bios_version: clean_wmi_smbios(bios_row, "SMBIOSBIOSVersion").unwrap_or_else(|| "未知".to_string()),
+            bios_release_date: clean_wmi_smbios(bios_row, "ReleaseDate").unwrap_or_else(|| "未知".to_string()),
+            system_manufacturer: sys_manufacturer
+                .or_else(|| csp_vendor.clone())
+                .or_else(|| board_manufacturer.clone())
+                .unwrap_or_else(|| "未知".to_string()),
+            system_model: sys_model
+                .or_else(|| csp_name.clone())
+                .or_else(|| board_product.clone())
+                .unwrap_or_else(|| "未知".to_string()),
+            system_type: clean_wmi_smbios(sys_row, "SystemType").unwrap_or_else(|| "未知".to_string()),
             chassis_type: chassis_type_name(&chassis_types),
         })
     });
@@ -1870,7 +1995,7 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
         fallback_enumerate_monitors()
     });
 
-    let cpu = cpu_handle.join().unwrap_or(None).unwrap_or_else(|| CpuInfo {
+    let mut cpu = cpu_handle.join().unwrap_or(None).unwrap_or_else(|| CpuInfo {
         name: "未知CPU".to_string(),
         manufacturer: "未知".to_string(),
         cores: 0,
@@ -1892,6 +2017,14 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
         enabled_cores: None,
         voltage_caps: None,
     });
+    let (sys_cores, sys_logical) = sys_cpu_counts();
+    apply_sysinfo_cpu_counts(
+        &mut cpu.cores,
+        &mut cpu.threads,
+        &mut cpu.enabled_cores,
+        sys_cores,
+        sys_logical,
+    );
 
     let gpu_static = gpu_handle.join().unwrap_or_else(|_| Vec::new());
     let motherboard = mobo_handle.join().unwrap_or(None).unwrap_or_else(|| MotherboardInfo {
@@ -2099,8 +2232,11 @@ pub async fn get_gpu_status(index: usize) -> Result<GpuStatus, String> {
                     .filter(|s| {
                         s.hardware == **gpu_name
                             && s.sensor_type == "Temperature"
+                            && crate::sensor::is_plausible_temperature(s.value)
                             && (s.name == "GPU Core" || s.name == "GPU" || s.name == "Core"
-                                || s.name == "GPU Temperature")
+                                || s.name == "GPU Temperature"
+                                || s.name == "EC GPU Temperature"
+                                || s.name == "AMD PMLog GPU Temperature")
                     })
                     .map(|s| s.value)
                     .next();
@@ -2786,4 +2922,67 @@ pub fn cleanup_hardware_cache() {
     *cpu_system = None;
     
     log::info!("硬件信息缓存已清理");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_sysinfo_cpu_counts, clean_smbios_text};
+
+    #[test]
+    fn sysinfo_cpu_counts_override_vm_wmi_values() {
+        let mut cores = 1;
+        let mut threads = 2;
+        let mut enabled_cores = Some(1);
+        apply_sysinfo_cpu_counts(&mut cores, &mut threads, &mut enabled_cores, 4, 8);
+        assert_eq!(cores, 4);
+        assert_eq!(threads, 8);
+        assert_eq!(enabled_cores, Some(4));
+    }
+
+    #[test]
+    fn sysinfo_cpu_counts_fall_back_to_wmi_when_unavailable() {
+        let mut cores = 6;
+        let mut threads = 12;
+        let mut enabled_cores = Some(6);
+        apply_sysinfo_cpu_counts(&mut cores, &mut threads, &mut enabled_cores, 0, 0);
+        assert_eq!(cores, 6);
+        assert_eq!(threads, 12);
+        assert_eq!(enabled_cores, Some(6));
+    }
+
+    #[test]
+    fn smbios_placeholder_values_are_rejected() {
+        for value in [
+            "",
+            "   ",
+            "Default string",
+            "To be filled by O.E.M.",
+            "To Be Filled By O.E.M",
+            "Base Board Product Name",
+            "System Product Name",
+            "Unknown",
+            "N/A",
+            "00000000",
+            "FFFFFFFF",
+            "<BAD INDEX>",
+        ] {
+            assert_eq!(clean_smbios_text(value), None, "placeholder: {value:?}");
+        }
+    }
+
+    #[test]
+    fn smbios_real_values_are_preserved() {
+        assert_eq!(
+            clean_smbios_text("  MECHREVO  ").as_deref(),
+            Some("MECHREVO")
+        );
+        assert_eq!(
+            clean_smbios_text("蛟龙 16 Pro").as_deref(),
+            Some("蛟龙 16 Pro")
+        );
+        assert_eq!(
+            clean_smbios_text("GM6PQ7X").as_deref(),
+            Some("GM6PQ7X")
+        );
+    }
 }

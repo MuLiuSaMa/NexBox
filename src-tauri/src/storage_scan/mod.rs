@@ -175,6 +175,9 @@ pub async fn delete_junk_files(targets: Vec<DeleteTarget>) -> Result<DeleteResul
     info!("开始删除 {} 个目标", targets.len());
 
     let result = tokio::task::spawn_blocking(move || {
+        // 更新缓存 / 传递优化等目录由 Windows 服务独占：先临时停掉相关服务再删，
+        // guard 销毁时恢复服务原状态（否则这批文件只会以「拒绝访问 / 占用」全部失败）
+        let _service_guard = delete_engine::pause_services_for_targets(&targets);
         DeleteEngine::new().delete_paths(&targets)
     })
     .await

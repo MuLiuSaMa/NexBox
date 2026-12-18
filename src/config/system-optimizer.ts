@@ -1420,16 +1420,6 @@ export const optimizerItems: OptimizerItem[] = [
     risk: "low",
   },
   {
-    id: "lockTcpAutoTuning",
-    regName: "lockTcpAutoTuning",
-    category: "network",
-    icon: Network,
-    color: COLORS[12],
-    titleKey: "systemOptimizer.yuqi.lockTcpAutoTuning",
-    descKey: "systemOptimizer.yuqi.lockTcpAutoTuningDesc",
-    risk: "low",
-  },
-  {
     id: "disableECN",
     regName: "disableECN",
     category: "network",
@@ -1947,7 +1937,7 @@ export const optimizerItems: OptimizerItem[] = [
     color: COLORS[4],
     titleKey: "systemOptimizer.yuqi.disableXboxGameMonitoring",
     descKey: "systemOptimizer.yuqi.disableXboxGameMonitoringDesc",
-    risk: "low",
+    risk: "medium",
   },
   {
     id: "disableMouseAcceleration",
@@ -2017,7 +2007,7 @@ export const optimizerItems: OptimizerItem[] = [
     color: COLORS[12],
     titleKey: "systemOptimizer.yuqi.disableWindowsSearchSvc",
     descKey: "systemOptimizer.yuqi.disableWindowsSearchSvcDesc",
-    risk: "low",
+    risk: "medium",
   },
   {
     id: "disableDmwappushSvc",
@@ -2047,7 +2037,7 @@ export const optimizerItems: OptimizerItem[] = [
     color: COLORS[0],
     titleKey: "systemOptimizer.yuqi.disableXboxServices",
     descKey: "systemOptimizer.yuqi.disableXboxServicesDesc",
-    risk: "low",
+    risk: "medium",
   },
   {
     id: "disableBluetoothSvc",

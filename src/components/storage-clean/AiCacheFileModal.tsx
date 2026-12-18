@@ -16,7 +16,6 @@ import {
   ModalContent,
   ModalFooter,
   ModalHeader,
-  ModalOverlay,
   Spinner,
   Text,
   VStack,
@@ -27,6 +26,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen } from "lucide-react";
 import { formatSize } from "@/lib/format-size";
 import { useColorValue } from "@/hooks/use-color-value";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import type { AiCacheFileList } from "@/types/aiToolCleanup";
 
 /** 每页条数。够看清内容,又不会让弹窗一次渲染太多行。 */
@@ -89,7 +89,7 @@ export default function AiCacheFileModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="3xl" isCentered scrollBehavior="inside">
-      <ModalOverlay />
+      <BlurredModalOverlay />
       <ModalContent bg={modalBg}>
         <ModalHeader fontSize="md" fontWeight="bold" color={headingColor}>
           {dirName || t("storageClean.aiTools.viewAll")}

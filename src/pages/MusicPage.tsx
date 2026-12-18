@@ -8,7 +8,7 @@ import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
 import { volumePercent, stepVolume } from "@/lib/volume";
 import { rafThrottle } from "@/lib/raf-throttle";
 import { RustAudioFacade } from "@/lib/rust-playback/audio-facade";
-import { Box, VStack, HStack, Input, InputGroup, InputLeftElement, InputRightElement, Button, Text, Spinner, IconButton, Tooltip, Menu, MenuButton, MenuList, MenuItem, Image as ChakraImage, Heading, Portal, Fade, Popover, PopoverTrigger, PopoverContent, PopoverBody, Switch, SimpleGrid, Progress, Drawer, DrawerOverlay, DrawerContent, DrawerBody } from "@chakra-ui/react";
+import { Box, VStack, HStack, Input, InputGroup, InputLeftElement, InputRightElement, Button, Text, Spinner, IconButton, Tooltip, Menu, MenuButton, MenuList, MenuItem, Image as ChakraImage, Heading, Portal, Fade, Popover, PopoverTrigger, PopoverContent, PopoverBody, Switch, SimpleGrid, Progress, Drawer, DrawerContent, DrawerBody } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import {
   Search,
@@ -68,6 +68,7 @@ import { VinylDisc } from "@/components/VinylDisc";
 import { CustomColorPicker } from "@/components/special/custom-color-picker";
 import { hexToHsv, hsvToHex } from "@/lib/color-utils";
 import { VirtualList } from "@/components/VirtualList";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -77,6 +78,10 @@ import { isOverlayOpen } from "@/hooks/use-esc-back";
 import { motion, AnimatePresence, type Variants } from "framer-motion";
 
 import { useColorValue } from "@/hooks/use-color-value";
+
+const EXPAND_ENTER_TRANSITION = "260ms cubic-bezier(0.22, 1, 0.36, 1)";
+const EXPAND_EXIT_TRANSITION = "180ms cubic-bezier(0.4, 0, 1, 1)";
+
 // ═══════════════════════════════════════════════
 // 动画变体定义
 // ═══════════════════════════════════════════════
@@ -104,6 +109,25 @@ const tabContentVariants: Variants = {
   hidden: { opacity: 0, x: 12 },
   visible: { opacity: 1, x: 0, transition: { duration: 0.2, ease: "easeOut" } },
   exit: { opacity: 0, x: -8, transition: { duration: 0.12, ease: "easeIn" } },
+};
+
+const glassListContainerVariants: Variants = {
+  hidden: {},
+  visible: {
+    transition: { staggerChildren: 0.04, delayChildren: 0.05 },
+  },
+};
+
+const glassListItemVariants: Variants = {
+  hidden: { y: 8 },
+  visible: { y: 0, transition: { duration: 0.25, ease: "easeOut" } },
+  exit: { transition: { duration: 0.15 } },
+};
+
+const glassTabContentVariants: Variants = {
+  hidden: { x: 12 },
+  visible: { x: 0, transition: { duration: 0.2, ease: "easeOut" } },
+  exit: { x: -8, transition: { duration: 0.12, ease: "easeIn" } },
 };
 
 // 六个样式的预览图列表（用于点击切换而非单击循环；图片存放在 public/style-previews/）
@@ -739,6 +763,9 @@ const ExpandedPlayer = memo(function ExpandedPlayer({ onClose }: ExpandedPlayerP
   // 样式预览菜单：点击按钮从主内容区左侧弹出三个预览图，点击预览图直接切换。
   // 弹层渲染在播放器容器内（absolute 垂直居中、固定宽度），不受底部控制栏 uiHidden 淡出影响
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
+  const styleMenuTransition = styleMenuOpen
+    ? EXPAND_ENTER_TRANSITION
+    : EXPAND_EXIT_TRANSITION;
 
   const toggleStyleMenu = useCallback(() => {
     setStyleMenuOpen((open) => !open);
@@ -878,6 +905,7 @@ const ExpandedPlayer = memo(function ExpandedPlayer({ onClose }: ExpandedPlayerP
   const isSpectrum = currentStyle === "spectrum";
   const isVinyl = currentStyle === "vinyl";
   const isCover = currentStyle === "cover";
+  const hasPlayerBackdropBlur = !(isModern || isCover || isImmersive || isSpectrum || isVinyl);
   // 封面渐染专用：封面最右缘主导色做右侧背景（与封面右缘相融，网易云做法）；非该样式不加载图片
   const coverEdge = useCoverEdgeColor(isCover && coverUrl ? coverUrl : "");
   const coverTextColor = coverEdge.isLight ? "#1a1a2e" : "#f0f0f0";
@@ -942,27 +970,27 @@ const ExpandedPlayer = memo(function ExpandedPlayer({ onClose }: ExpandedPlayerP
               : isVinyl
                 ? "linear-gradient(160deg, #dfdfe2 0%, #d8d8dc 55%, #d1d1d6 100%)"
                 : bgColor}
-      backdropFilter={isModern || isCover || isImmersive || isSpectrum || isVinyl ? "none" : "blur(20px)"}
+      backdropFilter={hasPlayerBackdropBlur ? "blur(20px)" : "none"}
       borderRadius={pageFullscreen ? 0 : "xl"}
       overflow="hidden"
       boxShadow={pageFullscreen ? "none" : "xl"}
       sx={{
         "@keyframes expandedPlayerSlideUp": {
-          from: { transform: "translateY(100%)", opacity: 0 },
+          from: { transform: "translateY(100%)", opacity: hasPlayerBackdropBlur ? 1 : 0 },
           to: { transform: "translateY(0)", opacity: 1 },
         },
         "@keyframes expandedPlayerSlideDown": {
           from: { transform: "translateY(0)", opacity: 1 },
-          to: { transform: "translateY(100%)", opacity: 0 },
+          to: { transform: "translateY(100%)", opacity: hasPlayerBackdropBlur ? 1 : 0 },
         },
         // 页面级全屏入场：放大铺满窗口 + 淡入
         "@keyframes immersiveFullscreenIn": {
-          from: { transform: "scale(0.93)", opacity: 0.75 },
+          from: { transform: "scale(0.93)", opacity: hasPlayerBackdropBlur ? 1 : 0.75 },
           to: { transform: "scale(1)", opacity: 1 },
         },
         display: "flex",
         flexDirection: "column",
-        WebkitBackdropFilter: isModern || isCover || isImmersive || isSpectrum || isVinyl ? "none" : "blur(20px)",
+        WebkitBackdropFilter: hasPlayerBackdropBlur ? "blur(20px)" : "none",
         animation: (() => {
           const slide = isClosing
             ? "expandedPlayerSlideDown 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards"
@@ -1482,85 +1510,106 @@ const ExpandedPlayer = memo(function ExpandedPlayer({ onClose }: ExpandedPlayerP
         pointerEvents="none"
         data-style-menu
       >
-        <AnimatePresence>
-          {styleMenuOpen && (
-            <motion.div
-              key="style-menu"
-              initial={{ opacity: 0, x: -28 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -18 }}
-              transition={{ duration: 0.24, ease: "easeOut" }}
-              style={{ width: "100%", maxHeight: "100%", display: "flex", flexDirection: "column" }}
+        <div
+          data-state={styleMenuOpen ? "open" : "closed"}
+          aria-hidden={!styleMenuOpen}
+          inert={!styleMenuOpen}
+          style={{
+            width: "100%",
+            maxHeight: "100%",
+            display: "flex",
+            flexDirection: "column",
+            pointerEvents: styleMenuOpen ? "auto" : "none",
+            visibility: styleMenuOpen ? "visible" : "hidden",
+            transform: styleMenuOpen ? "translateX(0)" : "translateX(-18px)",
+            transition: `transform ${styleMenuTransition}, visibility 0s linear ${
+              styleMenuOpen ? "0s" : "200ms"
+            }`,
+          }}
+        >
+          <Box
+            data-backdrop-filter
+            style={{
+              backgroundColor: styleMenuOpen
+                ? "rgba(18,18,26,0.78)"
+                : "rgba(18,18,26,0)",
+              borderColor: styleMenuOpen
+                ? "rgba(255,255,255,0.08)"
+                : "rgba(255,255,255,0)",
+              backdropFilter: "blur(14px)",
+              WebkitBackdropFilter: "blur(14px)",
+              transition: `background-color ${styleMenuTransition}, border-color ${styleMenuTransition}`,
+            }}
+            color="white"
+            border="1px solid"
+            borderRadius="xl"
+            p={1.5}
+            w="100%"
+            maxH="100%"
+            overflowY="auto"
+            pointerEvents="auto"
+            sx={{
+              // 隐藏滚动条（仍可滚动），避免视觉干扰
+              scrollbarWidth: "none",
+              "&::-webkit-scrollbar": { display: "none" },
+            }}
+          >
+            <VStack
+              spacing={1.5}
+              align="stretch"
+              style={{
+                opacity: styleMenuOpen ? 1 : 0,
+                transition: `opacity ${styleMenuTransition}`,
+              }}
             >
-              <Box
-                bg="rgba(18,18,26,0.92)"
-                border="1px solid rgba(255,255,255,0.08)"
-                color="white"
-                borderRadius="xl"
-                p={1.5}
-                w="100%"
-                maxH="100%"
-                overflowY="auto"
-                pointerEvents="auto"
-                sx={{
-                  backdropFilter: "blur(14px)",
-                  WebkitBackdropFilter: "blur(14px)",
-                  // 隐藏滚动条（仍可滚动），避免视觉干扰
-                  scrollbarWidth: "none",
-                  "&::-webkit-scrollbar": { display: "none" },
-                }}
-              >
-                <VStack spacing={1.5} align="stretch">
-                  {availableStylePreviews.map((s) => {
-                    const active = currentStyle === s.key;
-                    return (
-                      <Box
-                        key={s.key}
-                        as="button"
-                        type="button"
-                        aria-label={s.label}
-                        onClick={() => {
-                          useMusicStore.getState().setExpandedStyle(s.key);
-                          setStyleMenuOpen(false);
-                        }}
-                        cursor="pointer"
-                        borderRadius="lg"
-                        p="3px"
-                        bg={active ? "rgba(255,255,255,0.1)" : "transparent"}
-                        transition="background 0.2s ease"
-                        _hover={{ bg: "rgba(255,255,255,0.14)" }}
-                        sx={{
-                          outline: active ? `2px solid ${activeColor}` : "2px solid transparent",
-                          outlineOffset: "1px",
-                        }}
-                      >
-                        <ChakraImage
-                          src={s.src}
-                          alt={s.label}
-                          w="100%"
-                          aspectRatio={16 / 10}
-                          borderRadius="lg"
-                          objectFit="cover"
-                          display="block"
-                          pointerEvents="none"
-                        />
-                        <Text
-                          fontSize="xs"
-                          textAlign="center"
-                          mt={1}
-                          color={active ? activeColor : "whiteAlpha.700"}
-                          fontWeight={active ? "semibold" : "normal"}
-                        >
-                          {s.label}
-                        </Text>
-                      </Box>
-                    );
-                  })}
-                </VStack>
-              </Box>
-            </motion.div>
-          )}
-        </AnimatePresence>
+              {availableStylePreviews.map((s) => {
+                const active = currentStyle === s.key;
+                return (
+                  <Box
+                    key={s.key}
+                    as="button"
+                    type="button"
+                    aria-label={s.label}
+                    onClick={() => {
+                      useMusicStore.getState().setExpandedStyle(s.key);
+                      setStyleMenuOpen(false);
+                    }}
+                    cursor="pointer"
+                    borderRadius="lg"
+                    p="3px"
+                    bg={active ? "rgba(255,255,255,0.1)" : "transparent"}
+                    transition="background 0.2s ease"
+                    _hover={{ bg: "rgba(255,255,255,0.14)" }}
+                    sx={{
+                      outline: active ? `2px solid ${activeColor}` : "2px solid transparent",
+                      outlineOffset: "1px",
+                    }}
+                  >
+                    <ChakraImage
+                      src={s.src}
+                      alt={s.label}
+                      w="100%"
+                      aspectRatio={16 / 10}
+                      borderRadius="lg"
+                      objectFit="cover"
+                      display="block"
+                      pointerEvents="none"
+                    />
+                    <Text
+                      fontSize="xs"
+                      textAlign="center"
+                      mt={1}
+                      color={active ? activeColor : "whiteAlpha.700"}
+                      fontWeight={active ? "semibold" : "normal"}
+                    >
+                      {s.label}
+                    </Text>
+                  </Box>
+                );
+              })}
+            </VStack>
+          </Box>
+        </div>
       </Box>
       </Box>
 
@@ -3045,7 +3094,7 @@ const PlayQueueDrawer = memo(function PlayQueueDrawer({
 
   return (
     <Drawer isOpen={isOpen} placement="right" onClose={close}>
-      <DrawerOverlay />
+      <BlurredModalOverlay />
       <DrawerContent
         bg={dropdownBg}
         borderLeft="1px solid"
@@ -3879,20 +3928,24 @@ export default function MusicPage() {
       audio.addEventListener("error", async () => {
         if (recovering) return;
         const state = useMusicStore.getState();
-        if (!state.currentSong || !state.isPlaying) return;
-        const songKey = `${state.currentSong.provider}-${state.currentSong.id}`;
+        const song = state.currentSong;
+        if (!song) return;
+        const songKey = `${song.provider}-${song.id}`;
         if (recoveredSongId === songKey) return;
         recoveredSongId = songKey;
         recovering = true;
+        // 不能再用 isPlaying 拦截：暂停久了按播放恢复失败时（直链已过期），store 里
+        // isPlaying 仍是 false，会被当成「用户已暂停」放弃重试，表现为热键拉不起音乐、只能换歌。
         const savedTime = audio.currentTime;
         try {
-          await state.playSong(state.currentSong);
-          audio.currentTime = savedTime;
+          const ok = await state.resumeWithFreshUrl(song, savedTime);
+          if (ok) audio.currentTime = savedTime;
         } catch {}
         recovering = false;
       });
       // 真正播起来了就放开自愈额度，避免长会话里同首歌再也拿不到重试机会
-      audio.addEventListener("playing", () => {
+      // （RustAudioFacade 只派发 play/pause，不会派发 playing，此前监听 playing 导致额度从不恢复）
+      audio.addEventListener("play", () => {
         recoveredSongId = "";
       });
     }
@@ -4841,17 +4894,17 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
             sx={{
               backdropFilter: "blur(14px)",
               WebkitBackdropFilter: "blur(14px)",
-              "@keyframes mvPlayerFadeIn": {
-                from: { opacity: 0 },
-                to: { opacity: 1 },
+              "@keyframes mvPlayerBackdropIn": {
+                from: { backgroundColor: "rgba(0,0,0,0)" },
+                to: { backgroundColor: "rgba(0,0,0,0.35)" },
               },
-              "@keyframes mvPlayerFadeOut": {
-                from: { opacity: 1 },
-                to: { opacity: 0 },
+              "@keyframes mvPlayerBackdropOut": {
+                from: { backgroundColor: "rgba(0,0,0,0.35)" },
+                to: { backgroundColor: "rgba(0,0,0,0)" },
               },
               animation: mvClosing
-                ? "mvPlayerFadeOut 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards"
-                : "mvPlayerFadeIn 0.35s cubic-bezier(0.4, 0, 0.2, 1)",
+                ? "mvPlayerBackdropOut 0.28s cubic-bezier(0.4, 0, 1, 1) forwards"
+                : "mvPlayerBackdropIn 0.32s cubic-bezier(0.22, 1, 0.36, 1)",
             }}
           >
             <Box
@@ -4860,12 +4913,12 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
               onClick={(e) => e.stopPropagation()}
               sx={{
                 "@keyframes mvPlayerSlideUp": {
-                  from: { transform: "translateY(40px) scale(0.98)", opacity: 0 },
-                  to: { transform: "translateY(0) scale(1)", opacity: 1 },
+                  from: { transform: "translateY(40px)", opacity: 0 },
+                  to: { transform: "translateY(0)", opacity: 1 },
                 },
                 "@keyframes mvPlayerSlideDown": {
-                  from: { transform: "translateY(0) scale(1)", opacity: 1 },
-                  to: { transform: "translateY(40px) scale(0.98)", opacity: 0 },
+                  from: { transform: "translateY(0)", opacity: 1 },
+                  to: { transform: "translateY(40px)", opacity: 0 },
                 },
                 animation: mvClosing
                   ? "mvPlayerSlideDown 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards"
@@ -5156,6 +5209,11 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
       { key: "playlists", label: "歌单", icon: <ListMusic size={14} />, count: playlistSearchResults.length },
       { key: "artists", label: "歌手", icon: <User size={14} />, count: artistSearchResults.length },
     ];
+    const searchListContainerVariants = liquidGlassEnabled
+      ? glassListContainerVariants
+      : listContainerVariants;
+    const searchListItemVariants = liquidGlassEnabled ? glassListItemVariants : listItemVariants;
+    const searchTabContentVariants = liquidGlassEnabled ? glassTabContentVariants : tabContentVariants;
 
     // 展开的歌单曲目视图
     if (searchExpandedPlaylist) {
@@ -5338,13 +5396,13 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
           ) : (
             <Box flex={1} overflowY="auto" overflowX="hidden" sx={memoScrollbarSx}>
               <AnimatePresence mode="wait">
-                <motion.div key={searchTab} variants={tabContentVariants} initial="hidden" animate="visible" exit="exit">
+                <motion.div key={searchTab} variants={searchTabContentVariants} initial="hidden" animate="visible" exit="exit">
               {/* ── 单曲标签 ── */}
               {searchTab === "songs" && (
                 searchResults.length > 0 ? (
-                  <motion.div variants={listContainerVariants} initial="hidden" animate="visible" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <motion.div variants={searchListContainerVariants} initial="hidden" animate="visible" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                     {searchResults.map((song, i) => (
-                      <motion.div key={`${song.provider}-${song.id}-${i}`} variants={listItemVariants}>
+                      <motion.div key={`${song.provider}-${song.id}-${i}`} variants={searchListItemVariants}>
                         {renderSongRow(song, i)}
                       </motion.div>
                     ))}
@@ -5360,9 +5418,9 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
               {/* ── 歌单标签 ── */}
               {searchTab === "playlists" && (
                 playlistSearchResults.length > 0 ? (
-                  <motion.div variants={listContainerVariants} initial="hidden" animate="visible" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <motion.div variants={searchListContainerVariants} initial="hidden" animate="visible" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     {playlistSearchResults.map((pl) => (
-                      <motion.div key={`search-pl-${pl.id}`} variants={listItemVariants}>
+                      <motion.div key={`search-pl-${pl.id}`} variants={searchListItemVariants}>
                         <HStack
                           spacing={3}
                           p={2}
@@ -5438,10 +5496,10 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
               {/* ── 歌手标签 ── */}
               {searchTab === "artists" && (
                 artistSearchResults.length > 0 ? (
-                  <motion.div variants={listContainerVariants} initial="hidden" animate="visible" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <motion.div variants={searchListContainerVariants} initial="hidden" animate="visible" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     <HStack spacing={3} flexWrap="wrap">
                       {artistSearchResults.map((artist) => (
-                        <motion.div key={artist.id || artist.name} variants={listItemVariants} style={{ flex: "1 1 calc(50% - 6px)", minWidth: "140px", maxWidth: "calc(50% - 6px)" }}>
+                        <motion.div key={artist.id || artist.name} variants={searchListItemVariants} style={{ flex: "1 1 calc(50% - 6px)", minWidth: "140px", maxWidth: "calc(50% - 6px)" }}>
                           <Box
                             as="button"
                             p={3}

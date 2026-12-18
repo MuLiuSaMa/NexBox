@@ -1,6 +1,7 @@
 use mslnk::ShellLink;
 use serde::Serialize;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +25,69 @@ extern "system" {
         lpTotalNumberOfBytes: *mut u64,
         lpTotalNumberOfFreeBytes: *mut u64,
     ) -> i32;
+    fn GetFileAttributesW(lpFileName: *const u16) -> u32;
+    fn SetFileAttributesW(lpFileName: *const u16, dwFileAttributes: u32) -> i32;
+    fn MoveFileExW(
+        lpExistingFileName: *const u16,
+        lpNewFileName: *const u16,
+        dwFlags: u32,
+    ) -> i32;
 }
+
+/// 清掉文件的只读/隐藏/系统属性（保留其它属性），成功或本来就无需清理时返回 true。
+/// 覆盖安装时旧文件若是只读属性，File::create 会直接报「拒绝访问」。
+#[cfg(target_os = "windows")]
+fn clear_file_attributes(path: &Path) -> bool {
+    const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let attrs = GetFileAttributesW(wide.as_ptr());
+        if attrs == u32::MAX {
+            return false;
+        }
+        let cleaned = attrs
+            & !(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+        let new_attrs = if cleaned == 0 {
+            FILE_ATTRIBUTE_NORMAL
+        } else {
+            cleaned
+        };
+        if new_attrs == attrs {
+            return true;
+        }
+        SetFileAttributesW(wide.as_ptr(), new_attrs) != 0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn clear_file_attributes(_path: &Path) -> bool {
+    false
+}
+
+/// 登记文件在下次重启时删除（只写 PendingFileRenameOperations，不要求当下有删除权限）
+#[cfg(target_os = "windows")]
+fn mark_delete_on_reboot(path: &Path) {
+    const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x4;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let _ = MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn mark_delete_on_reboot(_path: &Path) {}
 
 /// UTF-16LE + Base64 编码 PowerShell 脚本
 /// 这是 Windows 上传递含非 ASCII 字符脚本的唯一可靠方式。
@@ -219,7 +282,7 @@ pub fn get_resource_files() -> Result<Vec<FileEntry>, String> {
 /// 强制结束正在运行的 NexBox 本体（nexbox.exe）及其子进程。
 /// 若本体正在运行，其 exe/dll 文件被占用会导致解压失败、安装卡住，
 /// 因此安装开始前先强制结束本体，并等待其完全退出、文件句柄释放。
-fn kill_running_app() {
+fn kill_running_app(target_dir: &str) {
     // taskkill /T 会连带结束本体的子进程树（如 NexBoxMonitor.exe）
     let _ = Command::new("taskkill")
         .args(["/F", "/T", "/IM", "nexbox.exe"])
@@ -232,8 +295,28 @@ fn kill_running_app() {
         .creation_flags(CREATE_NO_WINDOW)
         .status();
 
+    // 占用安装目录里文件的进程不止上面两个（如随包工具 nvidiaProfileInspector、
+    // 旧版本残留的其它子进程）：其 exe/dll 被进程映像占用，覆盖写入会直接报
+    // 「拒绝访问 / 无法访问」。按可执行文件路径位于安装目录内统一结束。
+    kill_processes_in_dir(target_dir);
+
     // 等待进程完全退出、文件句柄释放
     std::thread::sleep(std::time::Duration::from_millis(500));
+}
+
+/// 结束所有可执行文件路径位于安装目录内的进程（按路径而不是进程名匹配）。
+fn kill_processes_in_dir(target_dir: &str) {
+    let root = target_dir.trim_end_matches(['\\', '/']).replace('\'', "''");
+    if root.is_empty() {
+        return;
+    }
+    let script = format!(
+        "$root = '{root}'.ToLower() + '\\'; \
+         Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | \
+         Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith($root) }} | \
+         ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+    );
+    let _ = run_powershell(&script);
 }
 
 #[tauri::command]
@@ -243,8 +326,8 @@ pub fn install(
 ) -> Result<(), String> {
     let target = PathBuf::from(&target_dir);
 
-    // 若本体正在运行则强制结束，避免文件被占用导致安装失败/卡住
-    kill_running_app();
+    // 若本体（或安装目录内的其它程序）正在运行则强制结束，避免文件被占用导致安装失败/卡住
+    kill_running_app(&target_dir);
 
     // Cleanup old Inno Setup artifacts before installing
     cleanup_old_innosetup(&target);
@@ -326,14 +409,90 @@ fn extract_payload(target_dir: &Path) -> Result<(), String> {
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("无法创建目录 {}: {}", parent.display(), e))?;
             }
-            let mut outfile = fs::File::create(&outpath)
-                .map_err(|e| format!("无法创建文件 {}: {}", outpath.display(), e))?;
-            std::io::copy(&mut file, &mut outfile)
-                .map_err(|e| format!("无法写入文件 {}: {}", outpath.display(), e))?;
+            write_payload_entry(&mut file, &outpath).map_err(|e| {
+                format!(
+                    "无法写入文件 {}: {}。请关闭占用该文件的程序或杀毒软件后重试；若仍失败请重启电脑后再安装",
+                    outpath.display(),
+                    e
+                )
+            })?;
         }
     }
 
     Ok(())
+}
+
+/// 把安装包内单个文件写到目标路径；对「旧文件被占用/只读」做自愈：
+/// 1) 清掉只读/隐藏/系统属性后重试；
+/// 2) 仍失败（典型：旧 nexbox.exe / dll 被进程映像占用，即使没看到 nexbox.exe 进程，
+///    也可能是子进程或随包工具拿着）→ 把旧文件改名挪开再写新文件。
+///    运行中的 exe/dll 不允许覆盖/删除，但允许改名（自更新覆盖旧版本的通用解法）；
+///    被挪开的旧文件随后尝试删除，删不掉就登记重启删除。
+/// 3) 每次失败间隔 150ms 重试，兼容杀毒软件瞬时占用。
+fn write_payload_entry<R: Read>(reader: &mut R, outpath: &Path) -> std::io::Result<()> {
+    let mut last_err: Option<std::io::Error> = None;
+    let mut moved_old: Option<PathBuf> = None;
+
+    for attempt in 0..4 {
+        match fs::File::create(outpath) {
+            Ok(mut f) => {
+                let res = std::io::copy(reader, &mut f).map(|_| ());
+                if res.is_ok() {
+                    if let Some(old) = moved_old.take() {
+                        cleanup_moved_aside(&old);
+                    }
+                }
+                return res;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                match attempt {
+                    0 => {
+                        clear_file_attributes(outpath);
+                    }
+                    1 => {
+                        moved_old = move_aside_locked(outpath);
+                    }
+                    _ => {}
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+    }
+
+    // 全部失败：把挪开的旧文件改回原名，避免安装目录留下缺口
+    if let Some(old) = moved_old {
+        let _ = fs::rename(&old, outpath);
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "写入失败")))
+}
+
+/// 把被占用的旧文件改名挪到同目录的 `<name>.old`（存在残留时换带 pid 的名字）。
+fn move_aside_locked(path: &Path) -> Option<PathBuf> {
+    let file_name = path.file_name()?.to_string_lossy().to_string();
+    let mut target = path.with_file_name(format!("{file_name}.old"));
+    if target.exists() && fs::remove_file(&target).is_err() {
+        target = path.with_file_name(format!("{file_name}.old.{}", std::process::id()));
+        if target.exists() {
+            let _ = fs::remove_file(&target);
+        }
+    }
+    if fs::rename(path, &target).is_err() {
+        // 只读/隐藏属性可能让改名也失败：清属性再试一次
+        clear_file_attributes(path);
+        if fs::rename(path, &target).is_err() {
+            return None;
+        }
+    }
+    Some(target)
+}
+
+/// 新文件写好后处理被挪开的旧文件：能删就删，删不掉（旧映像还被占用）登记重启删除。
+fn cleanup_moved_aside(old: &Path) {
+    if fs::remove_file(old).is_ok() {
+        return;
+    }
+    mark_delete_on_reboot(old);
 }
 
 // === Shortcut creation via native Windows IShellLink API ===

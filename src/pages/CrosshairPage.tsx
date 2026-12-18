@@ -22,7 +22,6 @@ import {
   MenuItem,
   Portal,
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
@@ -39,6 +38,7 @@ import { useTranslation } from "react-i18next";
 import { Eye, EyeOff, RotateCcw, Monitor, ChevronDown, Check, Image, Plus, Minus, Save, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/special/page-header";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { useBackground } from "@/contexts/background-context";
 import { useAppStartup } from "@/contexts/app-startup-context";
 import { HotkeyRecorder } from "@/components/hotkey-recorder";
@@ -1616,7 +1616,7 @@ export default function CrosshairPage() {
       </SimpleGrid>
 
       <Modal isOpen={saveModalOpen} onClose={onSaveModalClose} isCentered size="sm" finalFocusRef={saveModalFocusRef}>
-        <ModalOverlay bg="blackAlpha.600" />
+        <BlurredModalOverlay />
         <ModalContent
           bg={menuListBg}
           border="1px solid"

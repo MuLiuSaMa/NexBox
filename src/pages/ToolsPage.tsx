@@ -608,9 +608,9 @@ function OfficialToolSection({
 
   const handleOpenPyisland = () => {
     import("@tauri-apps/plugin-shell").then(({ open }) => {
-      open("https://pyisland.com/");
+      open("https://silenthim.top/");
     }).catch(() => {
-      window.open("https://pyisland.com/", "_blank");
+      window.open("https://silenthim.top/", "_blank");
     });
   };
 

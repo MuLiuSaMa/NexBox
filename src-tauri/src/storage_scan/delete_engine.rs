@@ -148,6 +148,170 @@ pub fn empty_all_recycle_bins() -> Result<(), String> {
     Err("清空回收站仅支持 Windows".to_string())
 }
 
+// ============================================================================
+// 系统服务协同
+//
+// 更新缓存(SoftwareDistribution\Download)、传递优化缓存(DeliveryOptimization)、
+// 更新医护日志(Logs\waasmedic) 这些目录里的文件由 Windows 服务独占打开：
+// 服务运行期间直接 remove_file 只会得到「拒绝访问 (os error 5)」或「正在使用 (32)」，
+// 表现为「更新缓存 / 传递优化一直删不掉」。在管理员权限下清理前临时停掉对应服务、
+// 删完立即拉回，才能把这些可重建缓存真正清掉。
+// ============================================================================
+
+/// 暂停期间记录原本在运行的服务，Drop 时统一恢复（即使删除中途 panic 也不会把服务留在停止态）。
+#[cfg(windows)]
+pub struct ServicePauseGuard {
+    paused: Vec<&'static str>,
+}
+
+#[cfg(windows)]
+impl Drop for ServicePauseGuard {
+    fn drop(&mut self) {
+        for name in self.paused.drain(..).rev() {
+            unsafe { start_service(name) };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub struct ServicePauseGuard;
+
+/// 按删除目标涉及的路径，临时暂停持有这些文件的服务；返回的 guard 离开作用域时恢复。
+#[cfg(windows)]
+pub fn pause_services_for_targets(targets: &[DeleteTarget]) -> ServicePauseGuard {
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+        SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
+        SERVICE_START, SERVICE_START_PENDING, SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
+        SERVICE_STATUS,
+    };
+
+    let names = services_for_targets(targets);
+    let mut guard = ServicePauseGuard { paused: Vec::new() };
+    if names.is_empty() {
+        return guard;
+    }
+
+    unsafe {
+        let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            warn!("清理缓存: 无法打开服务管理器，跳过服务暂停");
+            return guard;
+        }
+        for name in names {
+            let wname = windows_api::to_wide_string(name);
+            let svc = OpenServiceW(
+                scm,
+                wname.as_ptr(),
+                SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_START,
+            );
+            if svc.is_null() {
+                debug!("清理缓存: 服务 {} 不存在或无权访问，跳过暂停", name);
+                continue;
+            }
+            let mut status: SERVICE_STATUS = std::mem::zeroed();
+            if QueryServiceStatus(svc, &mut status) == 0 {
+                CloseServiceHandle(svc);
+                continue;
+            }
+            let state = status.dwCurrentState;
+            if state == SERVICE_RUNNING || state == SERVICE_START_PENDING {
+                let mut tmp: SERVICE_STATUS = std::mem::zeroed();
+                let accepted = ControlService(svc, SERVICE_CONTROL_STOP, &mut tmp) != 0;
+                info!("清理缓存: 临时停止服务 {} (accepted={})", name, accepted);
+                if accepted {
+                    // 等服务真正停下（文件句柄才会释放），最多约 2.5 秒；停不下来不阻塞，
+                    // 后续删除仍按原逻辑逐文件尝试并记录失败原因
+                    for _ in 0..10 {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        let mut st: SERVICE_STATUS = std::mem::zeroed();
+                        if QueryServiceStatus(svc, &mut st) != 0 && st.dwCurrentState == SERVICE_STOPPED {
+                            break;
+                        }
+                    }
+                    guard.paused.push(name);
+                }
+                // 服务拒绝停止（如受保护的系统服务）：不等待也不登记恢复，按原逻辑继续删
+            } else if state == SERVICE_STOP_PENDING {
+                // 已经在停：等它停完，同样按「原本在运行」在清理后恢复
+                for _ in 0..6 {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let mut st: SERVICE_STATUS = std::mem::zeroed();
+                    if QueryServiceStatus(svc, &mut st) != 0 && st.dwCurrentState == SERVICE_STOPPED {
+                        break;
+                    }
+                }
+                guard.paused.push(name);
+            }
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+    }
+
+    guard
+}
+
+#[cfg(not(windows))]
+pub fn pause_services_for_targets(_targets: &[DeleteTarget]) -> ServicePauseGuard {
+    ServicePauseGuard
+}
+
+/// 恢复被暂停的服务（尽力而为：启动失败只记日志，不影响清理结果）。
+#[cfg(windows)]
+unsafe fn start_service(name: &str) {
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, StartServiceW, SC_MANAGER_CONNECT,
+        SERVICE_START,
+    };
+
+    let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+    if scm.is_null() {
+        return;
+    }
+    let wname = windows_api::to_wide_string(name);
+    let svc = OpenServiceW(scm, wname.as_ptr(), SERVICE_START);
+    if !svc.is_null() {
+        let ok = StartServiceW(svc, 0, std::ptr::null());
+        info!("清理缓存: 恢复服务 {} (start={})", name, ok);
+        CloseServiceHandle(svc);
+    }
+    CloseServiceHandle(scm);
+}
+
+/// 由待删除路径推断需要临时暂停的服务（小写规范路径匹配）。
+#[cfg(windows)]
+fn services_for_targets(targets: &[DeleteTarget]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for target in targets {
+        let p = normalize_path(&target.path);
+        let mut add = |svc: &'static str| {
+            if !out.contains(&svc) {
+                out.push(svc);
+            }
+        };
+        // 传递优化缓存/日志/状态：由 DoSvc（Delivery Optimization）独占读写
+        if p.contains("\\deliveryoptimization\\") {
+            add("DoSvc");
+        }
+        // Windows 更新下载缓存与更新数据库日志：wuauserv / BITS 持有文件句柄
+        if p.contains("\\softwaredistribution\\download")
+            || p.contains("\\softwaredistribution\\datastore\\logs")
+            || (p.contains("\\softwaredistribution\\") && p.ends_with(".log"))
+        {
+            add("wuauserv");
+            add("bits");
+        }
+        // 更新组件写入的 etl 日志：由对应服务持有（WaaSMedicSvc 受保护时停不掉，尽力而为）
+        if p.contains("\\windows\\logs\\windowsupdate\\") {
+            add("wuauserv");
+        }
+        if p.contains("\\windows\\logs\\waasmedic\\") {
+            add("WaaSMedicSvc");
+        }
+    }
+    out
+}
+
 /// 删除引擎
 pub struct DeleteEngine {
     /// 是否跳过正在使用的文件
@@ -277,7 +441,9 @@ impl DeleteEngine {
             let path = Path::new(&target.path);
             // symlink_metadata 一次拿到类型与大小,替代 exists() + is_dir() + metadata() 三次调用
             let Ok(metadata) = fs::symlink_metadata(path) else {
-                result.add_failure(target.path.clone(), "文件不存在".to_string());
+                // 扫描到删除之间目标已被清掉(例如服务协同清理或其它进程先删了):
+                // 这不是「删除失败」,不记失败明细,避免失败弹窗里全是无意义的「文件不存在」
+                debug!("目标已不存在，跳过: {}", target.path);
                 continue;
             };
 
@@ -394,7 +560,8 @@ impl DeleteEngine {
         let path_str = path.to_string_lossy().to_string();
 
         let Ok(metadata) = fs::symlink_metadata(path) else {
-            result.add_failure(path_str, "文件不存在".to_string());
+            // 同一批次里另一个目标先把它删掉了，或扫描后被系统清掉：不算失败
+            debug!("文件已不存在，跳过: {}", path_str);
             return;
         };
         let size = metadata.len();
@@ -432,6 +599,19 @@ impl DeleteEngine {
                                 result.add_success(size);
                                 return;
                             }
+                        }
+                    }
+                    // 被系统服务独占 / Defender 自保护占用的文件（waasmedic、Defender 日志等）
+                    // 当下删不掉，退回「重启后删除」：开机早期服务未拉起时由系统完成删除。
+                    #[cfg(windows)]
+                    match windows_api::mark_for_delete_on_reboot(&path_str) {
+                        Ok(_) => {
+                            info!("文件已标记为重启删除: {}", path_str);
+                            result.add_reboot_pending(&path_str, size);
+                            return;
+                        }
+                        Err(mark_err) => {
+                            warn!("标记重启删除失败: {} - {}", path_str, mark_err);
                         }
                     }
                     result.add_failure(path_str, format!("权限不足: {}", e));
@@ -555,4 +735,71 @@ fn recycle_drive_root(path: &str) -> Option<String> {
         return None;
     }
     Some(format!("{}:\\", (bytes[0] as char).to_ascii_uppercase()))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn targets(paths: &[&str]) -> Vec<DeleteTarget> {
+        paths
+            .iter()
+            .map(|p| DeleteTarget {
+                path: p.to_string(),
+                size: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn maps_service_managed_paths_to_services() {
+        // 传递优化缓存（两种服务账户目录都要命中）
+        assert_eq!(
+            services_for_targets(&targets(&[
+                r"C:\Windows\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache\a.bin"
+            ])),
+            vec!["DoSvc"]
+        );
+        assert_eq!(
+            services_for_targets(&targets(&[
+                r"\\?\C:\Windows\SoftwareDistribution\DeliveryOptimization\1\a.bin"
+            ])),
+            vec!["DoSvc"]
+        );
+        // Windows 更新下载缓存与数据库日志
+        assert_eq!(
+            services_for_targets(&targets(&[
+                r"C:\Windows\SoftwareDistribution\Download\abc\a.cab",
+                r"C:\Windows\SoftwareDistribution\DataStore\Logs\edb.log",
+            ])),
+            vec!["wuauserv", "bits"]
+        );
+        // 更新医护 / 更新组件日志
+        assert_eq!(
+            services_for_targets(&targets(&[
+                r"C:\Windows\Logs\waasmedic\waasmedic.20261204_044316_946.etl"
+            ])),
+            vec!["WaaSMedicSvc"]
+        );
+        assert_eq!(
+            services_for_targets(&targets(&[
+                r"C:\Windows\Logs\WindowsUpdate\WindowsUpdate.20261204.etl"
+            ])),
+            vec!["wuauserv"]
+        );
+        // 普通缓存/用户临时文件不触发任何服务暂停
+        assert!(services_for_targets(&targets(&[
+            r"C:\Users\me\AppData\Local\Temp\a.tmp",
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\Cache\a",
+        ]))
+        .is_empty());
+        // 去重：多个同类文件只暂停一次服务
+        assert_eq!(
+            services_for_targets(&targets(&[
+                r"C:\Windows\SoftwareDistribution\Download\a\1.cab",
+                r"C:\Windows\SoftwareDistribution\Download\b\2.cab",
+            ])),
+            vec!["wuauserv", "bits"]
+        );
+    }
 }

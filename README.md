@@ -213,6 +213,14 @@ npm run tauri:build
 
 构建产物位于 `src-tauri/target/release/`，安装程序由 `installer/`（Tauri 安装器工程）负责生成。
 
+### 打包 MSIX（Store）
+
+```bash
+npm run msix:store
+```
+
+该命令会依次完成 Store release 构建、直接 staging、Assets/PRI/Manifest 生成、`makeappx` 打包和测试签名，无需再手工生成 `payload.zip`。需要完整能力清单时可运行 `.\msix\build-msix.ps1 -BuildStore`。
+
 ### 可用命令
 
 | 命令 | 说明 |
@@ -221,6 +229,9 @@ npm run tauri:build
 | `npm run tauri:dev` | 启动完整 Tauri 开发环境 |
 | `npm run build` | TypeScript 检查 + Vite 构建 |
 | `npm run tauri:build` | 构建 Tauri 桌面应用 |
+| `npm run clean:debug` | 清理 Rust debug 缓存与 MSIX staging（保留 release 缓存） |
+| `npm run clean:all` | 清理全部 Rust target、安装包生成物与临时 staging |
+| `npm run msix:store` | 一键构建 Store release 并直接打包签名 MSIX（无需 payload.zip） |
 | `npm run preview` | 预览 Vite 构建产物 |
 | `npm run lint` | ESLint 代码检查 |
 | `npm run format` | Prettier 代码格式化 |

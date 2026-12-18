@@ -1,4 +1,5 @@
-import { Modal, ModalOverlay, ModalContent, ModalHeader, ModalBody, ModalCloseButton, VStack, HStack, Text, Box, Spinner, useToast } from "@chakra-ui/react";
+import { Modal, ModalContent, ModalHeader, ModalBody, ModalCloseButton, VStack, HStack, Text, Box, Spinner, useToast } from "@chakra-ui/react";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { FaQq } from "react-icons/fa6";
 import { LuCopy, LuExternalLink } from "react-icons/lu";
 import { useTranslation } from "react-i18next";
@@ -63,7 +64,7 @@ export function QqGroupModal({ isOpen, onClose, onJoin }: QqGroupModalProps) {
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="md" isCentered>
-      <ModalOverlay backdropFilter="blur(4px)" />
+      <BlurredModalOverlay />
       <ModalContent bg={modalBg} borderRadius="3xl" boxShadow="xl">
         <ModalHeader color={textColor} fontSize="lg">
           <HStack spacing={2}>

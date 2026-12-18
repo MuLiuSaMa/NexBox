@@ -1,10 +1,10 @@
 ﻿# ============================================================
 # NexBox MSIX 打包脚本
-# 用途：把 payload.zip（完整应用文件集）打包成可侧载测试的 MSIX
-# 流程：解包 payload -> 生成 AppxManifest + Assets + resources.pri -> makeappx -> 自签
-# 重新发布前：先跑 installer\pack-payload.ps1 重建 payload.zip，再跑本脚本
-# 商店（Store）提交必须用商店版构建：先跑 npm run tauri:build:store（隐藏全部第三方软件获取入口），
-# 再跑 installer\pack-payload.ps1 + 本脚本；普通安装版用 npm run tauri:build。
+# 用途：生成可侧载测试 / 提交商店的 MSIX
+# 推荐入口：npm run msix:store
+#   自动执行 Store release 构建 -> 直接 staging -> Assets/PRI/Manifest -> makeappx -> 自签，
+#   不再经过 payload.zip；旧流程仍可通过 installer\pack-payload.ps1 + 本脚本使用。
+# 普通安装版仍使用 npm run tauri:build。
 # ============================================================
 param(
     # 安装目录名由 Identity Name 决定：NexBox -> WindowsApps\NexBox_版本_x64_hash
@@ -15,6 +15,10 @@ param(
     [string]$CertPassword = "NexBoxTest",
     # 最小能力模式：去掉 unvirtualizedResources（用于排查商店预处理 5001）
     [switch]$MinimalCaps,
+    # 直接使用 src-tauri/target/release/nexbox.exe 及源码资源 staging（不读取 payload.zip）
+    [switch]$FromRelease,
+    # 先执行 npm run tauri:build:store 构建 Store release，再直接 staging
+    [switch]$BuildStore,
     # 最小诊断模式：只保留主程序 exe（零中文文件名/零托管 dll/零资源，用于二分定位 5001）
     [switch]$Diagnostic,
     # 诊断模式下额外保留的条目，逗号分隔字符串（如 "monitor,resources"），用于增量二分
@@ -24,11 +28,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Root = "D:\NexBox"
-$WorkDir = "$Root\msix"
-$Staging = "$WorkDir\staging"
-$PayloadZip = "$Root\installer\src-tauri\payload.zip"
-$IconsDir = "$Root\src-tauri\icons"
+$Root = Split-Path -Parent $PSScriptRoot
+$WorkDir = $PSScriptRoot
+$Staging = Join-Path $WorkDir "staging"
+$PayloadZip = Join-Path $Root "installer\src-tauri\payload.zip"
+$IconsDir = Join-Path $Root "src-tauri\icons"
 
 # --- SDK 工具定位 ---
 $kitsBin = "C:\Program Files (x86)\Windows Kits\10\bin"
@@ -48,13 +52,71 @@ while ($parts.Count -lt 4) { $parts += '0' }
 $Version = $parts -join '.'
 Write-Host "[2/6] 应用版本：$Version"
 
-# --- 解包 payload 到 staging ---
+if ($BuildStore) {
+    Write-Host "      正在构建 Store release（npm run tauri:build:store）..."
+    Push-Location $Root
+    try {
+        & npm run tauri:build:store
+        if ($LASTEXITCODE -ne 0) { throw "Store release 构建失败 (exit=$LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+    }
+}
+
+# --- 准备 staging：优先直接从 Store release 复制，兼容旧 payload.zip ---
 if (Test-Path $Staging) { Remove-Item $Staging -Recurse -Force }
 New-Item -ItemType Directory -Path $Staging -Force | Out-Null
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::ExtractToDirectory($PayloadZip, $Staging)
-# MSIX 由系统接管卸载，卸载器不进包
-Remove-Item "$Staging\Uninstnexbox.exe" -Force -ErrorAction SilentlyContinue
+$useReleaseStaging = $FromRelease -or $BuildStore
+if ($useReleaseStaging) {
+    $mainExe = Join-Path $Root "src-tauri\target\release\nexbox.exe"
+    if (-not (Test-Path $mainExe)) {
+        throw "未找到 Store release：$mainExe，请先运行 npm run tauri:build:store"
+    }
+    Copy-Item $mainExe (Join-Path $Staging "nexbox.exe") -Force
+
+    $resourceDirs = @(
+        @{ Source = "src-tauri\resources"; Target = "resources" },
+        @{ Source = "power-plans"; Target = "power-plans" },
+        @{ Source = "monitor\bin\Release\net48"; Target = "monitor" },
+        @{ Source = "aq_registry"; Target = "aq_registry" },
+        @{ Source = "aq_registry_restore"; Target = "aq_registry_restore" }
+    )
+    foreach ($item in $resourceDirs) {
+        $src = Join-Path $Root $item.Source
+        $dst = Join-Path $Staging $item.Target
+        if (-not (Test-Path $src)) {
+            Write-Warning "资源目录不存在，已跳过: $($item.Source)"
+            continue
+        }
+        New-Item -ItemType Directory -Path $dst -Force | Out-Null
+        Copy-Item (Join-Path $src "*") $dst -Recurse -Force
+    }
+
+    foreach ($file in @("nvidiaProfileInspector.exe", "nvidiaProfileInspector.exe.config", "Reference.xml", "PawnIO_setup.exe")) {
+        $src = Join-Path $Root $file
+        if (Test-Path $src) { Copy-Item $src (Join-Path $Staging $file) -Force }
+        else { Write-Warning "根目录资源不存在，已跳过: $file" }
+    }
+
+    $nvapiSrc = Join-Path $Root "R560-developer\amd64\nvapi64.lib"
+    if (Test-Path $nvapiSrc) {
+        $nvapiDir = Join-Path $Staging "R560-developer\amd64"
+        New-Item -ItemType Directory -Path $nvapiDir -Force | Out-Null
+        Copy-Item $nvapiSrc (Join-Path $nvapiDir "nvapi64.lib") -Force
+    } else {
+        Write-Warning "资源文件不存在，已跳过: R560-developer\amd64\nvapi64.lib"
+    }
+    $stagingSourceLabel = "Store release 直接 staging 完成"
+} else {
+    if (-not (Test-Path $PayloadZip)) {
+        throw "未找到 payload.zip，请先运行 installer\pack-payload.ps1，或使用 -BuildStore / -FromRelease"
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($PayloadZip, $Staging)
+    # MSIX 由系统接管卸载，卸载器不进包
+    Remove-Item (Join-Path $Staging "Uninstnexbox.exe") -Force -ErrorAction SilentlyContinue
+    $stagingSourceLabel = "payload 解包完成"
+}
 # 诊断模式：剥离一切除主程序外的内容（定位服务端 5001 是否由包内文件触发）
 if ($Diagnostic) {
     $tmpAll = "$WorkDir\staging_full"
@@ -74,10 +136,10 @@ foreach ($rm in ($RemoveFromStaging -split ',' | ForEach-Object { $_.Trim() } | 
     if (Test-Path $rp) { Remove-Item $rp -Recurse -Force; Write-Host "  [EXCLUDE] 已剔除: $rm" }
     else { Write-Host "  [WARN] 剔除目标不存在: $rm" }
 }
-Write-Host "[3/6] payload 解包完成：$((Get-ChildItem $Staging -Recurse -File | Measure-Object).Count) 个文件"
+Write-Host "[3/6] ${stagingSourceLabel}：$((Get-ChildItem $Staging -Recurse -File | Measure-Object).Count) 个文件"
 
 # --- Assets 图标 ---
-# Assets 完全由本脚本重建（payload.zip 中不含 Assets）。每次打包重建 staging，
+# Assets 完全由本脚本重建（Store release 直接 staging / payload.zip 都不含 Assets）。每次打包重建 staging，
 # 因此 unplated 变体必须在此处随包重新生成，不能只手工放进 staging。
 $Assets = "$Staging\Assets"
 New-Item -ItemType Directory -Path $Assets -Force | Out-Null

@@ -169,10 +169,7 @@ pub async fn get_performance_snapshot() -> PerformanceSnapshot {
     let (read_bps, write_bps) = crate::process_detail::system_io_totals();
     let (processes, threads, handles) = process_totals();
 
-    let mut sys = sysinfo::System::new();
-    sys.refresh_cpu();
-    let logical = sys.cpus().len() as u32;
-    let cores = sys.physical_core_count().unwrap_or(0) as u32;
+    let (cores, logical) = crate::hardware::sys_cpu_counts();
 
     let memory = match crate::optimization::get_detailed_memory_status().await {
         Ok(info) => MemoryPerf {

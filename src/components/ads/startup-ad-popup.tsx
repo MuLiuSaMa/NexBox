@@ -1,12 +1,12 @@
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   Box,
   Flex,
   IconButton,
   Spinner,
 } from "@chakra-ui/react";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { keyframes } from "@emotion/react";
 import { FaXmark } from "react-icons/fa6";
 import { useEffect, useRef, useState } from "react";
@@ -56,11 +56,11 @@ export function StartupAdModal({ ads }: { ads: SplashAd[] }) {
   const ad = ads[index];
   const { src, loading } = useAdImage(ad?.image);
 
-  if (!isOpen || ads.length === 0) return null;
+  if (ads.length === 0) return null;
 
   return (
     <Modal isOpen={isOpen} onClose={() => setIsOpen(false)} isCentered closeOnOverlayClick>
-      <ModalOverlay backdropFilter="blur(6px)" />
+      <BlurredModalOverlay />
       <ModalContent
         className="no-bounce"
         bg="transparent"

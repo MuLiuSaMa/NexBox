@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { HStack, VStack, Button, Text, IconButton, Tooltip, Avatar, Box, Badge, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Menu, MenuButton, MenuList, MenuItem, Spinner } from "@chakra-ui/react";
+import { HStack, VStack, Button, Text, IconButton, Tooltip, Avatar, Box, Badge, Modal, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Menu, MenuButton, MenuList, MenuItem, Spinner } from "@chakra-ui/react";
 import { QRCodeSVG } from "qrcode.react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import {
@@ -17,6 +17,7 @@ import { useThemeColor } from "@/contexts/theme-color-context";
 import type { MusicProvider } from "@/types/music";
 
 import { useColorValue } from "@/hooks/use-color-value";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 interface ProviderOption {
   id: MusicProvider;
   name: string;
@@ -202,7 +203,7 @@ export function MusicLoginSection() {
   // 平台选择 Modal (已登录/未登录共用)
   const platformModal = (
     <Modal isOpen={isSelecting} onClose={() => setIsSelecting(false)} isCentered>
-      <ModalOverlay />
+      <BlurredModalOverlay />
       <ModalContent bg={modalBg} border="1px solid" borderColor={modalBorder} maxW="400px" mx={4}>
         <ModalHeader fontSize="md" pb={2}>
           选择登录平台
@@ -276,7 +277,7 @@ export function MusicLoginSection() {
   // 汽水音乐扫码弹窗（官方 Passport Web 扫码，需汽水音乐 / 抖音 App 扫码确认）
   const qishuiQrModal = (
     <Modal isOpen={qishuiQrOpen} onClose={() => closeQishuiQr()} isCentered>
-      <ModalOverlay />
+      <BlurredModalOverlay />
       <ModalContent bg={modalBg} border="1px solid" borderColor={modalBorder} maxW="360px" mx={4}>
         <ModalHeader fontSize="md" pb={2}>
           汽水音乐扫码登录

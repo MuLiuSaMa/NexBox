@@ -2,20 +2,24 @@ use super::engine::{Cmd, Source};
 use super::{send, snapshot, PlayerSnapshot, TrackMeta};
 
 /// 播放本地文件（路径由前端传入，支持中文/空格）。
+/// `start_ms`：起始位置（毫秒），缺省为 0；自愈续播时用来从暂停点接着放。
 #[tauri::command]
-pub fn music_play_file(path: String, meta: TrackMeta) -> Result<(), String> {
+pub fn music_play_file(path: String, meta: TrackMeta, start_ms: Option<u64>) -> Result<(), String> {
     send(Cmd::Play {
         source: Source::File(path),
         meta,
+        start_ms: start_ms.unwrap_or(0),
     })
 }
 
 /// 播放在线音频（传本地代理 URL，Range/Referer 由代理负责）。
+/// `start_ms`：起始位置（毫秒），缺省为 0。
 #[tauri::command]
-pub fn music_play_url(url: String, meta: TrackMeta) -> Result<(), String> {
+pub fn music_play_url(url: String, meta: TrackMeta, start_ms: Option<u64>) -> Result<(), String> {
     send(Cmd::Play {
         source: Source::Url(url),
         meta,
+        start_ms: start_ms.unwrap_or(0),
     })
 }
 

@@ -10,13 +10,13 @@ import {
   Divider,
   useColorModeValue,
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
   ModalFooter,
   ModalCloseButton,
 } from "@chakra-ui/react";
+import { GlassModalOverlay } from "@/components/special/glass-modal";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -604,7 +604,7 @@ export function RemoteAccessDialog({ isOpen, onClose }: { isOpen: boolean; onClo
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="lg">
-      <ModalOverlay />
+      <GlassModalOverlay />
       <ModalContent bg={modalBg} color={contentColor} border="1px solid" borderColor={modalBorderColor} borderRadius="3xl">
         <ModalHeader>
           <HStack spacing={2}>

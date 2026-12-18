@@ -260,3 +260,30 @@ pub fn main_window_ready(app: tauri::AppHandle) {
     log::info!("[main-window] 前端已就绪，显示重建后的主窗口");
     finish_rebuild_show(&app);
 }
+
+/// 主窗口是否正在按需重建、等待前端挂载握手（此时窗口已建但不可见）
+pub fn is_rebuild_pending() -> bool {
+    REBUILD_PENDING.load(Ordering::SeqCst)
+}
+
+/// 丢弃当前主窗口（不保存位置、不触发「关闭→托盘」），用于开机自启离屏预热失败兜底：
+/// 预热窗口若 WebView2 没成功加载，留着它会让 show_main_window 只 show 出一扇
+/// 没有前端的空壳窗口，用户点托盘/任务栏/任务栏固定图标都打不开，只能杀进程重开。
+/// 丢弃后由 show_main_window 的按需重建链路重新冷建一扇能正常握手显示的主窗口。
+pub fn discard_main_window<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(win) = app.get_webview_window("main") else {
+        return false;
+    };
+    // 置位后 CloseRequested 闭包放行销毁（同 destroy_main_window 的销毁语义）
+    MAIN_BEING_DESTROYED.store(true, Ordering::SeqCst);
+    crate::emit_main_visibility(app, false);
+    // 媒体键子类化 / SMTC 会话都绑在主窗口 HWND 上，销毁前先摘掉；重建时各自会重绑
+    crate::media_keys::restore_main_subclass();
+    crate::smtc::smtc_clear();
+    let destroyed = win.destroy().is_ok();
+    if !destroyed {
+        MAIN_BEING_DESTROYED.store(false, Ordering::SeqCst);
+    }
+    log::info!("[main-window] 已丢弃预热主窗口 (ok={destroyed})，等待用户打开时按需重建");
+    destroyed
+}

@@ -14,8 +14,8 @@ import { openExternal, useQQGroups } from "@/hooks/use-qq-groups";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { store } from "@/lib/store";
 
-const FEEDBACK_URL = "https://nexbox.top/feedback";
-const DOCS_URL = "https://docs.nexbox.top";
+const FEEDBACK_URL = "https://nexbox.cn/feedback";
+const DOCS_URL = "https://docs.nexbox.cn";
 /** 本地兜底的 QQ 群图标 */
 
 

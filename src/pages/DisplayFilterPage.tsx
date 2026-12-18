@@ -23,9 +23,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogContent,
-  AlertDialogOverlay,
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalFooter,
@@ -40,6 +38,7 @@ import {
 } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { getBorderGlowStyle } from "@/hooks/use-glow-effect";
 import { ThemeSwitch } from "@/components/special/theme-switch";
 import { useBackground } from "@/contexts/background-context";
@@ -3364,7 +3363,7 @@ export default function DisplayFilterPage() {
     <Box pt={8}>
       {/* 已支持的游戏名单 */}
       <Modal isOpen={isGameFilterListOpen} onClose={() => setIsGameFilterListOpen(false)} scrollBehavior="inside">
-        <ModalOverlay />
+        <BlurredModalOverlay />
         <ModalContent bg={cardBg}>
           <ModalHeader color={textColor}>{t("displayFilter.gameFilterSupportedTitle")}</ModalHeader>
           <ModalCloseButton color={subTextColor} />
@@ -3389,7 +3388,7 @@ export default function DisplayFilterPage() {
 
       {/* Save Preset Dialog */}
       <Modal isOpen={showSavePresetDialog} onClose={() => setShowSavePresetDialog(false)}>
-        <ModalOverlay />
+        <BlurredModalOverlay />
         <ModalContent bg={cardBg}>
           <ModalHeader color={textColor}>{t("displayFilter.saveAsPreset")}</ModalHeader>
           <ModalCloseButton color={subTextColor} />
@@ -3430,24 +3429,23 @@ export default function DisplayFilterPage() {
         leastDestructiveRef={cancelDeleteRef}
         onClose={() => setDeleteUserPresetId(null)}
       >
-        <AlertDialogOverlay>
-          <AlertDialogContent>
-            <AlertDialogHeader fontSize="lg" fontWeight="bold">
-              {t("displayFilter.deletePreset")}
-            </AlertDialogHeader>
-            <AlertDialogBody>
-              {t("displayFilter.deletePresetConfirm")}
-            </AlertDialogBody>
-            <AlertDialogFooter>
-              <Button ref={cancelDeleteRef} onClick={() => setDeleteUserPresetId(null)}>
-                {t("displayFilter.cancel")}
-              </Button>
-              <Button colorScheme="red" onClick={handleDeleteUserPreset} ml={3} isLoading={isLoading}>
-                {t("displayFilter.delete")}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
+        <BlurredModalOverlay />
+        <AlertDialogContent>
+          <AlertDialogHeader fontSize="lg" fontWeight="bold">
+            {t("displayFilter.deletePreset")}
+          </AlertDialogHeader>
+          <AlertDialogBody>
+            {t("displayFilter.deletePresetConfirm")}
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button ref={cancelDeleteRef} onClick={() => setDeleteUserPresetId(null)}>
+              {t("displayFilter.cancel")}
+            </Button>
+            <Button colorScheme="red" onClick={handleDeleteUserPreset} ml={3} isLoading={isLoading}>
+              {t("displayFilter.delete")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       </AlertDialog>
 
       {/* Delete ICC Confirmation Dialog */}
@@ -3456,24 +3454,23 @@ export default function DisplayFilterPage() {
         leastDestructiveRef={cancelDeleteRef}
         onClose={() => setDeleteIccId(null)}
       >
-        <AlertDialogOverlay>
-          <AlertDialogContent>
-            <AlertDialogHeader fontSize="lg" fontWeight="bold">
-              {t("displayFilter.deleteIcc")}
-            </AlertDialogHeader>
-            <AlertDialogBody>
-              {t("displayFilter.deleteIccConfirm")}
-            </AlertDialogBody>
-            <AlertDialogFooter>
-              <Button ref={cancelDeleteRef} onClick={() => setDeleteIccId(null)}>
-                {t("displayFilter.cancel")}
-              </Button>
-              <Button colorScheme="red" onClick={handleDeleteIcc} ml={3} isLoading={isLoading}>
-                {t("displayFilter.delete")}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
+        <BlurredModalOverlay />
+        <AlertDialogContent>
+          <AlertDialogHeader fontSize="lg" fontWeight="bold">
+            {t("displayFilter.deleteIcc")}
+          </AlertDialogHeader>
+          <AlertDialogBody>
+            {t("displayFilter.deleteIccConfirm")}
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button ref={cancelDeleteRef} onClick={() => setDeleteIccId(null)}>
+              {t("displayFilter.cancel")}
+            </Button>
+            <Button colorScheme="red" onClick={handleDeleteIcc} ml={3} isLoading={isLoading}>
+              {t("displayFilter.delete")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       </AlertDialog>
       {header}
       {liquidGlassEnabled ? (

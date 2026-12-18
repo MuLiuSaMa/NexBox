@@ -1,6 +1,6 @@
 {
   "name": "nexbox",
-  "version": "10.8.4",
+  "version": "10.9.4",
   "private": true,
   "type": "module",
   "license": "GPL-3.0",
@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "node scripts/build.mjs",
     "build:store": "node scripts/build.mjs store",
+    "clean:debug": "node scripts/clean-build.mjs",
+    "clean:all": "node scripts/clean-build.mjs --all",
     "typecheck": "tsc -p tsconfig.json",
     "preview": "vite preview",
     "lint": "eslint .",
@@ -17,6 +19,7 @@
     "tauri:build": "tauri build",
     "tauri:build:store": "tauri build --config src-tauri/tauri.store.conf.json",
     "msix": "powershell -NoProfile -ExecutionPolicy Bypass -File msix/build-msix.ps1",
+    "msix:store": "powershell -NoProfile -ExecutionPolicy Bypass -File msix/build-msix.ps1 -BuildStore -MinimalCaps",
     "msix:install": "powershell -NoProfile -ExecutionPolicy Bypass -File msix/install-msix.ps1",
     "prepare": "husky"
   },

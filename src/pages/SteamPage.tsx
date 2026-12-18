@@ -20,7 +20,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogContent,
-  AlertDialogOverlay,
   useDisclosure,
   Menu,
   MenuButton,
@@ -37,6 +36,7 @@ import { useState, useEffect, useMemo, useCallback, useRef, memo, useDeferredVal
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import {
   LuSearch,
   LuRefreshCw,
@@ -1495,24 +1495,23 @@ export default function SteamPage() {
         leastDestructiveRef={cancelRef}
         onClose={onUninstallClose}
       >
-        <AlertDialogOverlay>
-          <AlertDialogContent bg={cardBg} borderColor={borderColor}>
-            <AlertDialogHeader fontSize="lg" fontWeight="bold" color={textColor}>
-              {t("steam.uninstallTitle")}
-            </AlertDialogHeader>
-            <AlertDialogBody color={subTextColor}>
-              {t("steam.uninstallConfirm", { name: uninstallTarget?.name })}
-            </AlertDialogBody>
-            <AlertDialogFooter>
-              <Button ref={cancelRef} onClick={onUninstallClose}>
-                {t("steam.cancel")}
-              </Button>
-              <Button colorScheme="red" onClick={handleUninstall} ml={3}>
-                {t("steam.confirmUninstall")}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
+        <BlurredModalOverlay />
+        <AlertDialogContent bg={cardBg} borderColor={borderColor}>
+          <AlertDialogHeader fontSize="lg" fontWeight="bold" color={textColor}>
+            {t("steam.uninstallTitle")}
+          </AlertDialogHeader>
+          <AlertDialogBody color={subTextColor}>
+            {t("steam.uninstallConfirm", { name: uninstallTarget?.name })}
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button ref={cancelRef} onClick={onUninstallClose}>
+              {t("steam.cancel")}
+            </Button>
+            <Button colorScheme="red" onClick={handleUninstall} ml={3}>
+              {t("steam.confirmUninstall")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       </AlertDialog>
 
       {/* 删除账户确认弹窗 */}
@@ -1521,26 +1520,25 @@ export default function SteamPage() {
         leastDestructiveRef={cancelRef}
         onClose={onDeleteClose}
       >
-        <AlertDialogOverlay>
-          <AlertDialogContent bg={cardBg} borderColor={borderColor}>
-            <AlertDialogHeader fontSize="lg" fontWeight="bold" color={textColor}>
-              {t("steam.deleteAccountTitle")}
-            </AlertDialogHeader>
-            <AlertDialogBody color={subTextColor}>
-              {t("steam.deleteAccountConfirm", {
-                name: deleteTarget?.account_name || deleteTarget?.persona_name || deleteTarget?.steam_id64,
-              })}
-            </AlertDialogBody>
-            <AlertDialogFooter>
-              <Button ref={cancelRef} onClick={onDeleteClose}>
-                {t("steam.cancel")}
-              </Button>
-              <Button colorScheme="red" onClick={handleDeleteAccount} ml={3}>
-                {t("steam.deleteAccount")}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
+        <BlurredModalOverlay />
+        <AlertDialogContent bg={cardBg} borderColor={borderColor}>
+          <AlertDialogHeader fontSize="lg" fontWeight="bold" color={textColor}>
+            {t("steam.deleteAccountTitle")}
+          </AlertDialogHeader>
+          <AlertDialogBody color={subTextColor}>
+            {t("steam.deleteAccountConfirm", {
+              name: deleteTarget?.account_name || deleteTarget?.persona_name || deleteTarget?.steam_id64,
+            })}
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button ref={cancelRef} onClick={onDeleteClose}>
+              {t("steam.cancel")}
+            </Button>
+            <Button colorScheme="red" onClick={handleDeleteAccount} ml={3}>
+              {t("steam.deleteAccount")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       </AlertDialog>
     </Box>
   );

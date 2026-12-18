@@ -5,7 +5,6 @@ import {
   Icon,
   IconButton,
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalCloseButton,
@@ -37,6 +36,7 @@ import { useTranslation } from "react-i18next";
 import { useBackground } from "@/contexts/background-context";
 import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { getBorderGlowStyle } from "@/hooks/use-glow-effect";
 import { searchIndex, type SearchItem } from "@/config/search-index";
 import { store } from "@/lib/store";
@@ -159,7 +159,7 @@ function AddToolModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="xl" scrollBehavior="inside">
-      <ModalOverlay />
+      <BlurredModalOverlay />
       <ModalContent bg={modalBg} borderColor={borderColor} borderRadius="3xl" maxH="70vh">
         <ModalHeader color={textColor} fontSize="md">
           {t("customPage.addTool")}

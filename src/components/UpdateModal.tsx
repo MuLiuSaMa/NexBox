@@ -2,7 +2,6 @@
 
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalCloseButton,
@@ -15,6 +14,7 @@ import {
   HStack,
   Box,
 } from "@chakra-ui/react";
+import { GlassModalOverlay } from "@/components/special/glass-modal";
 import { useTranslation } from "react-i18next";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
 import { useUpdate } from "@/contexts/update-context";
@@ -49,7 +49,7 @@ export function UpdateModal() {
 
   return (
     <Modal isOpen={isModalOpen} onClose={closeModal} isCentered closeOnOverlayClick>
-      <ModalOverlay />
+      <GlassModalOverlay />
       <ModalContent bg={modalBg} borderColor={modalBorderColor} borderRadius="3xl">
         <ModalHeader color={labelColor}>
           {t("settings.aboutSettings.updateModal.title")}

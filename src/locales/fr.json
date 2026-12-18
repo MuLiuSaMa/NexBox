@@ -1342,7 +1342,7 @@
   },
   "mood": {
     "title": "Humeur",
-    "connecting": "Connexion à www.nexbox.top/love ..."
+    "connecting": "Connexion à www.nexbox.cn/love ..."
   },
   "builtinTools": {
     "title": "Outils intégrés",
@@ -1721,6 +1721,7 @@
       "closeBehavior": "Comportement de fermeture",
       "closeBehaviorLabel": "Lors du clic sur fermer",
       "closeBehaviorDesc": "Choisir l'action lors du clic sur le bouton fermer",
+      "askEveryTime": "Demander à chaque fois",
       "closeDirectly": "Fermer directement",
       "minimizeToTray": "Minimiser dans la barre",
       "navPositionLabel": "Position de navigation",
@@ -1933,9 +1934,10 @@
     "warningDesc": "Cette opération désactive d'abord tous les pilotes graphiques, puis les réactive automatiquement. L'écran deviendra noir pendant quelques secondes. Assurez-vous qu'aucune tâche importante (comme un jeu ou l'édition de fichiers) n'est en cours. Si la réactivation échoue, vous devrez peut-être redémarrer l'ordinateur pour rétablir l'affichage. Des privilèges administrateur sont requis."
   },
   "closeDialog": {
-    "title": "Confirmation de fermeture",
-    "message": "Comment souhaitez-vous fermer l'application ?",
-    "closeApp": "Fermer l'application",
+    "title": "Que doit faire NexBox lorsque vous fermez la fenêtre ?",
+    "message": "NexBox continuera de s'exécuter en arrière-plan. Vous pourrez le rouvrir depuis la barre d'état système.",
+    "cancel": "Annuler",
+    "closeApp": "Fermer maintenant",
     "minimizeToTray": "Minimiser dans la barre",
     "dontAskAgain": "Ne plus demander"
   },

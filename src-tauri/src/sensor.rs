@@ -30,6 +30,10 @@ pub struct SensorsResponse {
     pub sensors: Vec<SensorReading>,
 }
 
+pub(crate) fn is_plausible_temperature(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && value <= 150.0
+}
+
 /// 修正 LHML 在 SVI3 平台（AMD Zen4/Zen5，如 Ryzen 7 8840HS）上 CPU VID 取值错误的问题。
 ///
 /// 成因：`Amd17Cpu.cs` 的每核电压固定按 SVI2 公式算 `Vcore = 1.550 - 0.00625 × CurCpuVid`，
@@ -319,7 +323,11 @@ pub async fn get_lhm_cpu_status() -> Result<(Option<u16>, Option<f64>), String> 
                     && (s.name == "Core (Tctl/Tdie)" || s.name == "CPU Package"
                         || s.name == "Tctl" || s.name == "Core"
                         || s.name == "CPU" || s.name == "CPU Core"
-                        || s.name == "CPU Temperature")
+                        || s.name == "CPU Temperature"
+                        || s.name == "EC CPU Temperature"
+                        || s.name == "AMD PMLog CPU Temperature"
+                        || s.name == "Thermal Zone Temperature")
+                    && is_plausible_temperature(s.value)
                     && temp.is_none() {
                         temp = Some(s.value);
                     }
@@ -364,7 +372,11 @@ pub async fn get_lhm_gpu_status() -> Result<Vec<(Option<f64>, Option<u32>)>, Str
                 }
                 let temp = response.sensors.iter()
                     .filter(|s| s.hardware_type == *hw_type && s.sensor_type == "Temperature"
-                        && (s.name == "GPU Core" || s.name == "GPU" || s.name == "Core" || s.name == "GPU Temperature"))
+                        && is_plausible_temperature(s.value)
+                        && (s.name == "GPU Core" || s.name == "GPU" || s.name == "Core"
+                            || s.name == "GPU Temperature"
+                            || s.name == "EC GPU Temperature"
+                            || s.name == "AMD PMLog GPU Temperature"))
                     .map(|s| s.value)
                     .next();
                 let usage = response.sensors.iter()

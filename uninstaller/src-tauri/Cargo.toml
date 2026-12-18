@@ -5,6 +5,21 @@ description = "NexBox Uninstaller"
 authors = ["MuLiu"]
 edition = "2021"
 
+[profile.release]
+opt-level = 2
+lto = false
+codegen-units = 16
+debug = false
+strip = true
+incremental = false
+
+[profile.dev]
+debug = 1
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
+
 [lib]
 name = "uninstnexbox_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

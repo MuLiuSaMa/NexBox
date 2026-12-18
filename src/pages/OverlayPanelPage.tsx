@@ -18,7 +18,6 @@ import {
   TabPanels,
   TabPanel,
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalFooter,
@@ -36,6 +35,7 @@ import { Eye, EyeOff, Trash2, Plus, Move, RotateCcw} from "lucide-react";
 
 import { PageHeader } from "@/components/special/page-header";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { useBackground } from "@/contexts/background-context";
 import { useAppStartup } from "@/contexts/app-startup-context";
 import { CustomSelect } from "@/components/special/custom-select";
@@ -1027,7 +1027,7 @@ export default function OverlayPanelPage() {
 
       {/* 三角洲密码地图选择弹窗 */}
       <Modal isOpen={isMapSettingsOpen} onClose={onMapSettingsClose} isCentered>
-        <ModalOverlay />
+        <BlurredModalOverlay />
         <ModalContent>
           <ModalHeader>选择显示的地图</ModalHeader>
           <ModalCloseButton />

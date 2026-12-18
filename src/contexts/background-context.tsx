@@ -39,6 +39,8 @@ export const DEFAULT_BACKGROUND_ADJUSTMENTS: BackgroundAdjustments = {
   saturation: 100,
 };
 
+export const DEFAULT_LIQUID_GLASS_BLUR = 5;
+
 export const BACKGROUND_ADJUSTMENT_RANGES: Record<keyof BackgroundAdjustments, { min: number; max: number }> = {
   opacity: { min: 0, max: 100 },
   brightness: { min: 0, max: 200 },
@@ -117,7 +119,7 @@ const BackgroundContext = createContext<BackgroundContextType>({
   activeBgIndex: 0,
   dynamicBgVideo: null,
   liquidGlassEnabled: false,
-  liquidGlassBlur: 10,
+  liquidGlassBlur: DEFAULT_LIQUID_GLASS_BLUR,
   islandLiquidGlassEnabled: false,
   islandGlassMode: "real",
   backgroundBlur: 0,
@@ -174,7 +176,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const [activeBgIndex, setActiveBgIndex] = useState(0);
   const [dynamicBgVideo, setDynamicBgVideo] = useState<string | null>(null);
   const [liquidGlassEnabled, setLiquidGlassEnabled] = useState(false);
-  const [liquidGlassBlur, setLiquidGlassBlur] = useState(10);
+  const [liquidGlassBlur, setLiquidGlassBlur] = useState(DEFAULT_LIQUID_GLASS_BLUR);
   const [islandLiquidGlassEnabled, setIslandLiquidGlassEnabled] = useState(false);
   const [islandGlassMode, setIslandGlassMode] = useState<IslandGlassMode>("real");
   const [backgroundBlur, setBackgroundBlur] = useState(0);
@@ -208,7 +210,39 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     root.style.setProperty("--nexbox-tooltip-fg", fg);
     root.style.setProperty("--nexbox-tooltip-border", border);
     root.style.setProperty("--nexbox-tooltip-blur", glass ? "blur(12px) saturate(1.4)" : "none");
-  }, [liquidGlassEnabled, colorMode]);
+    root.style.setProperty(
+      "--nexbox-modal-backdrop-blur",
+      `blur(${glass ? liquidGlassBlur : 10}px) saturate(1.15)`
+    );
+    const dropdownBlur = glass ? Math.max(liquidGlassBlur, 14) : 14;
+    root.style.setProperty(
+      "--nexbox-dropdown-bg",
+      isDark ? "rgba(24,24,28,0.72)" : "rgba(255,255,255,0.72)"
+    );
+    root.style.setProperty(
+      "--nexbox-dropdown-border",
+      isDark ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.72)"
+    );
+    root.style.setProperty(
+      "--nexbox-dropdown-blur",
+      `blur(${dropdownBlur}px) saturate(1.25)`
+    );
+    root.style.setProperty(
+      "--nexbox-dropdown-shadow",
+      isDark
+        ? "0 18px 48px rgba(0,0,0,0.42)"
+        : "0 18px 48px rgba(15,23,42,0.16)"
+    );
+    root.style.setProperty(
+      "--nexbox-dropdown-arrow-bg",
+      isDark ? "rgba(24,24,28,0.9)" : "rgba(255,255,255,0.9)"
+    );
+    root.style.setProperty(
+      "--nexbox-dropdown-item-hover",
+      isDark ? "rgba(255,255,255,0.1)" : "rgba(15,23,42,0.06)"
+    );
+    root.toggleAttribute("data-liquid-glass", glass);
+  }, [liquidGlassEnabled, liquidGlassBlur, colorMode]);
 
   useEffect(() => {
     async function loadSettings() {

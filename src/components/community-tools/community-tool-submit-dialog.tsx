@@ -1,6 +1,5 @@
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
@@ -11,7 +10,6 @@ import {
   HStack,
   Text,
   Input,
-  Select,
   Box,
   Progress,
   FormControl,
@@ -19,6 +17,7 @@ import {
   useColorModeValue,
   Icon,
 } from "@chakra-ui/react";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Upload, Link2, Wrench } from "lucide-react";
@@ -168,7 +167,7 @@ export function CommunityToolSubmitDialog({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered scrollBehavior="inside" size="xl">
-      <ModalOverlay backdropFilter="blur(4px)" />
+      <BlurredModalOverlay />
       <ModalContent bg={useColorModeValue("white", "#000000")}>
         <ModalHeader color={titleColor}>{t("tools.community.submitTitle")}</ModalHeader>
         <ModalCloseButton isDisabled={submitting} />
@@ -211,18 +210,15 @@ export function CommunityToolSubmitDialog({
                   {zipPath ? zipPath.split(/[\\/]/).pop() : t("tools.community.pickZip")}
                 </Button>
                 {exes.length > 0 && (
-                  <Select
-                    mt={2}
-                    value={launchTarget}
-                    onChange={(e) => setLaunchTarget(e.target.value)}
-                    placeholder={t("tools.community.chooseLaunch")}
-                  >
-                    {exes.map((exe) => (
-                      <option key={exe} value={exe}>
-                        {exe}
-                      </option>
-                    ))}
-                  </Select>
+                  <Box mt={2}>
+                    <CustomSelect
+                      value={launchTarget}
+                      onChange={setLaunchTarget}
+                      options={exes.map((exe) => ({ value: exe, label: exe }))}
+                      placeholder={t("tools.community.chooseLaunch")}
+                      width="100%"
+                    />
+                  </Box>
                 )}
               </FormControl>
             ) : (

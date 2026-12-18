@@ -1739,7 +1739,7 @@
   },
   "mood": {
     "title": "Mood",
-    "connecting": "Connecting to www.nexbox.top/love ..."
+    "connecting": "Connecting to www.nexbox.cn/love ..."
   },
   "builtinTools": {
     "title": "Built-in Tools",
@@ -2339,6 +2339,7 @@
       "closeBehavior": "Close Behavior",
       "closeBehaviorLabel": "When clicking close button",
       "closeBehaviorDesc": "Choose what happens when clicking the close button",
+      "askEveryTime": "Ask Every Time",
       "closeDirectly": "Close Directly",
       "minimizeToTray": "Minimize to Tray",
       "navPositionLabel": "Navigation Position",
@@ -2574,8 +2575,6 @@
       "disableDiagAutoLoggerDesc": "Disable the Diagtrack AutoLogger session to stop telemetry trace writes.",
       "disableWifiSense": "Disable Wi-Fi Sense",
       "disableWifiSenseDesc": "Disable Wi-Fi Sense auto-connect behavior.",
-      "lockTcpAutoTuning": "Disable TCP auto-tuning",
-      "lockTcpAutoTuningDesc": "Lock TCP receive window auto-tuning to disabled. Reboot required.",
       "disableECN": "Disable ECN",
       "disableECNDesc": "Disable Explicit Congestion Notification. Reboot required.",
       "disableRSC": "Disable RSC",
@@ -3239,9 +3238,10 @@
     }
   },
   "closeDialog": {
-    "title": "Close Confirmation",
-    "message": "How would you like to close the app?",
-    "closeApp": "Close App",
+    "title": "How should NexBox behave when closing the window?",
+    "message": "NexBox will keep running in the background. You can reopen it from the system tray.",
+    "cancel": "Cancel",
+    "closeApp": "Close Now",
     "minimizeToTray": "Minimize to Tray",
     "dontAskAgain": "Don't ask again"
   },
@@ -3600,8 +3600,6 @@
     "tabAiTools": "AI Tool Cleanup",
     "cleanableSize": "Cleanable",
     "adminSizeNote": "{{size}} more requires administrator rights",
-    "dedupNote": "{{count}} items ({{size}}) overlapping other categories were excluded to avoid double counting",
-    "sizeNote": "Sizes are logical file sizes; NTFS compression or sparse files may occupy a different amount on disk.",
     "junkFailedDetailButton": "Show failure reasons",
     "junkFailedDetailTitle": "{{count}} files could not be removed",
     "junkFailedMore": "Showing the first {{count}} only",

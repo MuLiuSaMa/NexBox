@@ -1,6 +1,5 @@
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
@@ -12,6 +11,7 @@ import {
   useColorModeValue,
   
 } from "@chakra-ui/react";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { useTranslation } from "react-i18next";
 import type { ElementType } from "react";
 
@@ -53,7 +53,7 @@ export default function HardwareDetailModal({
 }: HardwareDetailModalProps) {
   const { t } = useTranslation();
 
-  const overlayBg = useColorModeValue("blackAlpha.600", "blackAlpha.700");
+  const overlayBg = useColorModeValue("rgba(0, 0, 0, 0.48)", "rgba(0, 0, 0, 0.64)");
   const contentBg = useColorModeValue("white", "#1a1a1a");
   const borderColor = useColorModeValue("gray.200", "#2a2a2a");
   const labelColor = useColorModeValue("gray.500", "#ffffff");
@@ -76,7 +76,7 @@ export default function HardwareDetailModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="md" isCentered>
-      <ModalOverlay bg={overlayBg} backdropFilter="blur(4px)" />
+      <BlurredModalOverlay overlayColor={overlayBg} />
       <ModalContent
         bg={contentBg}
         border="1px solid"

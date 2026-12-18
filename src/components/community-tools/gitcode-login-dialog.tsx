@@ -1,6 +1,5 @@
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
@@ -15,6 +14,7 @@ import {
   useColorModeValue,
   Icon,
 } from "@chakra-ui/react";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { useTranslation } from "react-i18next";
 import { LogIn, LogOut } from "lucide-react";
 import { useThemeColor } from "@/contexts/theme-color-context";
@@ -49,7 +49,7 @@ export function GitCodeLoginDialog({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered>
-      <ModalOverlay backdropFilter="blur(4px)" />
+      <BlurredModalOverlay />
       <ModalContent bg={useColorModeValue("white", "#000000")}>
         <ModalHeader color={titleColor}>{t("tools.community.loginTitle")}</ModalHeader>
         <ModalCloseButton />

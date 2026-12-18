@@ -19,7 +19,7 @@ import {
 } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useThemeColor } from "@/contexts/theme-color-context";
-import { hexToRgba } from "@/lib/color-utils";
+import { getContrastColor, hexToHsv, hexToRgba, hsvToHex } from "@/lib/color-utils";
 import {
   AlertTriangle,
   Cpu,
@@ -104,7 +104,7 @@ export default function CpuIsolationPanel({
 }: CpuIsolationPanelProps) {
   const { t } = useTranslation();
   const toast = useDynamicIsland("cpu");
-  const { getActiveColor } = useThemeColor();
+  const { getActiveColor, getContrastTextColor } = useThemeColor();
 
   const headingColor = useColorModeValue("gray.900", "#ffffff");
   const cardBg = useColorModeValue("white", "#111111");
@@ -118,10 +118,16 @@ export default function CpuIsolationPanel({
 
   const primaryColor = getActiveColor();
   const themeColorHex = primaryColor || "#98DDD0";
+  const contrastText = getContrastTextColor();
   const themeColorRgba = (opacity: number) => hexToRgba(themeColorHex, opacity);
-  const eCoreColor = "#F6AD55";
-  // 隔离操作使用琥珀/红色系，与「分配」的主题色形成语义区分
-  const isoColor = "#DD6B20";
+  const eCoreColor = useMemo(() => {
+    const { h, s, v } = hexToHsv(themeColorHex);
+    if (s < 8) return themeColorHex;
+    return hsvToHex(h, Math.min(100, Math.max(44, s * 1.35)), Math.max(46, v * 0.78));
+  }, [themeColorHex]);
+  const eCoreContrast = getContrastColor(eCoreColor);
+  // 隔离操作跟随主题色，E 核使用同色系深一档的变体保持区分
+  const isoColor = themeColorHex;
   const isoColorRgba = useCallback((opacity: number) => hexToRgba(isoColor, opacity), [isoColor]);
 
   const isoCheckboxSx = useMemo(
@@ -131,6 +137,7 @@ export default function CpuIsolationPanel({
         "&[data-checked]": {
           bg: isoColor,
           borderColor: isoColor,
+          color: contrastText,
         },
       },
       _hover: {
@@ -144,7 +151,7 @@ export default function CpuIsolationPanel({
         },
       },
     }),
-    [cardBorder, isoColor, isoColorRgba],
+    [cardBorder, isoColor, isoColorRgba, contrastText],
   );
 
   const eCoreCheckboxSx = useMemo(
@@ -154,6 +161,7 @@ export default function CpuIsolationPanel({
         "&[data-checked]": {
           bg: eCoreColor,
           borderColor: eCoreColor,
+          color: eCoreContrast,
         },
       },
       _hover: {
@@ -167,7 +175,7 @@ export default function CpuIsolationPanel({
         },
       },
     }),
-    [cardBorder, eCoreColor],
+    [cardBorder, eCoreColor, eCoreContrast],
   );
 
   // ── State ────────────────────────────────────────────────
@@ -655,7 +663,7 @@ export default function CpuIsolationPanel({
                     size="sm"
                     variant={isolationPreset === "allPCores" ? "solid" : "outline"}
                     bg={isolationPreset === "allPCores" ? isoColor : "transparent"}
-                    color={isolationPreset === "allPCores" ? "#ffffff" : textColor}
+                    color={isolationPreset === "allPCores" ? contrastText : textColor}
                     borderColor={isoColor}
                     onClick={() => applyPreset("allPCores")}
                     borderRadius="full"
@@ -667,7 +675,7 @@ export default function CpuIsolationPanel({
                     size="sm"
                     variant={isolationPreset === "allECores" ? "solid" : "outline"}
                     bg={isolationPreset === "allECores" ? eCoreColor : "transparent"}
-                    color={isolationPreset === "allECores" ? "#1a1a1a" : textColor}
+                    color={isolationPreset === "allECores" ? eCoreContrast : textColor}
                     borderColor={eCoreColor}
                     onClick={() => applyPreset("allECores")}
                     borderRadius="full"
@@ -681,7 +689,7 @@ export default function CpuIsolationPanel({
                 size="sm"
                 variant={isolationPreset === "allCores" ? "solid" : "outline"}
                 bg={isolationPreset === "allCores" ? isoColor : "transparent"}
-                color={isolationPreset === "allCores" ? "#ffffff" : textColor}
+                color={isolationPreset === "allCores" ? contrastText : textColor}
                 borderColor={isoColor}
                 onClick={() => applyPreset("allCores")}
                 borderRadius="full"
@@ -707,7 +715,6 @@ export default function CpuIsolationPanel({
                             key={lp}
                             isChecked={isolatedCores.has(lp)}
                             onChange={() => handleToggleCore(lp)}
-                            size="md"
                             sx={isoCheckboxSx}
                           >
                             <Text color={textColor} fontSize="sm">CPU{lp}</Text>
@@ -736,7 +743,6 @@ export default function CpuIsolationPanel({
                             key={lp}
                             isChecked={isolatedCores.has(lp)}
                             onChange={() => handleToggleCore(lp)}
-                            size="md"
                             sx={eCoreCheckboxSx}
                           >
                             <Text color={textColor} fontSize="sm">CPU{lp}</Text>
@@ -765,7 +771,6 @@ export default function CpuIsolationPanel({
                             key={lp}
                             isChecked={isolatedCores.has(lp)}
                             onChange={() => handleToggleCore(lp)}
-                            size="md"
                             sx={isoCheckboxSx}
                           >
                             <Text color={textColor} fontSize="sm">CPU{lp}</Text>
@@ -801,7 +806,7 @@ export default function CpuIsolationPanel({
       <HStack spacing={4} w="full">
         <Button
           bg={isoColor}
-          color="#ffffff"
+          color={contrastText}
           size="lg"
           flex={1}
           onClick={handleApply}
@@ -897,7 +902,7 @@ export default function CpuIsolationPanel({
               loadingText={t("optimization.cpuScheduler.saving")}
               leftIcon={<Save size={18} />}
               bg={isoColor}
-              color="#ffffff"
+              color={contrastText}
               borderRadius="xl"
               fontWeight="600"
               _hover={{ bg: hexToRgba(isoColor, 0.85) }}
@@ -909,8 +914,12 @@ export default function CpuIsolationPanel({
             <Switch
               isChecked={autoApply}
               onChange={(e) => setAutoApply(e.target.checked)}
-              colorScheme="orange"
               size="md"
+              sx={{
+                "& .chakra-switch__track[data-checked]": {
+                  bg: isoColor,
+                },
+              }}
             />
             <Text color={textColor} fontSize="sm">{t(`${k}.autoApply`)}</Text>
             <Text color={subTextColor} fontSize="xs">{t(`${k}.autoApplyHint`)}</Text>

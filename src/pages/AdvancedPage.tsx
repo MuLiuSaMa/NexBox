@@ -11,7 +11,6 @@ import {
   useColorModeValue,
   useDisclosure,
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalCloseButton,
@@ -26,6 +25,7 @@ import { useTranslation } from "react-i18next";
 import { useDynamicIsland, setIslandExternalRequested } from "@/components/ui/dynamic-island";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { ThemeSwitch } from "@/components/special/theme-switch";
 import { PawnioInstallModal } from "@/components/PawnioInstallModal";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
@@ -600,7 +600,7 @@ export default function AdvancedPage() {
 
       {/* 清除数据确认框 */}
       <Modal isOpen={isClearDataConfirmOpen} onClose={onClearDataConfirmClose} isCentered>
-        <ModalOverlay />
+        <BlurredModalOverlay />
         <ModalContent bg={useColorModeValue("white", "gray.800")}>
           <ModalHeader color={labelColor}>{t("settings.advanced.clearDataConfirmTitle", "确认清除数据")}</ModalHeader>
           <ModalCloseButton color={subLabelColor} />
@@ -622,7 +622,7 @@ export default function AdvancedPage() {
 
       {/* 添加游戏编辑框 */}
       <Modal isOpen={editGame !== null} onClose={() => setEditGame(null)} isCentered>
-        <ModalOverlay />
+        <BlurredModalOverlay />
         <ModalContent bg={useColorModeValue("white", "gray.800")}>
           <ModalHeader color={labelColor}>{t("settings.advanced.addGame", "添加游戏")}</ModalHeader>
           <ModalCloseButton color={subLabelColor} />

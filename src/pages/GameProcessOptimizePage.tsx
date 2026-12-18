@@ -1,4 +1,5 @@
-import { Box, Text, VStack, HStack, Button, SimpleGrid, Badge, IconButton, Switch, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, ModalFooter, Checkbox, useDisclosure, Tooltip, Input, InputGroup, InputLeftElement } from "@chakra-ui/react";
+import { Box, Text, VStack, HStack, Button, SimpleGrid, Badge, IconButton, Switch, Modal, ModalContent, ModalHeader, ModalCloseButton, ModalBody, ModalFooter, Checkbox, useDisclosure, Tooltip, Input, InputGroup, InputLeftElement } from "@chakra-ui/react";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useProcessIcons } from "@/hooks/use-process-icons";
 import { useState, useCallback, useEffect, useRef } from "react";
@@ -170,7 +171,7 @@ function CoreSelectionModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="md">
-      <ModalOverlay backdropFilter="blur(4px)" />
+      <BlurredModalOverlay />
       <ModalContent bg={modalBg} borderColor={borderColor} borderRadius="3xl">
         <ModalHeader color={headingColor}>
           {t("gameProcessOptimize.affinitySettings.title")}
@@ -208,7 +209,6 @@ function CoreSelectionModal({
                     key={i}
                     isChecked={selectedCores.includes(i)}
                     onChange={() => handleToggle(i)}
-                    size="sm"
                     sx={{
                       "& .chakra-checkbox__control": {
                         borderColor: getActiveColor(),
@@ -283,7 +283,7 @@ function ProcessPickerModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="lg">
-      <ModalOverlay backdropFilter="blur(4px)" />
+      <BlurredModalOverlay />
       <ModalContent bg={modalBg} borderColor={borderColor} borderRadius="3xl" maxH="70vh">
         <ModalHeader color={headingColor}>
           {t("gameProcessOptimize.fromProcess")}
@@ -400,7 +400,7 @@ function FilterPickerModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="lg">
-      <ModalOverlay backdropFilter="blur(4px)" />
+      <BlurredModalOverlay />
       <ModalContent bg={modalBg} borderColor={borderColor} borderRadius="3xl" maxH="70vh">
         <ModalHeader color={headingColor}>
           {t("gameProcessOptimize.fromFilterList")}

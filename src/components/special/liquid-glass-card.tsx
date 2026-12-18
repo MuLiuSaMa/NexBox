@@ -14,6 +14,8 @@ interface LiquidGlassCardProps extends BoxProps {
   whiteBorder?: boolean;
   /** 是否显示玻璃边框辉光（白边），默认 true */
   glow?: boolean;
+  /** 关闭卡片自身的 backdrop-filter，交由外层动画层统一提供模糊 */
+  disableBackdropFilter?: boolean;
 }
 
 export function LiquidGlassCard({
@@ -23,6 +25,7 @@ export function LiquidGlassCard({
   forceGlass = false,
   whiteBorder = false,
   glow = true,
+  disableBackdropFilter = false,
   ...props
 }: LiquidGlassCardProps) {
   const { liquidGlassEnabled, liquidGlassBlur } = useBackground();
@@ -57,9 +60,9 @@ export function LiquidGlassCard({
 
   // 卡片主体：零滤镜
   const backdropFilter = useMemo(() => {
-    if (!glassOn) return "none";
+    if (!glassOn || disableBackdropFilter) return "none";
     return `blur(${effectiveBlur}px) saturate(1.3)`;
-  }, [glassOn, effectiveBlur]);
+  }, [glassOn, effectiveBlur, disableBackdropFilter]);
 
   const cardStyles = useMemo(() => {
     const base: BoxProps & { WebkitBackdropFilter?: string } = {
@@ -91,6 +94,7 @@ export function LiquidGlassCard({
     >
       {glow && (
         <Box
+          data-liquid-glass-glow=""
           style={borderGlowStyle}
           opacity={glassOn ? 1 : 0}
           transition="opacity 0.45s cubic-bezier(0.4, 0, 0.2, 1)"

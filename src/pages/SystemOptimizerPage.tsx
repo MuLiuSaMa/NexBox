@@ -14,7 +14,6 @@ import {
   Spinner,
   Badge,
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalBody,
@@ -26,6 +25,7 @@ import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { store } from "@/lib/store";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { CustomSelect } from "@/components/special/custom-select";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
@@ -843,7 +843,7 @@ export default function SystemOptimizerPage() {
         closeOnOverlayClick={false}
         closeOnEsc={false}
       >
-        <ModalOverlay />
+        <BlurredModalOverlay />
         <ModalContent bg={cardBg} borderRadius="3xl" borderWidth="1px" borderColor={cardBorder}>
           <ModalHeader color={headingColor} fontSize="lg">
             {t("systemOptimizer.noticeTitle")}

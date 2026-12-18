@@ -67,6 +67,33 @@ fn ensure_main_onscreen<R: Runtime>(app: &AppHandle<R>) -> Option<()> {
 
 /// 从托盘打开主窗口的统一入口：恢复任务栏 → 若处于离屏预热则归位到屏幕内 → 显示 → 恢复 → 聚焦。
 pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    // 开机自启的离屏预热还没证明前端能加载（WebView2 可能压根没起来）：
+    // 别去 show 那扇空壳窗口，直接丢弃并走按需重建，等前端握手后再显示。
+    if crate::AUTOSTART_PREWARM_PENDING.swap(false, Ordering::SeqCst) {
+        crate::AUTOSTART_MODE.store(false, Ordering::SeqCst);
+        crate::main_window::discard_main_window(app);
+        // 不能在调用线程里 sleep 等销毁：托盘事件可能就在主线程上，阻塞了事件循环
+        // destroy 反而永远处理不完。放后台线程等窗口从管理器摘除后再重建，
+        // 否则 rebuild_main_window 看到旧窗口还在会直接返回，用户点了没反应。
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                if app_handle.get_webview_window("main").is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            crate::main_window::rebuild_main_window(&app_handle);
+        });
+        return;
+    }
+    // 用户主动打开（含自启预热成功后的托盘恢复）：清掉自启标记，
+    // 之后按需重建出来的前端挂载时不会再把自己自动最小化回托盘
+    crate::AUTOSTART_MODE.store(false, Ordering::SeqCst);
+    if crate::main_window::is_rebuild_pending() {
+        // 主窗口刚重建好、正等前端 main_window_ready 握手，别抢跑 show 出白屏
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_skip_taskbar(false);
         ensure_main_onscreen(app);
@@ -76,7 +103,7 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
         crate::emit_main_visibility(app, true);
         return;
     }
-    // 主窗口不存在（节约内存模式下已销毁）→ 重建，等待前端就绪后自动显示。
+    // 主窗口不存在（节约内存模式下已销毁 / 自启预热失败已丢弃）→ 重建，等待前端就绪后自动显示。
     // 覆盖全部恢复入口：托盘左键 / 托盘菜单 / 单实例二次启动 / show_window 命令 / 检查更新
     crate::main_window::rebuild_main_window(app);
 }
@@ -395,6 +422,8 @@ pub async fn minimize_to_tray<R: Runtime>(window: Window<R>) -> Result<(), Strin
     // 前端在此被调用，说明前端(WebView2)已成功加载 → 标记开机自启模式下前端就绪，
     // 供启动诊断区分“正常最小化启动”与“只启动后端、前端未起来”。
     crate::AUTOSTART_FRONTEND_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+    // 前端已证明 WebView2 可用：预热窗口不再是「可疑空壳」，后续打开直接 show 即可
+    crate::AUTOSTART_PREWARM_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
     if crate::AUTOSTART_MODE.load(std::sync::atomic::Ordering::SeqCst) {
         log::info!("[autostart] 前端已就绪，正常进入最小化启动");
     }

@@ -1388,7 +1388,7 @@
   },
   "mood": {
     "title": "ムード",
-    "connecting": "www.nexbox.top/love に接続中..."
+    "connecting": "www.nexbox.cn/love に接続中..."
   },
   "builtinTools": {
     "title": "内蔵ツール",
@@ -1664,8 +1664,6 @@
       "disableDiagAutoLoggerDesc": "Disable the Diagtrack AutoLogger session to stop telemetry trace writes.",
       "disableWifiSense": "Disable Wi-Fi Sense",
       "disableWifiSenseDesc": "Disable Wi-Fi Sense auto-connect behavior.",
-      "lockTcpAutoTuning": "Disable TCP auto-tuning",
-      "lockTcpAutoTuningDesc": "Lock TCP receive window auto-tuning to disabled. Reboot required.",
       "disableECN": "Disable ECN",
       "disableECNDesc": "Disable Explicit Congestion Notification. Reboot required.",
       "disableRSC": "Disable RSC",
@@ -2318,6 +2316,7 @@
       "closeBehavior": "終了動作",
       "closeBehaviorLabel": "閉じるボタンを押した時",
       "closeBehaviorDesc": "閉じるボタンを押した時の動作を選択",
+      "askEveryTime": "毎回確認",
       "closeDirectly": "直接閉じる",
       "minimizeToTray": "トレイに最小化",
       "navPositionLabel": "ナビゲーション位置",
@@ -2530,9 +2529,10 @@
     "warningDesc": "この操作では、最初にすべてのグラフィックドライバーを無効化し、その後自動的に再有効化します。その間、画面が数秒間暗くなります。重要な作業（ゲームやファイル編集など）を行っていないことを確認してください。再有効化に失敗した場合は、コンピューターの再起動が必要になることがあります。管理者権限が必要です。"
   },
   "closeDialog": {
-    "title": "終了確認",
-    "message": "アプリをどのように終了しますか？",
-    "closeApp": "アプリを閉じる",
+    "title": "ウィンドウを閉じるとき、NexBox をどうしますか？",
+    "message": "NexBox はバックグラウンドで実行され続けます。システムトレイから再度開けます。",
+    "cancel": "キャンセル",
+    "closeApp": "今すぐ閉じる",
     "minimizeToTray": "トレイに最小化",
     "dontAskAgain": "次回から確認しない"
   },
@@ -2852,8 +2852,6 @@
     "tabAiTools": "AIツールのクリーンアップ",
     "cleanableSize": "クリーンアップ可能",
     "adminSizeNote": "他 {{size}} は管理者権限が必要です",
-    "dedupNote": "他のカテゴリと重複する {{count}} 件（{{size}}）を重複カウント防止のため除外しました",
-    "sizeNote": "ファイル論理サイズで集計しています。NTFS 圧縮やスパースファイルでは実際のディスク使用量が異なる場合があります。",
     "junkFailedDetailButton": "失敗理由を表示",
     "junkFailedDetailTitle": "{{count}} 件のファイルを削除できませんでした",
     "junkFailedMore": "先頭 {{count}} 件のみ表示しています",

@@ -12,7 +12,6 @@
 import { useState, useEffect, useMemo, memo } from "react";
 import {
   Modal,
-  ModalOverlay,
   ModalContent,
   ModalHeader,
   ModalCloseButton,
@@ -29,6 +28,7 @@ import {
   useToast,
   Divider,
 } from "@chakra-ui/react";
+import { GlassModalOverlay } from "@/components/special/glass-modal";
 import { CustomColorPicker } from "@/components/special/custom-color-picker";
 import { CustomSelect } from "@/components/special/custom-select";
 import { useMusicStore } from "@/stores/music-store";
@@ -167,7 +167,7 @@ function DesktopLyricsSettingsModalInner({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered scrollBehavior="inside" size="4xl">
-      <ModalOverlay />
+      <GlassModalOverlay />
       <ModalContent
         bg={modalBg}
         borderColor={modalBorderColor}

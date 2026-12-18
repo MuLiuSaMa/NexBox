@@ -1478,6 +1478,16 @@ export function DynamicIslandHost() {
   // dismiss 动画排队/进行中标记：期间收到新内容时改走「dismiss 完成后整体重新出现」，
   // 否则 effect 三分支全不命中（visibleRef 仍 true、revision 未变）→ dismiss 跑完后岛永久消失
   const dismissQueuedRef = useRef(false);
+  // backdrop-filter 元素不能做 opacity 动画，否则动画期间会失去模糊；
+  // 玻璃态用 scale 代替 opacity 淡入淡出，普通态保留原来的淡入淡出。
+  const backdropActiveRef = useRef(islandGlassOn);
+
+  useEffect(() => {
+    backdropActiveRef.current = islandGlassOn;
+    if (islandGlassOn && visibleRef.current) {
+      controls.set({ opacity: 1 });
+    }
+  }, [islandGlassOn, controls]);
 
   useEffect(() => {
     itemRef.current = item;
@@ -1567,7 +1577,12 @@ export function DynamicIslandHost() {
     if (next.kind === "music") setFoldVisible(false); // 圆形阶段隐藏波形
     // 1. 淡化出圆形（图标已直接显示在圆形上）
     const baseHeight = itemRef.current?.kind === "music" ? MUSIC_COLLAPSED_HEIGHT : COLLAPSED_HEIGHT;
-    await controls.start({ opacity: 1, width: 30, height: baseHeight });
+    if (backdropActiveRef.current) {
+      controls.set({ opacity: 1, scale: 0, width: 30, height: baseHeight });
+      await controls.start({ scale: 1 });
+    } else {
+      await controls.start({ opacity: 1, scale: 1, width: 30, height: baseHeight });
+    }
     if (!visibleRef.current || !itemRef.current) return;
     // 2. 文字浮现，向两侧扩散成胶囊
     setTextVisible(true);
@@ -1606,7 +1621,7 @@ export function DynamicIslandHost() {
     setFoldVisible(false); // 圆形阶段隐藏波形
     await controls.start({ width: 30 });
     // 2. 淡出
-    await controls.start({ opacity: 0 });
+    await controls.start(backdropActiveRef.current ? { scale: 0 } : { opacity: 0 });
     visibleRef.current = false;
     setDisplayed(null);
   }, [controls]);
@@ -1856,7 +1871,11 @@ export function DynamicIslandHost() {
       <motion.div
         ref={islandRef}
         animate={controls}
-        initial={{ opacity: 0, width: 30, height: COLLAPSED_HEIGHT }}
+        initial={
+          islandGlassOn
+            ? { opacity: 1, scale: 0, width: 30, height: COLLAPSED_HEIGHT }
+            : { opacity: 0, scale: 1, width: 30, height: COLLAPSED_HEIGHT }
+        }
         role="status"
         aria-live="polite"
         onClick={handleClick}

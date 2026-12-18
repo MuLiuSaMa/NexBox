@@ -1342,7 +1342,7 @@
   },
   "mood": {
     "title": "Stimmung",
-    "connecting": "Verbinde mit www.nexbox.top/love..."
+    "connecting": "Verbinde mit www.nexbox.cn/love..."
   },
   "builtinTools": {
     "title": "Eingebaute Werkzeuge",
@@ -1721,6 +1721,7 @@
       "closeBehavior": "Schließverhalten",
       "closeBehaviorLabel": "Beim Klicken auf Schließen",
       "closeBehaviorDesc": "Wählen Sie, was beim Klicken auf den Schließen-Button passiert",
+      "askEveryTime": "Jedes Mal fragen",
       "closeDirectly": "Direkt schließen",
       "minimizeToTray": "In Tray minimieren",
       "navPositionLabel": "Navigationsposition",
@@ -1933,9 +1934,10 @@
     "warningDesc": "Dieser Vorgang deaktiviert zuerst alle Grafiktreiber und aktiviert sie dann automatisch wieder. Der Bildschirm wird für einige Sekunden schwarz. Stellen Sie sicher, dass keine wichtigen Vorgänge (wie Spiele oder Dateibearbeitung) ausgeführt werden. Falls die Reaktivierung fehlschlägt, müssen Sie möglicherweise den Computer neu starten, um die Anzeige wiederherzustellen. Administratorrechte sind erforderlich."
   },
   "closeDialog": {
-    "title": "Schließen bestätigen",
-    "message": "Wie möchten Sie die App schließen?",
-    "closeApp": "App schließen",
+    "title": "Wie soll NexBox beim Schließen des Fensters reagieren?",
+    "message": "NexBox läuft im Hintergrund weiter. Sie können es über den Systemtray wieder öffnen.",
+    "cancel": "Abbrechen",
+    "closeApp": "Jetzt schließen",
     "minimizeToTray": "In Tray minimieren",
     "dontAskAgain": "Nicht mehr fragen"
   },

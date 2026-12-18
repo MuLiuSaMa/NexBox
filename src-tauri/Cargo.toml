@@ -1,6 +1,6 @@
 [package]
 name = "nexbox"
-version = "10.8.4"
+version = "10.9.4"
 description = "NexBox - 为现代玩家打造的游戏工具箱"
 authors = ["MuLiu_SaMa"]
 license = "GPL-3.0"
@@ -12,6 +12,24 @@ rust-version = "1.90"
 # 隔离其 let-chains 等新语法对主工程 edition 的影响）
 [workspace]
 members = ["nx-dl-engine"]
+
+# 打包优先：release 关闭 LTO、提高代码生成并行度并剥离符号，
+# 换取更短的链接时间和更小的 target/产物；dev 仅保留轻量调试信息，
+# 依赖不再生成调试符号，避免 target/debug 膨胀到十几 GB。
+[profile.release]
+opt-level = 2
+lto = false
+codegen-units = 16
+debug = false
+strip = true
+incremental = false
+
+[profile.dev]
+debug = 1
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

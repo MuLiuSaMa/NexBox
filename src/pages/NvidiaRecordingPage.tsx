@@ -1,7 +1,8 @@
-import { Box, Flex, Text, HStack, VStack, Badge, Button, IconButton, Spinner, Tooltip, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, ModalFooter, AlertDialog, AlertDialogOverlay, AlertDialogContent, AlertDialogHeader, AlertDialogBody, AlertDialogFooter, Image } from "@chakra-ui/react";
+import { Box, Flex, Text, HStack, VStack, Badge, Button, IconButton, Spinner, Tooltip, Modal, ModalContent, ModalHeader, ModalCloseButton, ModalBody, ModalFooter, AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogBody, AlertDialogFooter, Image } from "@chakra-ui/react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
+import { GlassModalOverlay } from "@/components/special/glass-modal";
 import mediaPlayerImg from "@/assets/windows-media-player.png";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { useBackground } from "@/contexts/background-context";
@@ -539,6 +540,7 @@ export default function NvidiaRecordingPage() {
   const [previewClosing, setPreviewClosing] = useState(false);
   // 详情 Modal（视频 + 信息表，播放器状态在 MvStylePlayer 内部）
   const [detailVideo, setDetailVideo] = useState<RecordingVideo | null>(null);
+  const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [detailInfo, setDetailInfo] = useState<{ duration?: number; width?: number; height?: number }>({});
   // 播放器延迟挂载：等弹窗展开动画结束后再初始化视频解码，避免打开时掉帧
   const [detailPlayerMounted, setDetailPlayerMounted] = useState(false);
@@ -783,6 +785,7 @@ export default function NvidiaRecordingPage() {
   const handleDetails = (v: RecordingVideo) => {
     setDetailInfo({});
     setDetailVideo(v);
+    setDetailModalOpen(true);
     setDetailPlayerMounted(false);
     if (detailMountTimer.current) window.clearTimeout(detailMountTimer.current);
     detailMountTimer.current = window.setTimeout(() => setDetailPlayerMounted(true), 250);
@@ -793,8 +796,7 @@ export default function NvidiaRecordingPage() {
       window.clearTimeout(detailMountTimer.current);
       detailMountTimer.current = null;
     }
-    setDetailPlayerMounted(false);
-    setDetailVideo(null);
+    setDetailModalOpen(false);
   };
 
   const closePreview = useCallback(() => {
@@ -1025,17 +1027,17 @@ export default function NvidiaRecordingPage() {
           sx={{
             backdropFilter: "blur(14px)",
             WebkitBackdropFilter: "blur(14px)",
-            "@keyframes recPreviewFadeIn": {
-              from: { opacity: 0 },
-              to: { opacity: 1 },
+            "@keyframes recPreviewBackdropIn": {
+              from: { backgroundColor: "rgba(0,0,0,0)" },
+              to: { backgroundColor: "rgba(0,0,0,0.35)" },
             },
-            "@keyframes recPreviewFadeOut": {
-              from: { opacity: 1 },
-              to: { opacity: 0 },
+            "@keyframes recPreviewBackdropOut": {
+              from: { backgroundColor: "rgba(0,0,0,0.35)" },
+              to: { backgroundColor: "rgba(0,0,0,0)" },
             },
             animation: previewClosing
-              ? "recPreviewFadeOut 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards"
-              : "recPreviewFadeIn 0.35s cubic-bezier(0.4, 0, 0.2, 1)",
+              ? "recPreviewBackdropOut 0.28s cubic-bezier(0.4, 0, 1, 1) forwards"
+              : "recPreviewBackdropIn 0.32s cubic-bezier(0.22, 1, 0.36, 1)",
           }}
         >
           <Box
@@ -1044,12 +1046,12 @@ export default function NvidiaRecordingPage() {
             onClick={(e) => e.stopPropagation()}
             sx={{
               "@keyframes recPreviewSlideUp": {
-                from: { transform: "translateY(40px) scale(0.98)", opacity: 0 },
-                to: { transform: "translateY(0) scale(1)", opacity: 1 },
+                from: { transform: "translateY(40px)", opacity: 0 },
+                to: { transform: "translateY(0)", opacity: 1 },
               },
               "@keyframes recPreviewSlideDown": {
-                from: { transform: "translateY(0) scale(1)", opacity: 1 },
-                to: { transform: "translateY(40px) scale(0.98)", opacity: 0 },
+                from: { transform: "translateY(0)", opacity: 1 },
+                to: { transform: "translateY(40px)", opacity: 0 },
               },
               animation: previewClosing
                 ? "recPreviewSlideDown 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards"
@@ -1100,14 +1102,19 @@ export default function NvidiaRecordingPage() {
 
       {/* 详情 Modal：视频 + 完整信息（与旧版预览一致） */}
       <Modal
-        isOpen={!!detailVideo}
+        isOpen={detailModalOpen}
         onClose={closeDetails}
+        onCloseComplete={() => {
+          setDetailPlayerMounted(false);
+          setDetailVideo(null);
+          setDetailInfo({});
+        }}
         size="2xl"
         scrollBehavior="inside"
         closeOnOverlayClick
         returnFocusOnClose={false}
       >
-        <ModalOverlay />
+        <GlassModalOverlay />
         {detailVideo && (
           <ModalContent bg={modalBg} borderRadius="3xl">
             <ModalHeader fontSize="md" color={textColor} pr={14}>
@@ -1178,36 +1185,35 @@ export default function NvidiaRecordingPage() {
         onClose={() => setDeleteTargets([])}
         returnFocusOnClose={false}
       >
-        <AlertDialogOverlay>
-          <AlertDialogContent bg={cm("white", "#141414")} borderRadius="3xl">
-            <AlertDialogHeader fontSize="lg" fontWeight="bold" color={textColor}>
-              <HStack spacing={2}>
-                <AlertTriangle size={18} color="red.400" />
-                <Text>{t("nvidiaRecording.deleteTitle")}</Text>
-              </HStack>
-            </AlertDialogHeader>
-            <AlertDialogBody color={subTextColor}>
-              <Text mb={2}>
-                {deleteTargets.length > 1
-                  ? t("nvidiaRecording.deleteBodyMulti", { n: deleteTargets.length })
-                  : t("nvidiaRecording.deleteBody")}
-              </Text>
-              <Text fontWeight="semibold" color={textColor} noOfLines={2}>
-                {deleteTargets.length > 1
-                  ? `${deleteTargets[0]?.name} ${t("nvidiaRecording.andMore", { n: deleteTargets.length - 1 })}`
-                  : deleteTargets[0]?.name}
-              </Text>
-            </AlertDialogBody>
-            <AlertDialogFooter>
-              <Button ref={deleteCancelRef} onClick={() => setDeleteTargets([])}>
-                {t("nvidiaRecording.cancel")}
-              </Button>
-              <Button colorScheme="red" ml={3} isLoading={deleting} onClick={handleDelete}>
-                {t("nvidiaRecording.deleteConfirm")}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
+        <GlassModalOverlay />
+        <AlertDialogContent bg={cm("white", "#141414")} borderRadius="3xl">
+          <AlertDialogHeader fontSize="lg" fontWeight="bold" color={textColor}>
+            <HStack spacing={2}>
+              <AlertTriangle size={18} color="red.400" />
+              <Text>{t("nvidiaRecording.deleteTitle")}</Text>
+            </HStack>
+          </AlertDialogHeader>
+          <AlertDialogBody color={subTextColor}>
+            <Text mb={2}>
+              {deleteTargets.length > 1
+                ? t("nvidiaRecording.deleteBodyMulti", { n: deleteTargets.length })
+                : t("nvidiaRecording.deleteBody")}
+            </Text>
+            <Text fontWeight="semibold" color={textColor} noOfLines={2}>
+              {deleteTargets.length > 1
+                ? `${deleteTargets[0]?.name} ${t("nvidiaRecording.andMore", { n: deleteTargets.length - 1 })}`
+                : deleteTargets[0]?.name}
+            </Text>
+          </AlertDialogBody>
+          <AlertDialogFooter>
+            <Button ref={deleteCancelRef} onClick={() => setDeleteTargets([])}>
+              {t("nvidiaRecording.cancel")}
+            </Button>
+            <Button colorScheme="red" ml={3} isLoading={deleting} onClick={handleDelete}>
+              {t("nvidiaRecording.deleteConfirm")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       </AlertDialog>
     </Box>
   );

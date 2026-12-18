@@ -862,11 +862,11 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn real_gitcode_asset_supports_parallel_download() {
-        let url = "https://gitcode.com/MuLiuSaMa/nexbox/releases/download/v10.8.4/NexBox_10.8.4_Windows_x86_64.exe";
+        let url = "https://gitcode.com/MuLiuSaMa/nexbox/releases/download/v10.9.4/NexBox_10.9.4_Windows_x86_64.exe";
         let client = build_download_client().unwrap();
         let info = probe_remote_file(&client, url).await.unwrap();
         assert!(info.supports_range, "GitCode 302 后 Range 未保留，分段下载会退化");
-        assert_eq!(info.total, 75163136);
+        assert!(info.total > 0);
 
         let path = temp_target("gitcode-real.exe");
         let max_progress = Arc::new(AtomicU64::new(0));

@@ -1,8 +1,9 @@
-import { Box, Flex, Text, Heading, VStack, HStack, Badge, Checkbox, Button, Spinner, SimpleGrid, Icon, Progress, Table, Thead, Tbody, Tr, Th, Td, TabPanels, TabPanel, Tooltip, Menu, MenuButton, MenuList, MenuItemOption, MenuOptionGroup, Portal, AlertDialog, AlertDialogOverlay, AlertDialogContent, AlertDialogHeader, AlertDialogBody, AlertDialogFooter } from "@chakra-ui/react";
+import { Box, Flex, Text, Heading, VStack, HStack, Badge, Checkbox, Button, Spinner, SimpleGrid, Icon, Progress, Table, Thead, Tbody, Tr, Th, Td, TabPanels, TabPanel, Tooltip, Menu, MenuButton, MenuList, MenuItemOption, MenuOptionGroup, Portal, AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogBody, AlertDialogFooter } from "@chakra-ui/react";
 import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { localizeWinapp2Name } from "@/config/winapp2-names";
 import { useTranslation } from "react-i18next";
 import { useState, useEffect, useCallback, useMemo, useRef, memo } from "react";
@@ -1700,38 +1701,21 @@ export default function StorageCleanPage() {
                 </LiquidGlassCard>
               )}
 
-              {/* 口径说明:去重剔除量 + 逻辑大小与磁盘占用的差异,都要让用户看得见 */}
-              {junkResult && (
-                <VStack align="stretch" spacing={1}>
-                  {(junkResult.dedup_removed_bytes ?? 0) > 0 && (
-                    <Text fontSize="xs" color={subTextColor}>
-                      {t("storageClean.dedupNote", {
-                        count:
-                          (junkResult.dedup_removed_files ?? 0) +
-                          (junkResult.dedup_removed_dirs ?? 0),
-                        size: formatSize(junkResult.dedup_removed_bytes ?? 0),
-                      })}
-                    </Text>
-                  )}
-                  <Text fontSize="xs" color={subTextColor}>
-                    {t("storageClean.sizeNote")}
+              {/* 清理失败明细入口：只有真的存在失败项时才出现 */}
+              {junkResult && junkFailures.length > 0 && (
+                <HStack spacing={2}>
+                  <Text fontSize="xs" color="orange.400">
+                    {t("storageClean.junkCleanFailed", { count: junkFailures.length })}
                   </Text>
-                  {junkFailures.length > 0 && (
-                    <HStack spacing={2} pt={1}>
-                      <Text fontSize="xs" color="orange.400">
-                        {t("storageClean.junkCleanFailed", { count: junkFailures.length })}
-                      </Text>
-                      <Button
-                        size="xs"
-                        variant="link"
-                        color={themeConfig.primaryColor}
-                        onClick={() => setJunkFailureDialogOpen(true)}
-                      >
-                        {t("storageClean.junkFailedDetailButton")}
-                      </Button>
-                    </HStack>
-                  )}
-                </VStack>
+                  <Button
+                    size="xs"
+                    variant="link"
+                    color={themeConfig.primaryColor}
+                    onClick={() => setJunkFailureDialogOpen(true)}
+                  >
+                    {t("storageClean.junkFailedDetailButton")}
+                  </Button>
+                </HStack>
               )}
 
               {/* 全选/取消全选 与 规则库更新 同行(规则库在右侧) */}
@@ -2003,7 +1987,7 @@ export default function StorageCleanPage() {
         leastDestructiveRef={cancelDeleteRef}
         isCentered
       >
-        <AlertDialogOverlay />
+        <BlurredModalOverlay />
         <AlertDialogContent bg={selectBg} borderColor={themeColorRgba(0.3)}>
           <AlertDialogHeader fontSize="md" fontWeight="bold" color={headingColor}>
             {t("storageClean.bigDeleteConfirmTitle")}
@@ -2072,7 +2056,7 @@ export default function StorageCleanPage() {
         leastDestructiveRef={aiCancelRef}
         isCentered
       >
-        <AlertDialogOverlay />
+        <BlurredModalOverlay />
         <AlertDialogContent bg={selectBg} borderColor={themeColorRgba(0.3)}>
           <AlertDialogHeader fontSize="md" fontWeight="bold" color={headingColor}>
             {t("storageClean.aiTools.confirmTitle", { count: aiSelected.size })}
@@ -2123,7 +2107,7 @@ export default function StorageCleanPage() {
         isCentered
         scrollBehavior="inside"
       >
-        <AlertDialogOverlay />
+        <BlurredModalOverlay />
         <AlertDialogContent bg={selectBg} borderColor={themeColorRgba(0.3)} maxW="40rem">
           <AlertDialogHeader fontSize="md" fontWeight="bold" color={headingColor}>
             {t("storageClean.junkFailedDetailTitle", { count: junkFailures.length })}

@@ -48,7 +48,7 @@ export default function MoodPage() {
         overflow="hidden"
       >
         <iframe
-          src="https://www.nexbox.top/love"
+          src="https://www.nexbox.cn/love"
           style={{
             width: "100%",
             height: "100%",
