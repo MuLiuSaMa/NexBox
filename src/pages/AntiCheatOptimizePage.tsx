@@ -1,4 +1,5 @@
-import { Box, Text, VStack, HStack, Button, SimpleGrid, Badge, Switch, Tooltip } from "@chakra-ui/react";
+import { Box, Text, VStack, HStack, Button, SimpleGrid, Badge, Tooltip } from "@chakra-ui/react";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -273,7 +274,7 @@ export default function AntiCheatOptimizePage() {
           <Tooltip label="自动检测并优化">
             <HStack spacing={2}>
               <Text fontSize="xs" color={subTextColor} whiteSpace="nowrap">自动优化</Text>
-              <Switch
+              <ThemeSwitch
                 isChecked={ad?.enabled ?? false}
                 onChange={(e) => toggleAutoDetect(g, e.target.checked)}
                 isDisabled={autoDetectLoading[g.key]}

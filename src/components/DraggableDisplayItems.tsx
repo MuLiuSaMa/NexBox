@@ -1,4 +1,5 @@
-import { Box, HStack, Text, Switch, useColorModeValue, Icon, Button, IconButton, useDisclosure } from "@chakra-ui/react";
+import { Box, HStack, Text, useColorModeValue, Icon, Button, IconButton, useDisclosure } from "@chakra-ui/react";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { hexToRgba } from "@/lib/color-utils";
@@ -176,7 +177,7 @@ function SortableItem({
           安装驱动
         </Button>
       )}
-      <Switch
+      <ThemeSwitch
         isChecked={item.enabled}
         onChange={(e) => handleToggle(e.target.checked)}
         size="sm"

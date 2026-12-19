@@ -2,6 +2,7 @@ pub mod audio_proxy;
 pub mod cookie;
 pub mod crypto;
 pub mod kugou;
+pub mod kugou_concept;
 pub mod migu;
 pub mod models;
 pub mod netease;
@@ -246,27 +247,35 @@ pub async fn music_mv_url(mv_id: String, resolution: Option<u32>) -> Result<Stri
 //  Tauri Commands - 酷狗音乐
 // ============================================================
 
+fn kugou_provider_key(provider: Option<String>) -> &'static str {
+    if provider.as_deref() == Some("kugou_concept") {
+        "kugou_concept"
+    } else {
+        "kugou"
+    }
+}
+
 #[tauri::command]
-pub async fn kugou_search(app: AppHandle, keywords: String, limit: Option<u32>) -> Result<Vec<Song>, String> {
-    let cookie = load_provider_cookie(&app, "kugou").await;
+pub async fn kugou_search(app: AppHandle, keywords: String, limit: Option<u32>, provider: Option<String>) -> Result<Vec<Song>, String> {
+    let cookie = load_provider_cookie(&app, kugou_provider_key(provider)).await;
     kugou::search(&keywords, limit.unwrap_or(30), &cookie).await
 }
 
 #[tauri::command]
-pub async fn kugou_artist_search(app: AppHandle, keywords: String, limit: Option<u32>) -> Result<Vec<Artist>, String> {
-    let cookie = load_provider_cookie(&app, "kugou").await;
+pub async fn kugou_artist_search(app: AppHandle, keywords: String, limit: Option<u32>, provider: Option<String>) -> Result<Vec<Artist>, String> {
+    let cookie = load_provider_cookie(&app, kugou_provider_key(provider)).await;
     kugou::artist_search(&keywords, limit.unwrap_or(30), &cookie).await
 }
 
 #[tauri::command]
-pub async fn kugou_playlist_search(app: AppHandle, keywords: String, limit: Option<u32>) -> Result<Vec<Playlist>, String> {
-    let cookie = load_provider_cookie(&app, "kugou").await;
+pub async fn kugou_playlist_search(app: AppHandle, keywords: String, limit: Option<u32>, provider: Option<String>) -> Result<Vec<Playlist>, String> {
+    let cookie = load_provider_cookie(&app, kugou_provider_key(provider)).await;
     kugou::playlist_search(&keywords, limit.unwrap_or(30), &cookie).await
 }
 
 #[tauri::command]
-pub async fn kugou_artist_songs(app: AppHandle, artist_id: String, limit: Option<u32>, offset: Option<u32>) -> Result<Vec<Song>, String> {
-    let cookie = load_provider_cookie(&app, "kugou").await;
+pub async fn kugou_artist_songs(app: AppHandle, artist_id: String, limit: Option<u32>, offset: Option<u32>, provider: Option<String>) -> Result<Vec<Song>, String> {
+    let cookie = load_provider_cookie(&app, kugou_provider_key(provider)).await;
     kugou::artist_songs(&artist_id, limit.unwrap_or(50), offset.unwrap_or(0), &cookie).await
 }
 
@@ -282,8 +291,19 @@ pub async fn kugou_song_url(
     hq_hash: Option<String>,
     sq_hash: Option<String>,
     res_hash: Option<String>,
+    provider: Option<String>,
 ) -> Result<SongUrlResult, String> {
-    let cookie = load_provider_cookie(&app, "kugou").await;
+    if provider.as_deref() == Some("kugou_concept") {
+        return kugou_concept::concept_song_url(
+            &app,
+            &hash,
+            &album_id.unwrap_or_default(),
+            &album_audio_id.unwrap_or_default(),
+            &quality.unwrap_or_else(|| "standard".into()),
+        )
+        .await;
+    }
+    let cookie = load_provider_cookie(&app, kugou_provider_key(provider)).await;
     kugou::song_url(
         &hash,
         &album_id.unwrap_or_default(),
@@ -335,49 +355,64 @@ pub async fn kugou_logout(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn kugou_user_playlists(app: AppHandle) -> Result<Vec<Playlist>, String> {
+pub async fn kugou_user_playlists(app: AppHandle, provider: Option<String>) -> Result<Vec<Playlist>, String> {
+    if provider.as_deref() == Some("kugou_concept") {
+        return kugou_concept::concept_user_playlists(&app).await;
+    }
     let cookie = load_provider_cookie(&app, "kugou").await;
     kugou::user_playlists(&cookie).await
 }
 
 #[tauri::command]
-pub async fn kugou_playlist_tracks(app: AppHandle, id: String) -> Result<(Playlist, Vec<Song>), String> {
+pub async fn kugou_playlist_tracks(app: AppHandle, id: String, provider: Option<String>) -> Result<(Playlist, Vec<Song>), String> {
+    if provider.as_deref() == Some("kugou_concept") {
+        return kugou_concept::concept_playlist_tracks(&app, &id).await;
+    }
     let cookie = load_provider_cookie(&app, "kugou").await;
     kugou::playlist_tracks(&id, &cookie).await
 }
 
 #[tauri::command]
-pub async fn kugou_playlist_tracks_range(app: AppHandle, id: String, start: usize, count: usize) -> Result<Vec<Song>, String> {
+pub async fn kugou_playlist_tracks_range(app: AppHandle, id: String, start: usize, count: usize, provider: Option<String>) -> Result<Vec<Song>, String> {
+    if provider.as_deref() == Some("kugou_concept") {
+        return kugou_concept::concept_playlist_tracks_paged(&app, &id, start, count).await;
+    }
     let cookie = load_provider_cookie(&app, "kugou").await;
     kugou::playlist_tracks_paged(&id, &cookie, start, count).await
 }
 
 #[tauri::command]
-pub async fn kugou_guess_like(app: AppHandle, limit: Option<u32>) -> Result<Vec<Song>, String> {
-    let cookie = load_provider_cookie(&app, "kugou").await;
+pub async fn kugou_guess_like(app: AppHandle, limit: Option<u32>, provider: Option<String>) -> Result<Vec<Song>, String> {
+    let cookie = load_provider_cookie(&app, kugou_provider_key(provider)).await;
     kugou::guess_like(&cookie, limit.unwrap_or(12)).await
 }
 
 #[tauri::command]
-pub async fn kugou_rank_list(app: AppHandle) -> Result<Vec<Playlist>, String> {
-    let cookie = load_provider_cookie(&app, "kugou").await;
+pub async fn kugou_rank_list(app: AppHandle, provider: Option<String>) -> Result<Vec<Playlist>, String> {
+    let cookie = load_provider_cookie(&app, kugou_provider_key(provider)).await;
     kugou::get_rank_list(&cookie).await
 }
 
 #[tauri::command]
-pub async fn kugou_rank_songs(app: AppHandle, rank_id: String, limit: Option<u32>) -> Result<Vec<Song>, String> {
-    let cookie = load_provider_cookie(&app, "kugou").await;
+pub async fn kugou_rank_songs(app: AppHandle, rank_id: String, limit: Option<u32>, provider: Option<String>) -> Result<Vec<Song>, String> {
+    let cookie = load_provider_cookie(&app, kugou_provider_key(provider)).await;
     kugou::get_rank_songs(&cookie, &rank_id, limit.unwrap_or(30)).await
 }
 
 #[tauri::command]
-pub async fn kugou_like_toggle(app: AppHandle, song: Song, like: bool) -> Result<bool, String> {
+pub async fn kugou_like_toggle(app: AppHandle, song: Song, like: bool, provider: Option<String>) -> Result<bool, String> {
+    if provider.as_deref() == Some("kugou_concept") {
+        return kugou_concept::concept_like_toggle(&app, &song, like).await;
+    }
     let cookie = load_provider_cookie(&app, "kugou").await;
     kugou::like_toggle(&song, like, &cookie).await
 }
 
 #[tauri::command]
-pub async fn kugou_liked_hashes(app: AppHandle) -> Result<Vec<String>, String> {
+pub async fn kugou_liked_hashes(app: AppHandle, provider: Option<String>) -> Result<Vec<String>, String> {
+    if provider.as_deref() == Some("kugou_concept") {
+        return kugou_concept::concept_liked_hashes(&app).await;
+    }
     let cookie = load_provider_cookie(&app, "kugou").await;
     kugou::liked_hashes(&cookie).await
 }
@@ -608,11 +643,12 @@ pub async fn migu_recommend_playlists() -> Result<Vec<Playlist>, String> {
 pub async fn music_get_login_statuses(app: AppHandle) -> Result<HashMap<String, LoginInfo>, String> {
     let netease_cookie = load_provider_cookie(&app, "netease").await;
     let kugou_cookie = load_provider_cookie(&app, "kugou").await;
+    let kugou_concept_cookie = load_provider_cookie(&app, "kugou_concept").await;
     let qq_cookie = load_provider_cookie(&app, "qqmusic").await;
     let migu_cookie = load_provider_cookie(&app, "migu").await;
     let qishui_cookie = load_provider_cookie(&app, "qishui").await;
 
-    let (netease_result, kugou_result, qq_result, migu_result, qishui_result) = tokio::join!(
+    let (netease_result, kugou_result, kugou_concept_result, qq_result, migu_result, qishui_result) = tokio::join!(
         async {
             if !netease_cookie.is_empty() {
                 netease::login_status(&netease_cookie).await.ok()
@@ -621,6 +657,11 @@ pub async fn music_get_login_statuses(app: AppHandle) -> Result<HashMap<String, 
         async {
             if !kugou_cookie.is_empty() {
                 kugou::login_info(&kugou_cookie).await.ok()
+            } else { None }
+        },
+        async {
+            if !kugou_concept_cookie.is_empty() {
+                kugou_concept::kugou_concept_login_status(app.clone()).await.ok()
             } else { None }
         },
         async {
@@ -646,13 +687,14 @@ pub async fn music_get_login_statuses(app: AppHandle) -> Result<HashMap<String, 
     );
 
     // 缓存成功拉到的个人信息，供下次冷启动网络未就绪时兜底
-    for info in [&netease_result, &kugou_result, &qq_result, &migu_result].into_iter().flatten() {
+    for info in [&netease_result, &kugou_result, &kugou_concept_result, &qq_result, &migu_result].into_iter().flatten() {
         remember_profile(info);
     }
 
     let mut result = HashMap::new();
     if let Some(info) = netease_result { result.insert("netease".into(), info); }
     if let Some(info) = kugou_result { result.insert("kugou".into(), info); }
+    if let Some(info) = kugou_concept_result { result.insert("kugou_concept".into(), info); }
     if let Some(info) = qq_result { result.insert("qqmusic".into(), info); }
     if let Some(info) = migu_result { result.insert("migu".into(), info); }
     if let Some(info) = qishui_result { result.insert("qishui".into(), info); }
@@ -663,7 +705,7 @@ pub async fn music_get_login_statuses(app: AppHandle) -> Result<HashMap<String, 
 #[tauri::command]
 pub async fn music_switch_provider(app: AppHandle, provider: String) -> Result<(), String> {
     match provider.as_str() {
-        "netease" | "kugou" | "qqmusic" | "migu" | "qishui" => {}
+        "netease" | "kugou" | "kugou_concept" | "qqmusic" | "migu" | "qishui" => {}
         _ => return Err(format!("Unknown provider: {}", provider)),
     }
     let store = app.store("music-cookies.json").map_err(|e| e.to_string())?;
@@ -1364,6 +1406,7 @@ async fn open_migu_login_window(app: &AppHandle) -> Result<String, String> {
 
 static APP_COOKIE: tokio::sync::RwLock<String> = tokio::sync::RwLock::const_new(String::new());
 static KUGOU_COOKIE: tokio::sync::RwLock<String> = tokio::sync::RwLock::const_new(String::new());
+static KUGOU_CONCEPT_COOKIE: tokio::sync::RwLock<String> = tokio::sync::RwLock::const_new(String::new());
 static QQ_COOKIE: tokio::sync::RwLock<String> = tokio::sync::RwLock::const_new(String::new());
 static MIGU_COOKIE: tokio::sync::RwLock<String> = tokio::sync::RwLock::const_new(String::new());
 static QISHUI_COOKIE: tokio::sync::RwLock<String> = tokio::sync::RwLock::const_new(String::new());
@@ -1401,6 +1444,7 @@ async fn get_provider_cookie(provider: &str) -> String {
     match provider {
         "netease" => APP_COOKIE.read().await.clone(),
         "kugou" => KUGOU_COOKIE.read().await.clone(),
+        "kugou_concept" => KUGOU_CONCEPT_COOKIE.read().await.clone(),
         "qqmusic" => QQ_COOKIE.read().await.clone(),
         "migu" => MIGU_COOKIE.read().await.clone(),
         "qishui" => QISHUI_COOKIE.read().await.clone(),
@@ -1417,6 +1461,10 @@ async fn set_provider_cookie(provider: &str, cookie: String) {
         }
         "kugou" => {
             let mut guard = KUGOU_COOKIE.write().await;
+            *guard = cookie;
+        }
+        "kugou_concept" => {
+            let mut guard = KUGOU_CONCEPT_COOKIE.write().await;
             *guard = cookie;
         }
         "qqmusic" => {
@@ -1488,6 +1536,9 @@ pub async fn init_cookie_cache(app: &AppHandle) {
     }
     if let Ok(c) = cookie::load_cookie(app, "kugou") {
         set_provider_cookie("kugou", c).await;
+    }
+    if let Ok(c) = cookie::load_cookie(app, "kugou_concept") {
+        set_provider_cookie("kugou_concept", c).await;
     }
     if let Ok(c) = cookie::load_cookie(app, "qqmusic") {
         set_provider_cookie("qqmusic", c).await;

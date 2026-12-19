@@ -10,7 +10,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
-use super::source::HttpSource;
+use super::source::{GrowingFile, HttpSource};
 
 /// 单轨解码器：把任意受支持格式解成交错 f32（源采样率、源声道数）。
 pub struct Decoder {
@@ -26,12 +26,19 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn open(path: &str) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| format!("打开文件失败：{e}"))?;
-        let size = file.metadata().map(|m| m.len()).ok();
         let ext = Path::new(path)
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_string());
+        // 汽水流式解密：带 .meta 侧车说明文件仍在增长，用 GrowingFile 等待后续字节
+        if Path::new(&format!("{path}.meta")).is_file() {
+            if let Ok(src) = GrowingFile::open(path) {
+                let total = src.byte_len();
+                return Self::open_boxed(Box::new(src), ext, total);
+            }
+        }
+        let file = File::open(path).map_err(|e| format!("打开文件失败：{e}"))?;
+        let size = file.metadata().map(|m| m.len()).ok();
         Self::open_boxed(Box::new(file), ext, size)
     }
 

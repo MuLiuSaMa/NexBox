@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import {
   Box,
   Button,
@@ -7,7 +8,6 @@ import {
   SliderFilledTrack,
   SliderThumb,
   SliderTrack,
-  Switch,
   TabPanel,
   TabPanels,
   Text,
@@ -219,11 +219,11 @@ function GradientTest({ active }: { active: boolean }) {
         <>
           <HStack spacing={4}>
             <HStack spacing={2}>
-              <Switch size="sm" isChecked={vertical} onChange={(e) => setVertical(e.target.checked)} />
+              <ThemeSwitch size="sm" isChecked={vertical} onChange={(e) => setVertical(e.target.checked)} />
               <Text fontSize="sm">{t("screenTest.vertical")}</Text>
             </HStack>
             <HStack spacing={2}>
-              <Switch size="sm" isChecked={colorful} onChange={(e) => setColorful(e.target.checked)} />
+              <ThemeSwitch size="sm" isChecked={colorful} onChange={(e) => setColorful(e.target.checked)} />
               <Text fontSize="sm">{t("screenTest.colorful")}</Text>
             </HStack>
           </HStack>
@@ -482,11 +482,11 @@ function UniformityTest({ active }: { active: boolean }) {
         <>
           <HStack spacing={4}>
             <HStack spacing={2}>
-              <Switch size="sm" isChecked={white} onChange={(e) => setWhite(e.target.checked)} />
+              <ThemeSwitch size="sm" isChecked={white} onChange={(e) => setWhite(e.target.checked)} />
               <Text fontSize="sm">{t("screenTest.whiteField")}</Text>
             </HStack>
             <HStack spacing={2}>
-              <Switch size="sm" isChecked={grid} onChange={(e) => setGrid(e.target.checked)} />
+              <ThemeSwitch size="sm" isChecked={grid} onChange={(e) => setGrid(e.target.checked)} />
               <Text fontSize="sm">{t("screenTest.grid")}</Text>
             </HStack>
           </HStack>
@@ -657,7 +657,7 @@ function ContrastStepsTest({ active }: { active: boolean }) {
       controls={
         <>
           <HStack spacing={2}>
-            <Switch size="sm" isChecked={white} onChange={(e) => setWhite(e.target.checked)} />
+            <ThemeSwitch size="sm" isChecked={white} onChange={(e) => setWhite(e.target.checked)} />
             <Text fontSize="sm">{t("screenTest.whiteField")}</Text>
           </HStack>
           <FullscreenButton isFs={isFs} onEnter={enter} onExit={exit} />
@@ -692,7 +692,7 @@ function TextClarityTest({ active }: { active: boolean }) {
       controls={
         <>
           <HStack spacing={2}>
-            <Switch size="sm" isChecked={invert} onChange={(e) => setInvert(e.target.checked)} />
+            <ThemeSwitch size="sm" isChecked={invert} onChange={(e) => setInvert(e.target.checked)} />
             <Text fontSize="sm">{t("screenTest.invert")}</Text>
           </HStack>
           <FullscreenButton isFs={isFs} onEnter={enter} onExit={exit} />
@@ -745,7 +745,7 @@ function GeometryTest({ active }: { active: boolean }) {
       controls={
         <>
           <HStack spacing={2}>
-            <Switch size="sm" isChecked={white} onChange={(e) => setWhite(e.target.checked)} />
+            <ThemeSwitch size="sm" isChecked={white} onChange={(e) => setWhite(e.target.checked)} />
             <Text fontSize="sm">{t("screenTest.whiteField")}</Text>
           </HStack>
           <FullscreenButton isFs={isFs} onEnter={enter} onExit={exit} />

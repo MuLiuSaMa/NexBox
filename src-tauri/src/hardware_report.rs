@@ -346,6 +346,27 @@ pub fn clear_hardware_data() -> Result<String, String> {
     }
 }
 
+/// 将前端生成的 PNG 截图保存到指定位置
+#[tauri::command]
+pub async fn save_hardware_share_image(path: String, png_data: String) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let encoded = png_data
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(&png_data);
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|error| format!("解析截图数据失败: {error}"))?;
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        std::fs::write(&path, bytes).map_err(|error| format!("保存截图失败: {error}"))?;
+        log::info!("[HardwareShare] 截图已保存: {}", path);
+        Ok(path)
+    })
+    .await
+    .map_err(|error| format!("保存截图任务失败: {error}"))?
+}
+
 // ─── HTML 报告生成 ───────────────────────────────
 
 fn generate_html_report(

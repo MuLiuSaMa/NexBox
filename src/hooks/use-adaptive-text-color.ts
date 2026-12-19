@@ -13,9 +13,13 @@ function luma(r: number, g: number, b: number): number {
   return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 }
 
+const imageLumaCache = new Map<string, Promise<number>>();
+
 /** 从图片「标题所在区域（上方约 65%）」采样平均亮度，返回 [0,1] */
 function sampleImageLuma(url: string): Promise<number> {
-  return new Promise((resolve, reject) => {
+  const cached = imageLumaCache.get(url);
+  if (cached) return cached;
+  const promise = new Promise<number>((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
@@ -49,6 +53,9 @@ function sampleImageLuma(url: string): Promise<number> {
     img.onerror = () => reject(new Error("background image load failed"));
     img.src = url;
   });
+  imageLumaCache.set(url, promise);
+  promise.catch(() => imageLumaCache.delete(url));
+  return promise;
 }
 
 /** 从当前播放中的背景视频帧采样平均亮度；失败返回 null */

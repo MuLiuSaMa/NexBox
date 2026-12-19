@@ -1,4 +1,4 @@
-import { extendTheme, type ThemeConfig } from "@chakra-ui/react";
+import { extendTheme, theme as chakraTheme, type ThemeConfig } from "@chakra-ui/react";
 
 export const LS_THEME_MODE = "nexbox-theme-mode";
 export type ThemeMode = "light" | "dark" | "system";
@@ -222,6 +222,56 @@ const theme = extendTheme({
       baseStyle: {
         borderRadius: "xl",
         fontWeight: "medium",
+      },
+      variants: {
+        outline: (props: Record<string, unknown>) => {
+          const buttonVariants = chakraTheme.components?.Button?.variants as unknown as
+            | Record<string, unknown>
+            | undefined;
+          const defaultVariant = buttonVariants?.outline as
+            | ((variantProps: unknown) => Record<string, unknown>)
+            | undefined;
+          return {
+            ...(defaultVariant ? defaultVariant(props) : {}),
+            "html[data-liquid-glass] &": {
+              bg: "var(--nexbox-glass-button-bg)",
+              color: "var(--nexbox-glass-button-color)",
+              border: "1px solid var(--nexbox-glass-button-border)",
+              borderColor: "var(--nexbox-glass-button-border)",
+              backdropFilter: "var(--nexbox-glass-button-filter)",
+              WebkitBackdropFilter: "var(--nexbox-glass-button-filter)",
+              transform: "translateZ(0)",
+              WebkitBackfaceVisibility: "hidden",
+              backfaceVisibility: "hidden",
+              transition:
+                "background 0.45s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.45s cubic-bezier(0.4, 0, 0.2, 1), backdrop-filter 0.45s cubic-bezier(0.4, 0, 0.2, 1)",
+              "&::after": {
+                content: '""',
+                position: "absolute",
+                inset: "-1px",
+                borderRadius: "inherit",
+                padding: "1px",
+                background: "var(--nexbox-glass-button-border)",
+                WebkitMask:
+                  "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+                WebkitMaskComposite: "xor",
+                maskComposite: "exclude",
+                pointerEvents: "none",
+              },
+              _hover: {
+                bg: "var(--nexbox-glass-button-bg-hover)",
+                borderColor: "var(--nexbox-glass-button-border)",
+              },
+              _active: {
+                bg: "var(--nexbox-glass-button-bg-active)",
+              },
+              '&[aria-expanded="true"]': {
+                bg: "var(--nexbox-glass-button-bg-hover)",
+                borderColor: "var(--nexbox-glass-button-border)",
+              },
+            },
+          };
+        },
       },
     },
     Menu: {

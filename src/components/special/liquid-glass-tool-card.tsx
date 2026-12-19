@@ -31,14 +31,13 @@ export function LiquidGlassToolCard({
 
   const glassBg = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
   const glassHoverBg = useColorModeValue("rgba(255,255,255,0.35)", "rgba(0,0,0,0.35)");
-  const glassBorder = useColorModeValue("rgba(255,255,255,0.2)", "rgba(255,255,255,0.1)");
   const glowColor = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
 
   // 模糊立即生效
   const effectiveBlur = liquidGlassEnabled ? liquidGlassBlur : 0;
   const padding = size === "sm" ? 3 : size === "md" ? 4 : 5;
   const borderRadius = size === "sm" ? "2xl" : "3xl";
-  const backdropFilter = `blur(${effectiveBlur}px)`;
+  const backdropFilter = `blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`;
 
   if (!liquidGlassEnabled) {
     return (
@@ -75,8 +74,8 @@ export function LiquidGlassToolCard({
       bg={isHovering ? glassHoverBg : glassBg}
       borderRadius={borderRadius}
       p={padding}
-      border={isDashed ? "1px dashed" : "1px solid"}
-      borderColor={glassBorder}
+      border={isDashed ? "1px dashed" : "none"}
+      borderColor="transparent"
       backdropFilter={backdropFilter}
       WebkitBackdropFilter={backdropFilter}
       transition="background 0.45s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.45s cubic-bezier(0.4, 0, 0.2, 1), backdrop-filter 0.45s cubic-bezier(0.4, 0, 0.2, 1)"

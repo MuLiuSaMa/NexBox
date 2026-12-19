@@ -241,8 +241,43 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
       "--nexbox-dropdown-item-hover",
       isDark ? "rgba(255,255,255,0.1)" : "rgba(15,23,42,0.06)"
     );
+    root.style.setProperty(
+      "--nexbox-glass-button-bg",
+      isDark ? "rgba(0,0,0,0.25)" : "rgba(255,255,255,0.25)"
+    );
+    root.style.setProperty(
+      "--nexbox-glass-button-bg-hover",
+      isDark ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.35)"
+    );
+    root.style.setProperty(
+      "--nexbox-glass-button-bg-active",
+      isDark ? "rgba(0,0,0,0.3)" : "rgba(255,255,255,0.3)"
+    );
+    root.style.setProperty(
+      "--nexbox-glass-button-border",
+      isDark ? "rgba(255,255,255,0.5)" : "rgba(255,255,255,0.8)"
+    );
+    root.style.setProperty(
+      "--nexbox-glass-button-color",
+      isDark ? "#ffffff" : "#1a202c"
+    );
+    root.style.setProperty(
+      "--nexbox-glass-button-filter",
+      `blur(${glass ? liquidGlassBlur : 0}px) saturate(1.3)`
+    );
+    root.style.setProperty("--nexbox-liquid-glass-blur", `${glass ? liquidGlassBlur : 0}px`);
+    root.style.setProperty(
+      "--nexbox-bg-filter",
+      buildBackgroundFilter({
+        blur: backgroundBlur,
+        brightness: backgroundBrightness,
+        contrast: backgroundContrast,
+        saturation: backgroundSaturation,
+      }) ?? "none"
+    );
+    root.style.setProperty("--nexbox-bg-opacity", String(backgroundOpacity / 100));
     root.toggleAttribute("data-liquid-glass", glass);
-  }, [liquidGlassEnabled, liquidGlassBlur, colorMode]);
+  }, [liquidGlassEnabled, liquidGlassBlur, colorMode, backgroundBlur, backgroundBrightness, backgroundContrast, backgroundSaturation, backgroundOpacity]);
 
   useEffect(() => {
     async function loadSettings() {

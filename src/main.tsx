@@ -119,7 +119,7 @@ function Root() {
         <ColorModeScript initialColorMode={theme.config.initialColorMode} />
         <I18nextProvider i18n={i18n}>
           <ChakraProvider theme={theme}>
-            <BrowserRouter>
+            <BrowserRouter useTransitions={false}>
               <AppStartupProvider>
                 <UpdateProvider>
                   <BackgroundProvider>

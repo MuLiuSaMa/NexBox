@@ -61,15 +61,16 @@ export function LiquidGlassCard({
   // 卡片主体：零滤镜
   const backdropFilter = useMemo(() => {
     if (!glassOn || disableBackdropFilter) return "none";
-    return `blur(${effectiveBlur}px) saturate(1.3)`;
-  }, [glassOn, effectiveBlur, disableBackdropFilter]);
+    if (forceGlass && !liquidGlassEnabled) return "blur(16px) saturate(1.3)";
+    return `blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px)) saturate(1.3)`;
+  }, [glassOn, effectiveBlur, disableBackdropFilter, forceGlass, liquidGlassEnabled]);
 
   const cardStyles = useMemo(() => {
     const base: BoxProps & { WebkitBackdropFilter?: string } = {
       bg: glassOn ? glassBgColor : defaultBg,
       borderRadius: "3xl" as const,
-      border: isDashed ? "1px dashed" : "1px solid",
-      borderColor: glassOn ? glassBorderColor : defaultBorder,
+      border: glassOn && glow ? "none" : isDashed ? "1px dashed" : "1px solid",
+      borderColor: glassOn ? (glow ? "transparent" : glassBorderColor) : defaultBorder,
       backdropFilter,
       WebkitBackdropFilter: backdropFilter,
       // 独立合成层：backdrop-filter 的取景会按全局栅格分块，卡片跨在分块边界上时
@@ -78,7 +79,7 @@ export function LiquidGlassCard({
       transition: "background 0.45s, border-color 0.45s, backdrop-filter 0.45s",
     };
     return base;
-  }, [backdropFilter, glassOn, glassBgColor, glassBorderColor, defaultBg, defaultBorder, isDashed]);
+  }, [backdropFilter, glassOn, glassBgColor, glassBorderColor, defaultBg, defaultBorder, isDashed, glow]);
 
   // 白边辉光画在卡片外沿，与卡片边框重合；调用方传 overflow="hidden" 时会被裁掉，
   // 这时由上面同色的玻璃边框继续提供白边，不会出现内外两圈

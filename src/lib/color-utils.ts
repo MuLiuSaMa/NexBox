@@ -135,4 +135,5 @@ export const PRESET_COLORS = [
   { name: "green", value: "#4ADE80", labelKey: "settings.appearanceSettings.presetColors.green" },
   { name: "red", value: "#F87171", labelKey: "settings.appearanceSettings.presetColors.red" },
   { name: "yellow", value: "#FBBF24", labelKey: "settings.appearanceSettings.presetColors.yellow" },
+  { name: "wingcat", value: "#FF1556", labelKey: "settings.appearanceSettings.presetColors.wingcat" },
 ];

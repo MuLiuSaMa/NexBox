@@ -18,6 +18,7 @@ pub struct DeviceInfo {
     pub device: cpal::Device,
     pub config: StreamConfig,
     pub sample_format: SampleFormat,
+    pub device_name: String,
 }
 
 /// 取系统默认输出设备。EQ 开启时默认端点就是 FxSound 虚拟设备，
@@ -27,6 +28,7 @@ pub fn default_device() -> Result<DeviceInfo, String> {
     let device = host
         .default_output_device()
         .ok_or("找不到默认音频输出设备")?;
+    let device_name = device.name().unwrap_or_default();
     let supported = device
         .default_output_config()
         .map_err(|e| format!("读取默认输出格式失败：{e}"))?;
@@ -36,7 +38,15 @@ pub fn default_device() -> Result<DeviceInfo, String> {
         device,
         config,
         sample_format,
+        device_name,
     })
+}
+
+/// 当前系统默认输出设备名（用于播放中跟随设备切换，如开关 EQ 的 FxSound 虚拟声卡）
+pub fn default_output_name() -> Option<String> {
+    let host = cpal::default_host();
+    let device = host.default_output_device()?;
+    device.name().ok()
 }
 
 pub fn start_with(
@@ -56,12 +66,13 @@ pub fn start_with(
             let fp = frames_played.clone();
             let g = gain_target.clone();
             let mut cons = consumer;
-            let mut last_gain = f32::from_bits(g.load(Ordering::Relaxed));
+            let rate = info.config.sample_rate.0;
+            let mut last_gain = 0.0f32;
             info.device
                 .build_output_stream(
                     &info.config,
                     move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                        fill_f32(data, &mut cons, &g, &fp, channels, &mut last_gain);
+                        fill_f32(data, &mut cons, &g, &fp, channels, rate, &mut last_gain);
                     },
                     err_cb,
                     None,
@@ -72,7 +83,8 @@ pub fn start_with(
             let fp = frames_played.clone();
             let g = gain_target.clone();
             let mut cons = consumer;
-            let mut last_gain = f32::from_bits(g.load(Ordering::Relaxed));
+            let rate = info.config.sample_rate.0;
+            let mut last_gain = 0.0f32;
             let mut tmp: Vec<f32> = Vec::new();
             info.device
                 .build_output_stream(
@@ -81,7 +93,7 @@ pub fn start_with(
                         if tmp.len() != data.len() {
                             tmp.resize(data.len(), 0.0);
                         }
-                        fill_f32(&mut tmp, &mut cons, &g, &fp, channels, &mut last_gain);
+                        fill_f32(&mut tmp, &mut cons, &g, &fp, channels, rate, &mut last_gain);
                         for (dst, src) in data.iter_mut().zip(tmp.iter()) {
                             *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                         }
@@ -95,7 +107,8 @@ pub fn start_with(
             let fp = frames_played.clone();
             let g = gain_target.clone();
             let mut cons = consumer;
-            let mut last_gain = f32::from_bits(g.load(Ordering::Relaxed));
+            let rate = info.config.sample_rate.0;
+            let mut last_gain = 0.0f32;
             let mut tmp: Vec<f32> = Vec::new();
             info.device
                 .build_output_stream(
@@ -104,7 +117,7 @@ pub fn start_with(
                         if tmp.len() != data.len() {
                             tmp.resize(data.len(), 0.0);
                         }
-                        fill_f32(&mut tmp, &mut cons, &g, &fp, channels, &mut last_gain);
+                        fill_f32(&mut tmp, &mut cons, &g, &fp, channels, rate, &mut last_gain);
                         for (dst, src) in data.iter_mut().zip(tmp.iter()) {
                             let v = (src.clamp(-1.0, 1.0) + 1.0) * 0.5;
                             *dst = (v * u16::MAX as f32) as u16;
@@ -191,14 +204,19 @@ fn set_session_display_name(name: &str) -> bool {
     }
 }
 
+/// 增益渐变时间常数：指数趋近目标，约 3 倍时间常数后基本到位（听感约 400ms 淡入淡出）。
+/// 在回调内按帧连续计算，与音量大小无关，避免音量低时淡变短到听不出来。
+const FADE_SECS: f32 = 0.13;
+
 /// 从环形缓冲取样本填满整个回调缓冲；不足部分补静音（欠载不报错，只少声音）。
-/// 增益在回调内做线性斜坡（上一个回调的增益 → 目标增益），避免调音量时「咔」一声。
+/// 增益在回调内按采样连续限速趋近目标增益，切歌/暂停时平滑淡出淡入，避免「咔」声。
 fn fill_f32(
     data: &mut [f32],
     cons: &mut HeapCons<f32>,
     gain_target: &AtomicU32,
     frames_played: &AtomicU64,
     channels: usize,
+    sample_rate: u32,
     last_gain: &mut f32,
 ) {
     let target = f32::from_bits(gain_target.load(Ordering::Relaxed));
@@ -216,19 +234,21 @@ fn fill_f32(
         *s = 0.0;
     }
 
-    let step = if n > 0 {
-        (target - *last_gain) / n as f32
-    } else {
-        0.0
-    };
+    let ch = channels.max(1);
+    let coef = 1.0 - (-1.0 / (sample_rate.max(1) as f32 * FADE_SECS)).exp();
     let mut g = *last_gain;
-    for s in data.iter_mut() {
-        *s *= g;
-        g += step;
+    let mut i = 0usize;
+    while i < n {
+        g += (target - g) * coef;
+        let end = (i + ch).min(n);
+        for s in data[i..end].iter_mut() {
+            *s *= g;
+        }
+        i = end;
     }
-    *last_gain = target;
+    *last_gain = g;
 
-    let frames = written / channels.max(1);
+    let frames = written / ch;
     if frames > 0 {
         frames_played.fetch_add(frames as u64, Ordering::Relaxed);
     }

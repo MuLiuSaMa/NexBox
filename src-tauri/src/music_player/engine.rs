@@ -35,6 +35,14 @@ pub type EmitFn = Box<dyn Fn(&str, serde_json::Value) + Send>;
 
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 const STATE_MIN_GAP: Duration = Duration::from_millis(50);
+/// 淡出后旧输出流保留时长：指数渐隐留足尾部时间，避免在残余音量下丢流产生轻微咔声
+const FADE_OUT_HOLD_SECS: f32 = 0.9;
+
+/// 正在淡出的旧输出会话：目标增益置 0，等回调滑到静音后丢弃
+struct FadingSession {
+    _output: Output,
+    started: Instant,
+}
 
 /// 等级(0~1) → 增益，与前端 `src/lib/volume.ts` 的平方曲线保持一致
 fn volume_to_gain(level: f32) -> f32 {
@@ -68,7 +76,9 @@ struct Engine {
     converter: Option<Converter>,
     output: Option<Output>,
     producer: Option<ringbuf::HeapProd<f32>>,
+    /// 当前会话的增益目标（音量）；淡入/淡出限速在音频回调内完成
     gain: Arc<AtomicU32>,
+    fading: Vec<FadingSession>,
     playing: bool,
     eof: bool,
     /// 本次输出会话的起点（seek / 恢复播放后的位置），位置 = base_ms + 已播帧换算
@@ -87,6 +97,9 @@ struct Engine {
     tap: SpectrumTap,
     spectrum_enabled: bool,
     last_spec: Instant,
+    /// 当前输出流绑定的默认设备名；播放中定期比对，切设备（EQ 开关 FxSound）时自动重建流
+    device_name: String,
+    last_device_check: Instant,
 }
 
 impl Engine {
@@ -99,6 +112,7 @@ impl Engine {
             output: None,
             producer: None,
             gain: Arc::new(AtomicU32::new(volume_to_gain(0.7).to_bits())),
+            fading: Vec::new(),
             playing: false,
             eof: false,
             base_ms: 0,
@@ -116,6 +130,8 @@ impl Engine {
             tap: SpectrumTap::new(),
             spectrum_enabled: false,
             last_spec: Instant::now(),
+            device_name: String::new(),
+            last_device_check: Instant::now(),
         };
         engine.write_snapshot();
         engine
@@ -137,6 +153,10 @@ impl Engine {
                 self.detect_end();
             }
             self.tick();
+            if self.playing && self.last_device_check.elapsed() >= Duration::from_millis(500) {
+                self.last_device_check = Instant::now();
+                self.follow_default_device();
+            }
         }
         log::info!("[music-player] 播放线程退出");
     }
@@ -165,13 +185,7 @@ impl Engine {
     // ── 播放控制 ──────────────────────────────────────────────
 
     fn play(&mut self, source: Source, meta: TrackMeta, start_ms: u64) {
-        self.stop_output();
-        self.pending.clear();
-        self.eof = false;
-        self.base_ms = 0;
-        self.last_frames = 0;
-        self.idle_ticks = 0;
-
+        // 先打开新解码器：打开期间旧歌靠环形缓冲继续播放，不打断
         let decoder = match &source {
             Source::File(path) => Decoder::open(path),
             Source::Url(url) => Decoder::open_url(url),
@@ -183,6 +197,14 @@ impl Engine {
                 return;
             }
         };
+
+        // 旧输出转入淡出列表：继续消耗已缓冲的旧音频并渐隐，与新歌淡入形成交叉淡变
+        self.retire_output();
+        self.pending.clear();
+        self.eof = false;
+        self.base_ms = 0;
+        self.last_frames = 0;
+        self.idle_ticks = 0;
 
         self.duration_ms = if decoder.duration_ms > 0 {
             decoder.duration_ms
@@ -238,7 +260,7 @@ impl Engine {
         }
         let pos = self.position_ms();
         self.base_ms = pos;
-        self.stop_output();
+        self.retire_output();
         self.playing = false;
         self.dirty = true;
     }
@@ -266,7 +288,7 @@ impl Engine {
     fn seek(&mut self, ms: u64) {
         let target = if self.duration_ms > 0 { ms.min(self.duration_ms) } else { ms };
         let was_playing = self.playing;
-        self.stop_output();
+        self.retire_output();
         self.base_ms = target;
         self.pending.clear();
         self.eof = false;
@@ -290,7 +312,7 @@ impl Engine {
     }
 
     fn stop(&mut self) {
-        self.stop_output();
+        self.retire_output();
         self.decoder = None;
         self.converter = None;
         self.pending.clear();
@@ -305,6 +327,19 @@ impl Engine {
         s.artist.clear();
         s.cover.clear();
         s.provider.clear();
+        drop(s);
+        // 立即下发归零进度：否则前端进度条要等下一次 250ms 周期事件才复位
+        self.emit_json(
+            "music:position",
+            PositionPayload {
+                position_ms: 0,
+                duration_ms: 0,
+                playing: false,
+                at: now_ms(),
+                song_id: String::new(),
+            },
+        );
+        self.last_pos_emit = Instant::now();
     }
 
     fn set_volume(&mut self, level: f32) {
@@ -318,13 +353,14 @@ impl Engine {
 
     fn start_output(&mut self, from_ms: u64) -> Result<(), String> {
         let t0 = Instant::now();
-        self.stop_output();
+        self.retire_output();
 
         let decoder = self.decoder.as_ref().ok_or("没有可播放的曲目")?;
         let src_rate = decoder.sample_rate;
         let src_ch = decoder.channels;
 
         let info: DeviceInfo = output::default_device()?;
+        self.device_name = info.device_name.clone();
         let rate = info.config.sample_rate.0;
         let channels = info.config.channels as usize;
         self.out_rate = rate;
@@ -332,6 +368,7 @@ impl Engine {
 
         let converter = Converter::new(src_rate, src_ch, rate, channels)?;
         let pair = ring::new_ring(rate, channels);
+        // 回调从 last_gain=0 起步并按采样限速趋近目标，自带平滑淡入
         let out = output::start_with(info, pair.cons, self.gain.clone())?;
 
         self.converter = Some(converter);
@@ -346,10 +383,70 @@ impl Engine {
         Ok(())
     }
 
-    fn stop_output(&mut self) {
-        self.output = None;
+    /// 停止当前输出：不硬砍，把旧会话目标增益清零交给回调平滑滑到静音，稍后再丢弃流
+    fn retire_output(&mut self) {
+        if let Some(out) = self.output.take() {
+            let old_gain = self.gain.clone();
+            let current = f32::from_bits(old_gain.load(Ordering::Relaxed));
+            if current > 0.0 {
+                old_gain.store(0.0f32.to_bits(), Ordering::Relaxed);
+                self.fading.push(FadingSession {
+                    _output: out,
+                    started: Instant::now(),
+                });
+            }
+        }
         self.producer = None;
         self.converter = None;
+        // 当前会话的增益句柄切到全新的 Arc，后续调音量不会误改正在淡出的旧流
+        self.gain = Arc::new(AtomicU32::new(volume_to_gain(self.volume).to_bits()));
+    }
+
+    /// 丢弃已淡完的旧输出流
+    fn advance_fades(&mut self) {
+        self.fading
+            .retain(|f| f.started.elapsed().as_secs_f32() < FADE_OUT_HOLD_SECS);
+    }
+
+    /// 播放中跟随系统默认输出设备变化（开/关 EQ 会切换 FxSound 虚拟声卡）：
+    /// 旧流仍绑在原设备会绕过 EQ 或落在已停用的虚拟设备上没声音，需要按当前位置重建输出流。
+    fn follow_default_device(&mut self) {
+        if self.decoder.is_none() {
+            return;
+        }
+        let Some(name) = output::default_output_name() else { return };
+        let changed = self.output.is_none()
+            || (!self.device_name.is_empty() && name != self.device_name);
+        if !changed {
+            return;
+        }
+        let pos = if self.output.is_some() {
+            self.position_ms()
+        } else {
+            self.base_ms
+        };
+        log::info!(
+            "[music-player] 默认输出设备变化（'{}' -> '{}'），按 {}ms 重建输出流",
+            self.device_name,
+            name,
+            pos
+        );
+        self.retire_output();
+        self.pending.clear();
+        self.eof = false;
+        self.last_frames = 0;
+        self.idle_ticks = 0;
+        if let Some(dec) = self.decoder.as_mut() {
+            if let Err(e) = dec.seek_ms(pos) {
+                self.fail(&e);
+                return;
+            }
+        }
+        self.base_ms = pos;
+        if let Err(e) = self.start_output(pos) {
+            // 设备切换瞬间可能短暂不可用：保持播放态，下个轮询周期再试
+            log::warn!("[music-player] 设备切换后重建输出失败（稍后重试）：{e}");
+        }
     }
 
     /// 解码并尽量填满环形缓冲（低水位 0.25 秒，避免频繁唤醒）
@@ -458,7 +555,7 @@ impl Engine {
 
         if self.idle_ticks >= 3 {
             self.base_ms = self.duration_ms;
-            self.stop_output();
+            self.retire_output();
             self.playing = false;
             self.eof = false;
             self.dirty = true;
@@ -479,16 +576,19 @@ impl Engine {
     // ── 事件与快照 ────────────────────────────────────────────
 
     fn tick(&mut self) {
+        self.advance_fades();
         let pos = self.position_ms();
 
         if self.last_pos_emit.elapsed() >= POSITION_INTERVAL {
             self.last_pos_emit = Instant::now();
             if self.playing || self.dirty {
+                let song_id = self.snapshot.read().unwrap().song_id.clone();
                 let payload = PositionPayload {
                     position_ms: pos,
                     duration_ms: self.duration_ms,
                     playing: self.playing,
                     at: now_ms(),
+                    song_id,
                 };
                 self.emit_json("music:position", payload);
             }
@@ -543,7 +643,7 @@ impl Engine {
     fn fail(&mut self, message: &str) {
         log::warn!("[music-player] {message}");
         self.playing = false;
-        self.stop_output();
+        self.retire_output();
         self.dirty = true;
         self.write_snapshot();
         self.emit_json(

@@ -1,37 +1,107 @@
 import { Box, HStack, Text, VStack, Input, Portal } from "@chakra-ui/react";
-import { useState, useRef, useEffect, useCallback } from "react";
-import { isValidHexColor, hexToHsv, hsvToHex, colorToHex } from "@/lib/color-utils";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, startTransition } from "react";
+import { isValidHexColor, hexToHsv, hsvToHex, colorToHex, hexToRgba } from "@/lib/color-utils";
 import { rafThrottle } from "@/lib/raf-throttle";
+import { useThemeColor } from "@/contexts/theme-color-context";
 
 import { useColorValue } from "@/hooks/use-color-value";
 const SV_PANEL_W = 200;
 const SV_PANEL_H = 150;
 
 const PANEL_HEIGHT = 240;
+const PARENT_NOTIFY_INTERVAL = 60;
+
+interface Hsv { h: number; s: number; v: number }
 
 export function CustomColorPicker({ color, onChange, compact }: { color: string; onChange: (c: string) => void; compact?: boolean }) {
   const cm = useColorValue();
+  const { config: themeConfig } = useThemeColor();
+  const primaryColor = themeConfig.primaryColor;
+  const inputBg = cm("white", "#1a1a1a");
+  const inputColor = cm("gray.800", "#e0e0e0");
   const [isOpen, setIsOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
   const panelContentRef = useRef<HTMLDivElement>(null);
   const [popoverPos, setPopoverPos] = useState({ top: 0, left: 0 });
   const svRef = useRef<HTMLDivElement>(null);
+  const svCanvasRef = useRef<HTMLCanvasElement>(null);
+  const svBaseRef = useRef<HTMLCanvasElement | null>(null);
+  const svBaseHueRef = useRef<number | null>(null);
   const hueRef = useRef<HTMLDivElement>(null);
+  const hueThumbRef = useRef<HTMLDivElement>(null);
+  const previewSwatchRef = useRef<HTMLDivElement>(null);
+  const previewHexRef = useRef<HTMLParagraphElement>(null);
+  const hexInputFieldRef = useRef<HTMLInputElement>(null);
   const isDragging = useRef<"sv" | "hue" | null>(null);
+  const dragRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
 
-  const hsv = hexToHsv(color);
-  const hsvRef = useRef(hsv);
-  hsvRef.current = hsv;
-  const hueValueRef = useRef(hsv.h);
-  hueValueRef.current = hsv.h;
+  const [displayColor, setDisplayColor] = useState(() => color);
+  const [displayHsv, setDisplayHsv] = useState(() => hexToHsv(color));
+  const hsvRef = useRef<Hsv>(displayHsv);
+  hsvRef.current = displayHsv;
+  const localColorRef = useRef(color);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const pendingColorRef = useRef<string | null>(null);
+  const lastNotifyRef = useRef(0);
+  const notifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cardBorder = cm("gray.200", "#333333");
   const hexTextColor = cm("gray.700", "#e0e0e0");
-  const [hexInput, setHexInput] = useState(colorToHex(color));
 
-  useEffect(() => { setHexInput(colorToHex(color)); }, [color]);
+  useEffect(() => {
+    if (isDragging.current) return;
+    const nextHsv = hexToHsv(color);
+    hsvRef.current = nextHsv;
+    localColorRef.current = color;
+    setDisplayHsv(nextHsv);
+    setDisplayColor(color);
+    if (hexInputFieldRef.current) hexInputFieldRef.current.value = colorToHex(color);
+  }, [color]);
+
+  const syncPreviewDom = useCallback((hex: string) => {
+    if (triggerRef.current) triggerRef.current.style.backgroundColor = hex;
+    if (previewSwatchRef.current) previewSwatchRef.current.style.backgroundColor = hex;
+    if (previewHexRef.current) previewHexRef.current.textContent = hex;
+    if (hexInputFieldRef.current) hexInputFieldRef.current.value = hex;
+  }, []);
+
+  const sendPendingColor = useCallback(() => {
+    const pending = pendingColorRef.current;
+    if (pending === null) return;
+    pendingColorRef.current = null;
+    lastNotifyRef.current = performance.now();
+    syncPreviewDom(pending);
+    startTransition(() => {
+      onChangeRef.current(pending);
+    });
+  }, [syncPreviewDom]);
+
+  const flushParentChange = useCallback(() => {
+    if (notifyTimerRef.current) {
+      clearTimeout(notifyTimerRef.current);
+      notifyTimerRef.current = null;
+    }
+    sendPendingColor();
+  }, [sendPendingColor]);
+
+  const queueParentChange = useCallback((hex: string) => {
+    pendingColorRef.current = hex;
+    if (notifyTimerRef.current) return;
+    const elapsed = performance.now() - lastNotifyRef.current;
+    const delay = Math.max(0, PARENT_NOTIFY_INTERVAL - elapsed);
+    notifyTimerRef.current = setTimeout(() => {
+      notifyTimerRef.current = null;
+      sendPendingColor();
+    }, delay);
+  }, [sendPendingColor]);
+
+  useEffect(() => () => {
+    if (notifyTimerRef.current) {
+      clearTimeout(notifyTimerRef.current);
+      notifyTimerRef.current = null;
+    }
+  }, []);
 
   // Use a custom mousedown handler instead of useOutsideClick because
   // the picker panel is rendered via Portal (outside panelRef in the DOM),
@@ -79,19 +149,107 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
     };
   }, [isOpen]);
 
-  // SV panel: 2D saturation-value picker
-  // 依赖里的 hsv.h 用不到（更新内部走 hueValueRef），且会导致每次渲染重建回调
+  const drawSvCanvas = useCallback((hsv: Hsv) => {
+    const canvas = svCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pixelW = Math.round(SV_PANEL_W * dpr);
+    const pixelH = Math.round(SV_PANEL_H * dpr);
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+      svBaseHueRef.current = null;
+    }
+    let base = svBaseRef.current;
+    if (!base) {
+      base = document.createElement("canvas");
+      svBaseRef.current = base;
+    }
+    if (base.width !== pixelW || base.height !== pixelH) {
+      base.width = pixelW;
+      base.height = pixelH;
+      svBaseHueRef.current = null;
+    }
+    if (svBaseHueRef.current !== hsv.h) {
+      const bctx = base.getContext("2d");
+      if (bctx) {
+        bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        bctx.clearRect(0, 0, SV_PANEL_W, SV_PANEL_H);
+        const hueGradient = bctx.createLinearGradient(0, 0, SV_PANEL_W, 0);
+        hueGradient.addColorStop(0, "#ffffff");
+        hueGradient.addColorStop(1, `hsl(${hsv.h}, 100%, 50%)`);
+        bctx.fillStyle = hueGradient;
+        bctx.fillRect(0, 0, SV_PANEL_W, SV_PANEL_H);
+        const valueGradient = bctx.createLinearGradient(0, SV_PANEL_H, 0, 0);
+        valueGradient.addColorStop(0, "rgba(0,0,0,1)");
+        valueGradient.addColorStop(1, "rgba(0,0,0,0)");
+        bctx.fillStyle = valueGradient;
+        bctx.fillRect(0, 0, SV_PANEL_W, SV_PANEL_H);
+        svBaseHueRef.current = hsv.h;
+      }
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pixelW, pixelH);
+    ctx.drawImage(base, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const cx = hsv.s / 100 * SV_PANEL_W;
+    const cy = (1 - hsv.v / 100) * SV_PANEL_H;
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.5)";
+    ctx.shadowBlur = 3;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (isOpen) drawSvCanvas(hsvRef.current);
+  }, [isOpen, displayHsv, drawSvCanvas]);
+
+  const paintLocalColor = (hex: string, hsv: Hsv) => {
+    const prevHue = hsvRef.current.h;
+    hsvRef.current = hsv;
+    localColorRef.current = hex;
+    drawSvCanvas(hsv);
+    if (prevHue !== hsv.h && hueThumbRef.current) {
+      hueThumbRef.current.style.transform = `translate3d(${(hsv.h / 360 * SV_PANEL_W - 5).toFixed(2)}px, 0, 0)`;
+    }
+  };
+
+  const finishDrag = () => {
+    isDragging.current = null;
+    dragRectRef.current = null;
+    syncPreviewDom(localColorRef.current);
+    setDisplayHsv(hsvRef.current);
+    setDisplayColor(localColorRef.current);
+    flushParentChange();
+  };
+
   const handleSvMouseDown = useCallback((e: React.MouseEvent) => {
     isDragging.current = "sv";
+    const rect = svRef.current?.getBoundingClientRect();
+    dragRectRef.current = rect
+      ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+      : null;
     updateSvFromMouse(e);
     const onMove = rafThrottle((ev: MouseEvent) => updateSvFromMouse(ev));
-    const onUp = () => { isDragging.current = null; onMove.cancel(); document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); };
+    const onUp = () => {
+      onMove.cancel();
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      finishDrag();
+    };
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp);
   }, []);
 
   const updateSvFromMouse = (e: { clientX: number; clientY: number }) => {
-    const rect = svRef.current?.getBoundingClientRect();
+    const rect = dragRectRef.current ?? svRef.current?.getBoundingClientRect();
     if (!rect) return;
     let x = (e.clientX - rect.left) / rect.width;
     let y = (e.clientY - rect.top) / rect.height;
@@ -99,41 +257,56 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
     y = Math.max(0, Math.min(1, y));
     const s = x * 100;
     const v = (1 - y) * 100;
-    const newHex = hsvToHex(hueValueRef.current, s, v);
-    // 通过 ref 调用最新的 onChange：拖拽过程中组件会不断重渲染，直接使用闭包里的 onChange
-    // 可能拿到旧 render 的版本（例如基于旧 settings 的 updateSetting），导致保存时把透明度等其它设置覆盖回旧值
-    onChangeRef.current(newHex);
+    const nextHsv = { h: hsvRef.current.h, s, v };
+    const newHex = hsvToHex(nextHsv.h, s, v);
+    paintLocalColor(newHex, nextHsv);
+    queueParentChange(newHex);
   };
 
   // Hue slider
   const updateHueFromMouse = (e: { clientX: number }) => {
-    const rect = hueRef.current?.getBoundingClientRect();
+    const rect = dragRectRef.current ?? hueRef.current?.getBoundingClientRect();
     if (!rect) return;
     let x = (e.clientX - rect.left) / rect.width;
     x = Math.max(0, Math.min(1, x));
-    const newHex = hsvToHex(x * 360, hsvRef.current.s, hsvRef.current.v);
-    onChangeRef.current(newHex);
+    const prev = hsvRef.current;
+    const nextHsv = { h: x * 360, s: prev.s, v: prev.v };
+    const newHex = hsvToHex(nextHsv.h, nextHsv.s, nextHsv.v);
+    paintLocalColor(newHex, nextHsv);
+    queueParentChange(newHex);
   };
 
   const handleHueMouseDown = useCallback((e: React.MouseEvent) => {
     isDragging.current = "hue";
+    const rect = hueRef.current?.getBoundingClientRect();
+    dragRectRef.current = rect
+      ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+      : null;
     updateHueFromMouse(e);
     const onMove = rafThrottle((ev: MouseEvent) => updateHueFromMouse(ev));
-    const onUp = () => { isDragging.current = null; onMove.cancel(); document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); };
+    const onUp = () => {
+      onMove.cancel();
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      finishDrag();
+    };
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp);
   }, []);
 
   const handleHexInputChange = (value: string) => {
-    setHexInput(value);
     if (isValidHexColor(value)) {
-      onChange(value);
+      const normalized = colorToHex(value);
+      const nextHsv = hexToHsv(normalized);
+      hsvRef.current = nextHsv;
+      localColorRef.current = normalized;
+      setDisplayHsv(nextHsv);
+      setDisplayColor(normalized);
+      onChangeRef.current(value);
     }
   };
 
-  const cursorX = hsv.s / 100 * SV_PANEL_W;
-  const cursorY = (1 - hsv.v / 100) * SV_PANEL_H;
-  const huePos = hsv.h / 360 * SV_PANEL_W;
+  const huePos = displayHsv.h / 360 * SV_PANEL_W;
 
   return (
     <Box position="relative" ref={panelRef}>
@@ -143,7 +316,7 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
           ref={triggerRef}
           w={compact ? "32px" : "40px"} h={compact ? "32px" : "40px"}
           borderRadius="md"
-          bg={color}
+          style={{ backgroundColor: displayColor }}
           border="1px solid"
           borderColor={cardBorder}
           cursor="pointer"
@@ -153,12 +326,23 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
         />
         {!compact && (
           <Input
-            value={hexInput}
+            ref={hexInputFieldRef}
+            defaultValue={colorToHex(color)}
             onChange={(e) => handleHexInputChange(e.target.value)}
             placeholder="#98DDD0"
             size="sm"
             width="120px"
             borderRadius="lg"
+            bg={inputBg}
+            color={inputColor}
+            border="1px solid"
+            borderColor={hexToRgba(primaryColor, 0.4)}
+            _hover={{ borderColor: hexToRgba(primaryColor, 0.7) }}
+            _focus={{
+              borderColor: primaryColor,
+              boxShadow: `0 0 0 3px ${hexToRgba(primaryColor, 0.22)}`,
+            }}
+            transition="all 0.2s"
           />
         )}
       </HStack>
@@ -186,30 +370,20 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
             w={`${SV_PANEL_W + 24}px`}
           >
             <VStack spacing={3} align="stretch">
-              {/* SV square */}
+              {/* SV square (drawn on canvas, cursor included) */}
               <Box
                 ref={svRef}
                 w={`${SV_PANEL_W}px`}
                 h={`${SV_PANEL_H}px`}
                 borderRadius="md"
+                overflow="hidden"
                 position="relative"
                 cursor="crosshair"
                 onMouseDown={handleSvMouseDown}
-                sx={{
-                  background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hsv.h}, 100%, 50%))`,
-                }}
               >
-                {/* Cursor */}
-                <Box
-                  position="absolute"
-                  left={`${cursorX - 6}px`}
-                  top={`${cursorY - 6}px`}
-                  w="12px" h="12px"
-                  borderRadius="full"
-                  data-corner="round"
-                  border="2px solid white"
-                  boxShadow="0 0 3px rgba(0,0,0,0.5)"
-                  pointerEvents="none"
+                <canvas
+                  ref={svCanvasRef}
+                  style={{ width: "100%", height: "100%", display: "block" }}
                 />
               </Box>
 
@@ -223,27 +397,29 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
                 position="relative"
                 cursor="pointer"
                 onMouseDown={handleHueMouseDown}
-                sx={{
+                style={{
                   background: "linear-gradient(to right, #f00 0%, #ff0 17%, #0f0 33%, #0ff 50%, #00f 67%, #f0f 83%, #f00 100%)",
                 }}
               >
                 <Box
+                  ref={hueThumbRef}
                   position="absolute"
-                  left={`${huePos - 5}px`}
+                  left={0}
                   top="-3px"
                   w="10px" h="20px"
                   borderRadius="sm"
                   border="2px solid white"
                   boxShadow="0 0 3px rgba(0,0,0,0.5)"
                   pointerEvents="none"
+                  style={{ transform: `translate3d(${huePos - 5}px, 0, 0)`, willChange: "transform" }}
                 />
               </Box>
 
               {/* Preview + hex */}
               <HStack spacing={2}>
-                <Box w="24px" h="24px" borderRadius="md" bg={color} flexShrink={0} />
-                <Text fontSize="xs" fontWeight="semibold" letterSpacing="0.03em" color={hexTextColor}>
-                  {colorToHex(color)}
+                <Box ref={previewSwatchRef} w="24px" h="24px" borderRadius="md" style={{ backgroundColor: displayColor }} flexShrink={0} />
+                <Text ref={previewHexRef} fontSize="xs" fontWeight="semibold" letterSpacing="0.03em" color={hexTextColor}>
+                  {colorToHex(displayColor)}
                 </Text>
               </HStack>
             </VStack>

@@ -296,15 +296,16 @@ export function MainLayout({ children }: MainLayoutProps) {
       >
         <img
           src={layer.url}
+          data-nexbox-background-source={layer.fading ? undefined : ""}
           alt=""
           style={{
             width: "100%",
             height: "100%",
             objectFit: "cover",
             display: "block",
-            filter: backgroundFilter,
+            filter: `var(--nexbox-bg-filter, ${backgroundFilter ?? "none"})`,
             willChange: backgroundFilter ? "filter" : undefined,
-            opacity: backgroundLayerOpacity,
+            opacity: `var(--nexbox-bg-opacity, ${backgroundLayerOpacity})`,
           }}
         />
       </Box>
@@ -353,6 +354,7 @@ export function MainLayout({ children }: MainLayoutProps) {
           <video
             ref={videoRef}
             src={videoSrc!}
+            data-nexbox-background-source=""
             autoPlay
             muted
             loop
@@ -364,8 +366,8 @@ export function MainLayout({ children }: MainLayoutProps) {
               width: "100%",
               height: "100%",
               objectFit: "cover",
-              filter: backgroundFilter,
-              opacity: backgroundLayerOpacity,
+              filter: `var(--nexbox-bg-filter, ${backgroundFilter ?? "none"})`,
+              opacity: `var(--nexbox-bg-opacity, ${backgroundLayerOpacity})`,
             }}
           />
         </Box>
@@ -389,7 +391,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       >
         {/* 背景镜像：与视口完全同框（fixed 包装层内 absolute inset 0），
             玻璃卡片在同一个 backdrop root 里采样它；被渐隐淡掉时露出同一张底层背景。 */}
-        {liquidGlassEnabled && topFadeEnabled && (
+        {mirrorHasPicture && topFadeEnabled && (
           <Box
             aria-hidden
             position="absolute"

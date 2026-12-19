@@ -170,7 +170,7 @@ export type PlayMode = "list" | "heartbeat" | "shuffle" | "one";
 export type PlaybackQuality = "jymaster" | "hires" | "lossless" | "exhigh" | "standard";
 
 /// 音乐平台类型
-export type MusicProvider = "netease" | "kugou" | "qqmusic" | "migu" | "qishui";
+export type MusicProvider = "netease" | "kugou" | "kugou_concept" | "qqmusic" | "migu" | "qishui";
 
 /// 外部客户端播放状态（SMTC 接管，非登录平台）
 export interface ExternalTrack {

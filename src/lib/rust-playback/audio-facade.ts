@@ -18,6 +18,7 @@ type PositionPayload = {
   durationMs: number;
   playing: boolean;
   at: number;
+  songId?: string;
 };
 
 type StatePayload = {
@@ -38,6 +39,7 @@ export class RustAudioFacade extends EventTarget {
   private unlisten: UnlistenFn[] = [];
   private disposed = false;
   private seekTimer: ReturnType<typeof setTimeout> | null = null;
+  private expectedSongId: string | null = null;
 
   /** 兼容 HTMLAudioElement 的普通属性（Rust 模式下没有实际意义） */
   volume = 1;
@@ -68,6 +70,15 @@ export class RustAudioFacade extends EventTarget {
 
   get paused(): boolean {
     return !this.playing;
+  }
+
+  /** 切歌时登记目标曲目：只接受该曲的进度/状态事件，旧曲在途事件全部丢弃 */
+  expectTrack(songId: string): void {
+    this.expectedSongId = songId;
+    this.basePosMs = 0;
+    this.baseAt = performance.now();
+    this.knownDuration = 0;
+    this.setPlaying(false);
   }
 
   play(): Promise<void> {
@@ -135,14 +146,21 @@ export class RustAudioFacade extends EventTarget {
   }
 
   private onPosition(p: PositionPayload): void {
+    if (this.expectedSongId && (p.songId || "") !== this.expectedSongId) return;
+    const prevDuration = this.knownDuration;
     this.basePosMs = p.positionMs;
     this.baseAt = performance.now();
     if (p.durationMs > 0) this.knownDuration = p.durationMs / 1000;
     this.setPlaying(p.playing);
+    // 时长常常先随 position 到达；此前只静默更新会导致 loadedmetadata 不再触发、进度条时长一直为空
+    if (Math.abs(this.knownDuration - prevDuration) > 0.5) {
+      this.dispatchEvent(new Event("loadedmetadata"));
+    }
     this.dispatchEvent(new Event("timeupdate"));
   }
 
   private onState(s: StatePayload): void {
+    if (this.expectedSongId && s.songId && s.songId !== this.expectedSongId) return;
     const prevDuration = this.knownDuration;
     if (s.durationMs > 0) this.knownDuration = s.durationMs / 1000;
     if (!s.playing) {

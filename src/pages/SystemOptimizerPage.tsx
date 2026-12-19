@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo, memo } from "react";
 import type { TFunction } from "i18next";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import {
   Box,
   Heading,
@@ -8,7 +9,6 @@ import {
   Text,
   SimpleGrid,
   Flex,
-  Switch,
   Button,
   useColorModeValue,
   Spinner,
@@ -144,7 +144,7 @@ const OptimizeCard = memo(function OptimizeCard({
           />
         </Box>
       ) : (
-        <Switch
+        <ThemeSwitch
           isChecked={isOptimized}
           isDisabled={isToggling || !available}
           onChange={() => onToggle(item, !isOptimized)}

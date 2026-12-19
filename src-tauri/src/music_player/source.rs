@@ -1,5 +1,7 @@
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::time::Duration;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use symphonia::core::io::MediaSource;
 
@@ -8,9 +10,9 @@ use symphonia::core::io::MediaSource;
 /// 走的是本地音频代理 `http://127.0.0.1:<port>/audio?url=...`：
 /// Referer、Cookie、Range 透传都由代理负责，播放器只管读字节。
 ///
-/// 缓冲策略：512KB 一块（≈13s@320kbps），读空了就按当前 offset 重新发 Range 请求。
-/// 起播延迟主要来自首块，本地回环下通常 <100ms。
-const CHUNK: usize = 512 * 1024;
+/// 缓冲策略：64KB 一块（≈2s@256kbps），起播只等首块；读空了就按当前 offset 重新发 Range 请求。
+/// 首块在初始化时与「探测总长度」合并成一次请求，省掉一次往返、降低切歌起播延迟。
+const CHUNK: usize = 64 * 1024;
 
 pub struct HttpSource {
     client: reqwest::blocking::Client,
@@ -36,18 +38,19 @@ impl HttpSource {
             buf: Vec::new(),
             buf_start: 0,
         };
-        src.probe_len();
+        src.prime();
         Ok(src)
     }
 
-    /// 用 `Range: bytes=0-0` 探一次总长度（决定进度条与 seek 上限）
-    fn probe_len(&mut self) {
+    /// 首次请求：一次拿到总长度（Content-Range）与首块音频数据
+    fn prime(&mut self) {
         let resp = self
             .client
             .get(&self.url)
-            .header("Range", "bytes=0-0")
+            .header("Range", format!("bytes=0-{}", CHUNK - 1))
             .send();
-        let Ok(resp) = resp else { return };
+        let Ok(mut resp) = resp else { return };
+        let status = resp.status();
         if let Some(total) = resp
             .headers()
             .get("content-range")
@@ -56,14 +59,29 @@ impl HttpSource {
             .and_then(|v| v.parse::<u64>().ok())
         {
             self.len = Some(total);
-            return;
-        }
-        if resp.status().is_success() {
+        } else if status.is_success() {
             self.len = resp
                 .headers()
                 .get("content-length")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u64>().ok());
+        }
+        if !(status.is_success() || status.as_u16() == 206) {
+            return;
+        }
+        let mut chunk = vec![0u8; CHUNK];
+        let mut read = 0usize;
+        while read < CHUNK {
+            match resp.read(&mut chunk[read..]) {
+                Ok(0) => break,
+                Ok(n) => read += n,
+                Err(_) => break,
+            }
+        }
+        if read > 0 {
+            chunk.truncate(read);
+            self.buf = chunk;
+            self.buf_start = 0;
         }
     }
 
@@ -167,5 +185,85 @@ impl MediaSource for HttpSource {
 
     fn byte_len(&self) -> Option<u64> {
         self.len
+    }
+}
+
+/// 「边写边读」的本地文件源（汽水音乐流式解密产物）。
+///
+/// 解密脚本一边下载加密流一边解密追加到明文文件，同时在 `<path>.meta` 写出最终总长度；
+/// 读取追上当前文件末尾时短暂轮询等待更多数据，而不是把未写完当成 EOF。
+/// 解密中断时脚本会写 `<path>.meta.err`，这里检测到后立即结束等待。
+pub struct GrowingFile {
+    file: File,
+    pos: u64,
+    total: u64,
+    err_marker: PathBuf,
+}
+
+impl GrowingFile {
+    pub fn open(path: &str) -> Result<Self, String> {
+        let meta_path = PathBuf::from(format!("{path}.meta"));
+        let meta_text = std::fs::read_to_string(&meta_path).map_err(|e| e.to_string())?;
+        let meta: serde_json::Value = serde_json::from_str(&meta_text).map_err(|e| e.to_string())?;
+        let total = meta
+            .get("total")
+            .and_then(|v| v.as_u64())
+            .filter(|v| *v > 0)
+            .ok_or_else(|| "meta 缺少 total".to_string())?;
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        let err_marker = PathBuf::from(format!("{}.err", meta_path.to_string_lossy()));
+        Ok(Self {
+            file,
+            pos: 0,
+            total,
+            err_marker,
+        })
+    }
+}
+
+impl Read for GrowingFile {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() || self.pos >= self.total {
+            return Ok(0);
+        }
+        let want = (out.len() as u64).min(self.total - self.pos) as usize;
+        let stalled = Instant::now();
+        loop {
+            let n = self.file.read(&mut out[..want])?;
+            if n > 0 {
+                self.pos += n as u64;
+                return Ok(n);
+            }
+            if self.err_marker.exists() {
+                return Err(io::Error::new(io::ErrorKind::Other, "汽水解密中断"));
+            }
+            if stalled.elapsed() > Duration::from_secs(30) {
+                return Ok(0);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Seek for GrowingFile {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let target: i64 = match from {
+            SeekFrom::Start(n) => n as i64,
+            SeekFrom::Current(n) => self.pos as i64 + n,
+            SeekFrom::End(n) => self.total as i64 + n,
+        };
+        self.pos = target.max(0) as u64;
+        self.file.seek(SeekFrom::Start(self.pos))?;
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for GrowingFile {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.total)
     }
 }

@@ -4,6 +4,7 @@ import {
   Text,
   VStack,
   HStack,
+  useColorMode,
   useColorModeValue,
   Grid,
   Button,
@@ -36,12 +37,22 @@ import {
   Trash2,
   ChevronDown,
   Activity,
-  Copy,
+  Share2,
+  Camera,
+  FileText,
+  Code,
 } from "lucide-react";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 import { useHardwareReportExport } from "@/lib/use-hardware-report-export";
+import {
+  formatHardwareMarkdown,
+  formatHardwarePlainText,
+  renderHardwareShareImage,
+  type HardwareShareSection,
+} from "@/lib/hardware-share";
 import { PawnioInstallModal } from "@/components/PawnioInstallModal";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
 import { BrandLogo } from "@/components/hardware-brand-logo";
@@ -227,6 +238,7 @@ function StatCard({
   subTextColor: string;
   liquidGlassEnabled: boolean;
 }) {
+  const cardBorder = useColorModeValue("gray.200", "#333333");
   const cardContent = (
     <Box position="relative" overflow="hidden" p={5} height="140px">
       <VStack align="start" spacing={2} position="relative" zIndex={2}>
@@ -260,7 +272,6 @@ function StatCard({
       <LiquidGlassCard
         overflow="hidden"
         position="relative"
-        borderColor="white"
       >
         {cardContent}
       </LiquidGlassCard>
@@ -272,7 +283,7 @@ function StatCard({
       bg={cardBg}
       borderRadius="3xl"
       border="1px solid"
-      borderColor="white"
+      borderColor={cardBorder}
       overflow="hidden"
       position="relative"
     >
@@ -304,6 +315,7 @@ function DetailCard({
   onClick?: () => void;
   brandText?: string;
 }) {
+  const cardBorder = useColorModeValue("gray.200", "#333333");
   const iconColor =
     type === "cpu"
       ? "#3b82f6"
@@ -349,7 +361,6 @@ function DetailCard({
       <LiquidGlassCard
         overflow="hidden"
         position="relative"
-        borderColor="white"
         cursor={onClick ? "pointer" : undefined}
         onClick={onClick}
       >
@@ -363,7 +374,7 @@ function DetailCard({
       bg={cardBg}
       borderRadius="3xl"
       border="1px solid"
-      borderColor="white"
+      borderColor={cardBorder}
       overflow="hidden"
       position="relative"
       cursor={onClick ? "pointer" : undefined}
@@ -378,16 +389,73 @@ export default function HardwarePage() {
   const toast = useDynamicIsland("cpu");
   const { hardwareInfo } = useAppStartup();
   const { t } = useTranslation();
-  const { liquidGlassEnabled } = useBackground();
+  const { colorMode } = useColorMode();
+  const { liquidGlassEnabled, liquidGlassBlur } = useBackground();
   const adaptiveTitle = useAdaptiveTextColor();
   const { exportReport, isExporting } = useHardwareReportExport();
   const { isOpen: isPawnioModalOpen, onOpen: onPawnioModalOpen, onClose: onPawnioModalClose } = useDisclosure();
+  const [pawnioInstalled, setPawnioInstalled] = useState<boolean | null>(null);
+  const [isClearingHardwareData, setIsClearingHardwareData] = useState(false);
+  const [isSharingScreenshot, setIsSharingScreenshot] = useState(false);
+
+  const refreshPawnioStatus = useCallback(async () => {
+    if (IS_STORE_BUILD) return;
+    try {
+      const status = await invoke<{ installed: boolean }>("check_pawnio_status");
+      setPawnioInstalled(Boolean(status?.installed));
+    } catch (error) {
+      console.error("Failed to check PawnIO status:", error);
+      setPawnioInstalled(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshPawnioStatus();
+  }, [refreshPawnioStatus]);
   
   const cardBg = useColorModeValue("white", "#111111");
   const headingColor = useColorModeValue("gray.900", "#ffffff");
   const textColor = useColorModeValue("gray.800", "#ffffff");
   const subTextColor = useColorModeValue("gray.500", "#ffffff");
   const btnBorderColor = useColorModeValue("gray.300", "#333333");
+  const glassButtonBg = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
+  const glassButtonBgHover = useColorModeValue("rgba(255,255,255,0.35)", "rgba(0,0,0,0.35)");
+  const glassButtonBgActive = useColorModeValue("rgba(255,255,255,0.3)", "rgba(0,0,0,0.3)");
+  const glassButtonBorder = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
+  const glassButtonColor = useColorModeValue("gray.900", "#ffffff");
+  const glassButtonFilter = `blur(var(--nexbox-liquid-glass-blur, ${liquidGlassBlur}px)) saturate(1.3)`;
+  const topActionGlassProps = liquidGlassEnabled
+    ? {
+        bg: glassButtonBg,
+        color: glassButtonColor,
+        border: `1px solid ${glassButtonBorder}`,
+        backdropFilter: glassButtonFilter,
+        position: "relative" as const,
+        _hover: { bg: glassButtonBgHover, borderColor: glassButtonBorder },
+        _active: { bg: glassButtonBgActive },
+        sx: {
+          WebkitBackdropFilter: glassButtonFilter,
+          transform: "translateZ(0)",
+          WebkitTransform: "translateZ(0)",
+          WebkitBackfaceVisibility: "hidden",
+          backfaceVisibility: "hidden",
+          transition:
+            "background 0.45s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.45s cubic-bezier(0.4, 0, 0.2, 1), backdrop-filter 0.45s cubic-bezier(0.4, 0, 0.2, 1)",
+          "&::after": {
+            content: '""',
+            position: "absolute",
+            inset: "-1px",
+            borderRadius: "inherit",
+            padding: "1px",
+            background: glassButtonBorder,
+            WebkitMask: "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+            WebkitMaskComposite: "xor",
+            maskComposite: "exclude",
+            pointerEvents: "none",
+          },
+        },
+      }
+    : {};
 
   const [cpuLoad, setCpuLoad] = useState<number | null>(null);
   const [cpuTemp, setCpuTemp] = useState<number | null>(null);
@@ -750,21 +818,67 @@ export default function HardwarePage() {
     return specs;
   };
 
-  // ─── 复制所有硬件信息 ───
-  // 将分类的 SpecItem 列表转成对齐的分段文本
-  const formatSpecSection = (title: string, specs: SpecItem[]): string => {
-    if (specs.length === 0) return "";
-    const header = `========== ${title} ==========`;
-    // 计算 label 最大宽度，实现整齐对齐
-    const maxLabelLen = Math.max(...specs.map((s) => s.label.length));
-    const body = specs.map((s) => `  ${s.label.padEnd(maxLabelLen)} : ${s.value}`).join("\n");
-    return `${header}\n${body}`;
+  // ─── 分享所有硬件信息 ───
+  const buildHardwareSections = (): HardwareShareSection[] => {
+    if (!hardwareInfo) return [];
+    const sections: HardwareShareSection[] = [];
+    sections.push({
+      title: t("hardware.processor"),
+      icon: "cpu",
+      specs: buildCpuSpecs(hardwareInfo.cpu),
+    });
+    hardwareInfo.gpu.forEach((gpu, i) => {
+      sections.push({
+        title: t("hardware.gpu"),
+        icon: "gpu",
+        specs: buildGpuSpecs(gpu, i),
+      });
+    });
+    sections.push({
+      title: t("hardware.ram"),
+      icon: "ram",
+      specs: buildMemorySpecs(hardwareInfo.memory),
+    });
+    sections.push({
+      title: t("hardware.motherboard"),
+      icon: "motherboard",
+      specs: buildMotherboardSpecs(hardwareInfo.motherboard),
+    });
+    if (hardwareInfo.disk?.length) {
+      sections.push({
+        title: t("hardware.storage"),
+        icon: "storage",
+        specs: buildStorageSpecs(hardwareInfo.disk),
+      });
+    }
+    if (hardwareInfo.sound_card?.length) {
+      sections.push({
+        title: t("hardware.soundCard"),
+        icon: "sound",
+        specs: buildSoundCardSpecs(hardwareInfo.sound_card),
+      });
+    }
+    if (hardwareInfo.network_card?.length) {
+      sections.push({
+        title: t("hardware.networkCard"),
+        icon: "network",
+        specs: buildNetworkCardSpecs(hardwareInfo.network_card),
+      });
+    }
+    if (hardwareInfo.monitor?.length) {
+      sections.push({
+        title: t("hardware.monitor") || "显示器",
+        icon: "monitor",
+        specs: buildMonitorSpecs(hardwareInfo.monitor),
+      });
+    }
+    return sections;
   };
 
-  const handleCopyHardwareInfo = async () => {
+  const handleShareHardwareInfo = async (format: "text" | "markdown" | "screenshot") => {
     if (!hardwareInfo) {
       toast({
-        title: t("hardware.copyFailed") || "复制失败",
+        title: t("hardware.copyFailed") || "分享失败",
         description: t("hardware.noData") || "暂无硬件信息",
         status: "error",
         duration: 3000,
@@ -773,44 +887,118 @@ export default function HardwarePage() {
       return;
     }
 
-    const sections: string[] = [];
-    sections.push(formatSpecSection(t("hardware.processor"), buildCpuSpecs(hardwareInfo.cpu)));
-    hardwareInfo.gpu.forEach((gpu, i) => {
-      sections.push(formatSpecSection(t("hardware.gpu"), buildGpuSpecs(gpu, i)));
-    });
-    sections.push(formatSpecSection(t("hardware.ram"), buildMemorySpecs(hardwareInfo.memory)));
-    sections.push(formatSpecSection(t("hardware.motherboard"), buildMotherboardSpecs(hardwareInfo.motherboard)));
-    if (hardwareInfo.disk?.length) {
-      sections.push(formatSpecSection(t("hardware.storage"), buildStorageSpecs(hardwareInfo.disk)));
-    }
-    if (hardwareInfo.sound_card?.length) {
-      sections.push(formatSpecSection(t("hardware.soundCard"), buildSoundCardSpecs(hardwareInfo.sound_card)));
-    }
-    if (hardwareInfo.network_card?.length) {
-      sections.push(formatSpecSection(t("hardware.networkCard"), buildNetworkCardSpecs(hardwareInfo.network_card)));
-    }
-    if (hardwareInfo.monitor?.length) {
-      sections.push(formatSpecSection(t("hardware.monitor") || "显示器", buildMonitorSpecs(hardwareInfo.monitor)));
+    const sections = buildHardwareSections();
+    const timestamp = new Date().toLocaleString();
+
+    if (format === "screenshot") {
+      if (isSharingScreenshot) return;
+      setIsSharingScreenshot(true);
+      const toastId = "hardware-share-image";
+      let loadingShown = false;
+      try {
+        const defaultName = `NexBox-Hardware-Share-${new Date()
+          .toISOString()
+          .slice(0, 19)
+          .replace(/[:T]/g, "-")}.png`;
+        const path = await save({
+          filters: [{ name: "PNG 图片", extensions: ["png"] }],
+          title: t("hardwareReport.selectPath") || "选择保存位置",
+          defaultPath: defaultName,
+        });
+        if (!path) return;
+
+        loadingShown = true;
+        toast({
+          id: toastId,
+          title: t("hardware.shareGenerating") || "正在生成截图...",
+          status: "loading",
+          duration: null,
+        });
+        const pngData = await renderHardwareShareImage({
+          title: t("hardware.title"),
+          subtitle: timestamp,
+          footer: `Generated by NexBox · ${timestamp}`,
+          sections,
+          dark: colorMode === "dark",
+        });
+        await invoke("save_hardware_share_image", { path, pngData });
+        toast.update(toastId, {
+          title: t("hardware.shareImageSaved") || "截图已保存",
+          description: path,
+          status: "success",
+          duration: 4000,
+          isClosable: true,
+        });
+      } catch (error) {
+        console.error("Failed to share hardware screenshot:", error);
+        if (loadingShown) {
+          toast.update(toastId, {
+            title: t("hardware.shareFailed") || "分享失败",
+            description: String(error),
+            status: "error",
+            duration: 4000,
+            isClosable: true,
+          });
+        } else {
+          toast({
+            title: t("hardware.shareFailed") || "分享失败",
+            description: String(error),
+            status: "error",
+            duration: 4000,
+            isClosable: true,
+          });
+        }
+      } finally {
+        setIsSharingScreenshot(false);
+      }
+      return;
     }
 
-    const text = sections.filter(Boolean).join("\n\n");
     try {
+      const text = format === "markdown"
+        ? formatHardwareMarkdown(t("hardware.title"), sections, timestamp)
+        : formatHardwarePlainText(sections);
       await navigator.clipboard.writeText(text);
       toast({
-        title: t("hardware.copySuccess") || "已复制到剪贴板",
-        description: t("hardware.copyDesc") || "硬件信息已按分类复制",
+        title: format === "markdown"
+          ? t("hardware.shareMarkdownSuccess") || "Markdown 已复制到剪贴板"
+          : t("hardware.shareTextSuccess") || "纯文本已复制到剪贴板",
         status: "success",
         duration: 3000,
         isClosable: true,
       });
-    } catch (e) {
-      console.error("Failed to copy hardware info:", e);
+    } catch (error) {
+      console.error("Failed to share hardware info:", error);
       toast({
-        title: t("hardware.copyFailed") || "复制失败",
+        title: t("hardware.shareFailed") || "分享失败",
         status: "error",
         duration: 3000,
         isClosable: true,
       });
+    }
+  };
+
+  const handleClearHardwareData = async () => {
+    if (isClearingHardwareData) return;
+    setIsClearingHardwareData(true);
+    try {
+      await invoke("clear_hardware_data");
+      toast({
+        title: t("hardware.clearSuccess") || "硬件数据已清除",
+        status: "success",
+        duration: 3000,
+        isClosable: true,
+      });
+    } catch (error) {
+      toast({
+        title: t("hardware.clearFailed") || "清除失败",
+        description: String(error),
+        status: "error",
+        duration: 3000,
+        isClosable: true,
+      });
+    } finally {
+      setIsClearingHardwareData(false);
     }
   };
 
@@ -827,70 +1015,93 @@ export default function HardwarePage() {
             colorScheme="blue"
             leftIcon={<Activity size={15} />}
             onClick={() => invoke("open_sensor_monitor")}
+            {...topActionGlassProps}
           >
             全部传感器状态
           </Button>
-          {!IS_STORE_BUILD && (
+          {!IS_STORE_BUILD && pawnioInstalled === false && (
             <Button
               size="sm"
               variant="outline"
               colorScheme="blue"
               leftIcon={<Download size={15} />}
               onClick={onPawnioModalOpen}
+              {...topActionGlassProps}
             >
               安装驱动（获取CPU温度）
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            colorScheme="teal"
-            leftIcon={<Copy size={15} />}
-            onClick={handleCopyHardwareInfo}
-          >
-            {t("hardware.copyAll") || "复制所有硬件信息"}
-          </Button>
-          <Button
-            leftIcon={<Trash2 size={16} />}
-            size="sm"
-            variant="outline"
-            colorScheme="red"
-            color="#e74c3c"
-            borderColor="rgba(231,76,60,0.3)"
-            _hover={{ bg: "rgba(231,76,60,0.1)" }}
-            onClick={async () => {
-              try {
-                await invoke("clear_hardware_data");
-                toast({
-                  title: "硬件数据已清除",
-                  status: "success",
-                  duration: 3000,
-                  isClosable: true,
-                });
-              } catch (e) {
-                toast({
-                  title: "清除失败",
-                  description: String(e),
-                  status: "error",
-                  duration: 3000,
-                  isClosable: true,
-                });
-              }
-            }}
-          >
-            清除数据
-          </Button>
-          <Button
-            leftIcon={<Download size={16} />}
-            size="sm"
-            variant="outline"
-            color={headingColor}
-            borderColor={btnBorderColor}
-            onClick={exportReport}
-            isLoading={isExporting}
-          >
-            {t("hardwareReport.export") || "导出报告"}
-          </Button>
+          <Menu placement="bottom-end">
+            <MenuButton
+              as={Button}
+              size="sm"
+              variant="outline"
+              colorScheme="teal"
+              leftIcon={<Share2 size={15} />}
+              rightIcon={<ChevronDown size={14} />}
+              isDisabled={isSharingScreenshot}
+              {...topActionGlassProps}
+            >
+              {t("hardware.share") || "分享"}
+            </MenuButton>
+            <MenuList bg={cardBg} borderColor={btnBorderColor} minW="160px" zIndex={9999}>
+              <MenuItem
+                icon={<Camera size={14} />}
+                fontSize="sm"
+                onClick={() => handleShareHardwareInfo("screenshot")}
+              >
+                {t("hardware.shareScreenshot") || "截图"}
+              </MenuItem>
+              <MenuItem
+                icon={<FileText size={14} />}
+                fontSize="sm"
+                onClick={() => handleShareHardwareInfo("text")}
+              >
+                {t("hardware.sharePlainText") || "纯文本"}
+              </MenuItem>
+              <MenuItem
+                icon={<Code size={14} />}
+                fontSize="sm"
+                onClick={() => handleShareHardwareInfo("markdown")}
+              >
+                {t("hardware.shareMarkdown") || "Markdown"}
+              </MenuItem>
+            </MenuList>
+          </Menu>
+          <Menu placement="bottom-end">
+            <MenuButton
+              as={Button}
+              leftIcon={<Download size={16} />}
+              rightIcon={<ChevronDown size={14} />}
+              size="sm"
+              variant="outline"
+              color={headingColor}
+              borderColor={btnBorderColor}
+              isLoading={isExporting}
+              {...topActionGlassProps}
+            >
+              {t("hardwareReport.export") || "导出报告"}
+            </MenuButton>
+            <MenuList bg={cardBg} borderColor={btnBorderColor} minW="150px" zIndex={9999}>
+              <MenuItem
+                icon={<Download size={14} />}
+                fontSize="sm"
+                isDisabled={isExporting}
+                onClick={exportReport}
+              >
+                {t("hardwareReport.export") || "导出报告"}
+              </MenuItem>
+              <MenuItem
+                icon={<Trash2 size={14} />}
+                fontSize="sm"
+                color="#e74c3c"
+                isDisabled={isClearingHardwareData}
+                onClick={handleClearHardwareData}
+              >
+                {t("hardware.clearData") || "清除数据"}
+              </MenuItem>
+            </MenuList>
+          </Menu>
         </HStack>
       </HStack>
 
@@ -1137,6 +1348,7 @@ export default function HardwarePage() {
         <PawnioInstallModal
           isOpen={isPawnioModalOpen}
           onClose={onPawnioModalClose}
+          onSuccess={refreshPawnioStatus}
         />
       )}
     </Box>

@@ -2,6 +2,7 @@ import { Box, Text, SimpleGrid, Spinner, VStack, useColorModeValue, Image, Butto
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import epicGamesIcon from "@/assets/epic-games.webp";
+import epicGamesIconDark from "@/assets/epic-games-dark.webp";
 import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
 
 interface EpicGame {
@@ -139,6 +140,7 @@ export default function EpicFreePage() {
 
   const adaptiveTitle = useAdaptiveTextColor();
   const subTextColor = useColorModeValue("gray.500", "#ffffff");
+  const epicGamesIconSrc = useColorModeValue(epicGamesIcon, epicGamesIconDark);
 
   useEffect(() => {
     const fetchEpicGames = async () => {
@@ -180,7 +182,7 @@ export default function EpicFreePage() {
     >
       <HStack mb={6} spacing={3} flexShrink={0}>
         <Image
-          src={epicGamesIcon}
+          src={epicGamesIconSrc}
           alt="Epic Games"
           w="32px"
           h="32px"

@@ -1,9 +1,9 @@
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import {
   Box,
   Text,
   VStack,
   HStack,
-  Switch,
   Button,
   IconButton,
   Progress,
@@ -582,7 +582,7 @@ export function RemoteAccessDialog({ isOpen, onClose }: { isOpen: boolean; onClo
                   <Text fontSize="xs" fontWeight="bold">
                     {t("overlayPanel.remoteAccess.clipboardSync") || "剪贴板同步"}
                   </Text>
-                  <Switch
+                  <ThemeSwitch
                     size="sm"
                     isChecked={clipSync}
                     isDisabled={clipSyncBusy}
@@ -631,7 +631,7 @@ export function RemoteAccessDialog({ isOpen, onClose }: { isOpen: boolean; onClo
                       {t("overlayPanel.remoteAccess.control") || "远程控制（新境盒-安卓端）"}
                     </Text>
                   </HStack>
-                  <Switch
+                  <ThemeSwitch
                     isChecked={!!access?.enabled}
                     isDisabled={busyControl}
                     onChange={(e) => toggleControl(e.target.checked)}

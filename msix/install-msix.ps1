@@ -11,21 +11,42 @@ if (-not $isAdmin) {
     exit
 }
 
-$WorkDir = "D:\NexBox\msix"
-$PfxPath = "$WorkDir\NexBoxTest.pfx"
+$WorkDir = $PSScriptRoot
+$PfxPath = Join-Path $WorkDir "NexBoxTest.pfx"
 $CertPassword = "NexBoxTest"
-$PublisherCN = "CN=30F199CB-855A-42F4-96A9-F43088B508BF"
 
 try {
     # 1. 导入测试证书：TrustedPeople + 受信任的根（双库，签名链验证最稳）
-    $securePwd = ConvertTo-SecureString -String $CertPassword -Force -AsPlainText
-    foreach ($store in @("Cert:\LocalMachine\TrustedPeople", "Cert:\LocalMachine\Root")) {
-        $existing = Get-ChildItem $store -ErrorAction SilentlyContinue | Where-Object { $_.Subject -eq $PublisherCN }
-        if (-not $existing) {
-            Import-PfxCertificate -FilePath $PfxPath -CertStoreLocation $store -Password $securePwd | Out-Null
-            Write-Host "[OK] 证书已导入 $store"
-        } else {
-            Write-Host "[SKIP] 证书已存在于 $store"
+    if (-not (Test-Path $PfxPath)) {
+        throw "未找到测试证书：$PfxPath，请先运行 build-msix.ps1"
+    }
+    $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet -bor
+        [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::MachineKeySet
+    $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        $PfxPath,
+        $CertPassword,
+        $flags
+    )
+    $storeNames = @(
+        [System.Security.Cryptography.X509Certificates.StoreName]::TrustedPeople,
+        [System.Security.Cryptography.X509Certificates.StoreName]::Root
+    )
+    foreach ($storeName in $storeNames) {
+        $store = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+            $storeName,
+            [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine
+        )
+        try {
+            $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+            $existing = $store.Certificates | Where-Object { $_.Thumbprint -eq $cert.Thumbprint }
+            if (-not $existing) {
+                $store.Add($cert)
+                Write-Host "[OK] 证书已导入 LocalMachine\$storeName"
+            } else {
+                Write-Host "[SKIP] 证书已存在于 LocalMachine\$storeName"
+            }
+        } finally {
+            $store.Close()
         }
     }
 

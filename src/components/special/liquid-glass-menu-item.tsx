@@ -32,7 +32,6 @@ export function LiquidGlassMenuItem({
 
   const glassInactiveBg = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
   const glassHoverBg = useColorModeValue("rgba(255,255,255,0.35)", "rgba(0,0,0,0.35)");
-  const glassBorderColor = useColorModeValue("rgba(255,255,255,0.25)", "rgba(255,255,255,0.12)");
   const glassActiveBorder = getBorderColor();
   const outlineColor = getActiveColor();
   const glowColor = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
@@ -40,7 +39,7 @@ export function LiquidGlassMenuItem({
   // 模糊立即生效
   const effectiveBlur = liquidGlassEnabled ? liquidGlassBlur : 0;
   const transition = "background 0.45s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.45s cubic-bezier(0.4, 0, 0.2, 1), backdrop-filter 0.45s cubic-bezier(0.4, 0, 0.2, 1)";
-  const backdropFilter = `blur(${effectiveBlur}px)`;
+  const backdropFilter = `blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`;
 
   return (
     <Box
@@ -51,8 +50,8 @@ export function LiquidGlassMenuItem({
       px={3}
       py={2.5}
       bg={isActive ? activeBg : (liquidGlassEnabled ? (isHovering ? glassHoverBg : glassInactiveBg) : (isHovering ? hoverBg : defaultInactiveBg))}
-      border="1px solid"
-      borderColor={isActive ? (liquidGlassEnabled ? glassActiveBorder : activeBg) : (liquidGlassEnabled ? glassBorderColor : "transparent")}
+      border={liquidGlassEnabled ? "none" : "1px solid"}
+      borderColor={isActive ? (liquidGlassEnabled ? glassActiveBorder : activeBg) : "transparent"}
       backdropFilter={backdropFilter}
       position="relative"
       color={isActive ? activeTextFinal : (liquidGlassEnabled ? glassInactiveText : inactiveText)}

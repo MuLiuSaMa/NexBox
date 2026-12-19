@@ -263,7 +263,6 @@ function DraggableCard({
   const cardBg = useColorModeValue("rgba(255,255,255,1)", "rgba(17,17,17,1)");
   const glassBg = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
   const borderColor = useColorModeValue("rgba(200,200,200,0.3)", "rgba(51,51,51,0.5)");
-  const glassBorder = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
   const iconColor = useColorModeValue("rgba(0,0,0,0.75)", "rgba(255,255,255,0.8)");
   const textColor = useColorModeValue("gray.700", "#ffffff");
   const resizeHandleColor = useColorModeValue("rgba(0,0,0,0.3)", "rgba(255,255,255,0.3)");
@@ -324,13 +323,13 @@ function DraggableCard({
       height={`${card.size.height}px`}
       borderRadius={`${card.borderRadius}px`}
       bg={liquidGlassEnabled ? glassBg : cardBg}
-      border="1px solid"
-      borderColor={liquidGlassEnabled ? glassBorder : borderColor}
+      border={liquidGlassEnabled ? "none" : "1px solid"}
+      borderColor={liquidGlassEnabled ? "transparent" : borderColor}
       cursor="grab"
       onMouseDown={handleMouseDown}
       zIndex={zIndexProp ?? 1}
       sx={{
-        backdropFilter: liquidGlassEnabled ? `blur(${liquidGlassBlur}px)` : "none",
+        backdropFilter: liquidGlassEnabled ? `blur(var(--nexbox-liquid-glass-blur, ${liquidGlassBlur}px))` : "none",
       }}
     >
       {liquidGlassEnabled && (

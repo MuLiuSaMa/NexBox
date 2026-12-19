@@ -27,6 +27,7 @@ mod anticheat;
 mod game_fps;
 mod game_filter;
 mod game_launcher;
+mod game_tunnel;
 mod game_mode;
 mod game_process_optimize;
 mod game_win_key;
@@ -821,6 +822,19 @@ pub fn run() {
         music_api::kugou_rank_songs,
         music_api::kugou_like_toggle,
         music_api::kugou_liked_hashes,
+        // === 酷狗概念版登录 / 签到 ===
+        music_api::kugou_concept::kugou_concept_send_captcha,
+        music_api::kugou_concept::kugou_concept_phone_login,
+        music_api::kugou_concept::kugou_concept_password_login,
+        music_api::kugou_concept::kugou_concept_qr_get,
+        music_api::kugou_concept::kugou_concept_qr_check,
+        music_api::kugou_concept::kugou_concept_login_status,
+        music_api::kugou_concept::kugou_concept_logout,
+        music_api::kugou_concept::kugou_concept_vip_info,
+        music_api::kugou_concept::kugou_concept_verify_info,
+        music_api::kugou_concept::kugou_concept_submit_verify,
+        music_api::kugou_concept::kugou_concept_sign,
+        music_api::kugou_concept::kugou_concept_claim_vip,
         // === QQ 音乐 API ===
         music_api::qq_search,
         music_api::qq_song_url,
@@ -1169,6 +1183,7 @@ pub fn run() {
         hardware_report::export_hardware_report,
         hardware_report::get_hardware_recording_status,
         hardware_report::clear_hardware_data,
+        hardware_report::save_hardware_share_image,
 
         sensor::get_lhm_cpu_load,
         sensor::get_lhm_cpu_status,
@@ -1278,6 +1293,7 @@ pub fn run() {
         gpu_rename::apply_gpu_rename,
         gpu_rename::restore_gpu_name,
         video_bg::pick_video_file,
+        video_bg::pick_image_background,
             sponsor::get_sponsors,
             thanks::get_thanks,
             contributor::get_contributors,
@@ -1433,6 +1449,20 @@ pub fn run() {
         bsod_log::bsod_collect_evidence,
         bsod_log::bsod_open_dump_dir,
         bsod_log::bsod_reveal_dump,
+
+        // === 游戏联机助手（EasyTier 虚拟局域网） ===
+        game_tunnel::game_tunnel_get_state,
+        game_tunnel::game_tunnel_prepare,
+        game_tunnel::game_tunnel_start_host,
+        game_tunnel::game_tunnel_start_join,
+        game_tunnel::game_tunnel_stop,
+        game_tunnel::game_tunnel_get_config,
+        game_tunnel::game_tunnel_save_settings,
+        game_tunnel::game_tunnel_save_custom_games,
+        game_tunnel::game_tunnel_diagnostics,
+        game_tunnel::game_tunnel_probe_port,
+        game_tunnel::game_tunnel_remove_firewall_rules,
+        game_tunnel::game_tunnel_uninstall_component,
     ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1484,6 +1514,7 @@ pub fn run() {
                 nvapi::cleanup();
                 hardware_report::stop_recording();
                 remote_access::shutdown(); // 关掉远程控制服务与发现应答器
+                game_tunnel::session::cleanup(); // 结束联机组件进程与局域网广播
             }
             _ => {}
         }

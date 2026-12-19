@@ -254,7 +254,7 @@ const PresetCard = memo(function PresetCard({
   const textColor = useColorModeValue("gray.700", "#ffffff");
   const subTextColor = useColorModeValue("gray.500", "#ffffff");
   const miniGlassBg = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
-  const miniGlassBorder = useColorModeValue("rgba(255,255,255,0.5)", "rgba(255,255,255,0.2)");
+  const miniGlassBorder = "transparent";
   const miniGlassGlow = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.45)");
   const sliderBg = useColorModeValue("gray.100", "#222222");
   const effectiveBlur = liquidGlassEnabled ? liquidGlassBlur : 0;
@@ -272,11 +272,11 @@ const PresetCard = memo(function PresetCard({
         p={4}
         cursor="pointer"
         onClick={() => onSelect(preset)}
-        border={liquidGlassEnabled ? "1px solid" : "2px solid"}
+        border={liquidGlassEnabled ? (isActive ? "1px solid" : "none") : "2px solid"}
         borderColor={liquidGlassEnabled
           ? (isActive ? accentColor : miniGlassBorder)
           : (isActive ? accentColor : "transparent")}
-        backdropFilter={`blur(${effectiveBlur}px)`}
+        backdropFilter={`blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`}
         sx={{
           transform: "translateZ(0)",
           WebkitTransform: "translateZ(0)",
@@ -564,7 +564,7 @@ export default function DisplayFilterPage() {
   const infoBg = useColorModeValue("gray.50", "#1a1a1a");
   const inputBg = useColorModeValue("white", "#1a1a1a");
   const miniGlassBg = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
-  const miniGlassBorder = useColorModeValue("rgba(255,255,255,0.5)", "rgba(255,255,255,0.2)");
+  const miniGlassBorder = "transparent";
   const miniGlassGlow = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.45)");
   /** 预设分组 Tab 的选中底色 */
   const tabActiveBg = useColorModeValue("white", "#3a3a3a");
@@ -1869,7 +1869,7 @@ export default function DisplayFilterPage() {
           borderRadius="lg"
           overflow="hidden"
           bg={liquidGlassEnabled ? miniGlassBg : infoBg}
-          backdropFilter={`blur(${effectiveBlur}px)`}
+          backdropFilter={`blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`}
           sx={{
             transform: "translateZ(0)",
             WebkitTransform: "translateZ(0)",
@@ -1878,7 +1878,7 @@ export default function DisplayFilterPage() {
             willChange: "backdrop-filter, transform",
           }}
           transition="background 0.45s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.45s cubic-bezier(0.4, 0, 0.2, 1), backdrop-filter 0.45s cubic-bezier(0.4, 0, 0.2, 1)"
-          border={liquidGlassEnabled ? "1px solid" : "none"}
+          border="none"
           borderColor={liquidGlassEnabled ? miniGlassBorder : "transparent"}
         >
           <HStack w="full" justify="space-between">
@@ -1979,7 +1979,7 @@ export default function DisplayFilterPage() {
           borderRadius="lg"
           overflow="hidden"
           bg={liquidGlassEnabled ? miniGlassBg : infoBg}
-          backdropFilter={`blur(${effectiveBlur}px)`}
+          backdropFilter={`blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`}
           sx={{
             transform: "translateZ(0)",
             WebkitTransform: "translateZ(0)",
@@ -1988,7 +1988,7 @@ export default function DisplayFilterPage() {
             willChange: "backdrop-filter, transform",
           }}
           transition="background 0.45s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.45s cubic-bezier(0.4, 0, 0.2, 1), backdrop-filter 0.45s cubic-bezier(0.4, 0, 0.2, 1)"
-          border={liquidGlassEnabled ? "1px solid" : "none"}
+          border="none"
           borderColor={liquidGlassEnabled ? miniGlassBorder : "transparent"}
         >
           <HStack w="full" justify="space-between">
@@ -2078,14 +2078,14 @@ export default function DisplayFilterPage() {
         px={3}
         borderRadius="lg"
         bg={liquidGlassEnabled ? miniGlassBg : infoBg}
-        backdropFilter={`blur(${effectiveBlur}px)`}
+        backdropFilter={`blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`}
         sx={liquidGlassEnabled ? {
           transform: "translateZ(0)",
           WebkitTransform: "translateZ(0)",
           WebkitBackfaceVisibility: "hidden",
           backfaceVisibility: "hidden",
         } : undefined}
-        border={liquidGlassEnabled ? "1px solid" : "none"}
+        border="none"
         borderColor={liquidGlassEnabled ? miniGlassBorder : "transparent"}
       >
         <HStack spacing={2}>
@@ -2145,14 +2145,14 @@ export default function DisplayFilterPage() {
         px={3}
         borderRadius="lg"
         bg={liquidGlassEnabled ? miniGlassBg : infoBg}
-        backdropFilter={`blur(${effectiveBlur}px)`}
+        backdropFilter={`blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`}
         sx={liquidGlassEnabled ? {
           transform: "translateZ(0)",
           WebkitTransform: "translateZ(0)",
           WebkitBackfaceVisibility: "hidden",
           backfaceVisibility: "hidden",
         } : undefined}
-        border={liquidGlassEnabled ? "1px solid" : "none"}
+        border="none"
         borderColor={liquidGlassEnabled ? miniGlassBorder : "transparent"}
       >
         <Text color={subTextColor} fontSize="sm">
@@ -2657,11 +2657,11 @@ export default function DisplayFilterPage() {
                     p={4}
                     cursor="pointer"
                     onClick={() => (multiFilterEnabled ? toggleStackSelection(preset.id) : applyUserFilterPreset(preset))}
-                    border={liquidGlassEnabled ? "1px solid" : "2px solid"}
+                    border={liquidGlassEnabled ? (isActive ? "1px solid" : "none") : "2px solid"}
                     borderColor={liquidGlassEnabled
                       ? (isActive ? accentColor : miniGlassBorder)
                       : (isActive ? accentColor : "transparent")}
-                    backdropFilter={`blur(${effectiveBlur}px)`}
+                    backdropFilter={`blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`}
                     sx={{
                       transform: "translateZ(0)",
                       WebkitTransform: "translateZ(0)",
@@ -2939,11 +2939,11 @@ export default function DisplayFilterPage() {
                   p={4}
                   cursor="pointer"
                   onClick={() => (multiFilterEnabled ? toggleStackSelection(icc.id) : handleApplyIcc(icc.id))}
-                  border={liquidGlassEnabled ? "1px solid" : "2px solid"}
+                  border={liquidGlassEnabled ? (isActive ? "1px solid" : "none") : "2px solid"}
                   borderColor={liquidGlassEnabled
                     ? (isActive ? accentColor : miniGlassBorder)
                     : (isActive ? accentColor : "transparent")}
-                  backdropFilter={`blur(${effectiveBlur}px)`}
+                  backdropFilter={`blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`}
                   sx={{
                     transform: "translateZ(0)",
                     WebkitTransform: "translateZ(0)",

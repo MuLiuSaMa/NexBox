@@ -337,6 +337,40 @@ interface MusicState {
   checkQishuiDeps: (force?: boolean) => Promise<void>;
   downloadQishuiDeps: () => Promise<void>;
 
+  // 酷狗概念版登录 / 签到 / 领VIP
+  kugouConceptSendCaptcha: (mobile: string) => Promise<{ ok: boolean }>;
+  kugouConceptPhoneLogin: (
+    mobile: string,
+    code: string,
+    userid?: string
+  ) => Promise<{
+    ok: boolean;
+    needAccount?: boolean;
+    accounts?: { userid: string; nickname: string; pic: string; p_grade: string }[];
+    login?: LoginInfo;
+    risk?: boolean;
+    eventid?: string;
+  }>;
+  kugouConceptPasswordLogin: (
+    username: string,
+    password: string
+  ) => Promise<{
+    ok: boolean;
+    needAccount?: boolean;
+    accounts?: { userid: string; nickname: string; pic: string; p_grade: string }[];
+    login?: LoginInfo;
+    risk?: boolean;
+    eventid?: string;
+  }>;
+  kugouConceptVerifyInfo: (eventid: string) => Promise<{ v_type: number; txappid: string }>;
+  kugouConceptSubmitVerify: (eventid: string, vType: number, verifycode: string) => Promise<{ ok: boolean }>;
+  kugouConceptSign: () => Promise<{ ok: boolean; message: string; award_vip_hour?: number }>;
+  kugouConceptClaimVip: () => Promise<{
+    day: { ok: boolean; message: string; already?: boolean; risk?: boolean };
+    upgrade: { ok: boolean; message: string; already?: boolean; risk?: boolean };
+  }>;
+  applyKugouConceptLogin: (info: LoginInfo) => void;
+
   loadUserPlaylists: () => Promise<void>;
   loadUserPlaylistsFor: (provider: MusicProvider) => Promise<void>;
   playQishuiFeed: (sceneModeId?: number, subQueueType?: string) => Promise<void>;
@@ -348,7 +382,7 @@ interface MusicState {
   loadRightPlaylistTracks: (id: string) => Promise<void>;
   loadRightRankTracks: (rankId: string) => Promise<void>;
   loadMoreRightPlaylistTracks: () => Promise<void>;
-  loadLikedList: () => Promise<void>;
+  loadLikedList: (opts?: { forceSongId?: string; forceLiked?: boolean }) => Promise<void>;
   toggleLike: (songId: string) => Promise<void>;
   loadLyrics: (songId: string) => Promise<void>;
   loadLyricsForSong: (song: Song) => Promise<void>;
@@ -661,9 +695,17 @@ function bindUnloadCleanup() {
 /** 暂停超过该时长后恢复播放：各平台返回的音频直链带时效签名，旧链大概率已过期 */
 const RESUME_REFRESH_AFTER_MS = 5 * 60 * 1000;
 
+/** 酷狗概念版复用酷狗核心能力，仅 cookie/登录态独立 */
+function isKugouProvider(provider: string): boolean {
+  return provider === "kugou" || provider === "kugou_concept";
+}
+function kugouProviderArg(provider: string): { provider?: "kugou_concept" } {
+  return provider === "kugou_concept" ? { provider: "kugou_concept" } : {};
+}
+
 /** 按歌曲所属平台取播放地址（每次调用都会拿到一条新的带时效直链） */
 async function fetchSongSource(song: Song, quality: PlaybackQuality): Promise<SongUrlResult> {
-  if (song.provider === "kugou") {
+  if (isKugouProvider(song.provider)) {
     return invoke<SongUrlResult>("kugou_song_url", {
       hash: song.hash || song.id,
       albumId: song.album_id,
@@ -672,6 +714,7 @@ async function fetchSongSource(song: Song, quality: PlaybackQuality): Promise<So
       hqHash: song.hq_hash,
       sqHash: song.sq_hash,
       resHash: song.res_hash,
+      ...kugouProviderArg(song.provider),
     });
   }
   if (song.provider === "qqmusic") {
@@ -692,6 +735,146 @@ async function fetchSongSource(song: Song, quality: PlaybackQuality): Promise<So
     return invoke<SongUrlResult>("qishui_song_url", { id: song.id, quality });
   }
   return invoke<SongUrlResult>("music_song_url", { id: song.id, quality });
+}
+
+// ── 下一首取址预取：切歌时免去网络/解密等待，让旧歌淡出与新歌淡入自然衔接 ──
+const SOURCE_PREFETCH_TTL_MS = 4 * 60 * 1000;
+type SourcePrefetchEntry = {
+  at: number;
+  promise: Promise<SongUrlResult>;
+  result?: SongUrlResult;
+};
+const sourcePrefetch = new Map<string, SourcePrefetchEntry>();
+function sourceCacheKey(song: Song, quality: PlaybackQuality): string {
+  return `${song.provider}:${song.id}:${quality}`;
+}
+/** 未过期且已完成的预取结果（同步可判）：有值时可跳过提前停旧歌，让引擎做交叉淡化 */
+function peekPrefetchedSource(song: Song, quality: PlaybackQuality): SongUrlResult | null {
+  const key = sourceCacheKey(song, quality);
+  const hit = sourcePrefetch.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at >= SOURCE_PREFETCH_TTL_MS) {
+    sourcePrefetch.delete(key);
+    return null;
+  }
+  return hit.result ?? null;
+}
+function getPrefetchEntry(song: Song, quality: PlaybackQuality): SourcePrefetchEntry | null {
+  const key = sourceCacheKey(song, quality);
+  const hit = sourcePrefetch.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at >= SOURCE_PREFETCH_TTL_MS) {
+    sourcePrefetch.delete(key);
+    return null;
+  }
+  return hit;
+}
+async function fetchSongSourceCached(song: Song, quality: PlaybackQuality): Promise<SongUrlResult> {
+  const key = sourceCacheKey(song, quality);
+  const hit = sourcePrefetch.get(key);
+  if (hit) {
+    if (Date.now() - hit.at < SOURCE_PREFETCH_TTL_MS) {
+      try {
+        return await hit.promise;
+      } catch {
+        sourcePrefetch.delete(key);
+      }
+    } else {
+      sourcePrefetch.delete(key);
+    }
+  }
+  return fetchSongSource(song, quality);
+}
+
+// 汽水「听歌模式」下一批预取状态
+let qishuiFeedPrefetchInFlight = false;
+let qishuiFeedPrefetchCooldownUntil = 0;
+
+function prefetchNextSong(): void {
+  const st = useMusicStore.getState();
+  if (!st.currentSong) return;
+  let nextSong: Song | null = null;
+  if (st.playMode === "list") {
+    const nextIdx = st.currentIndex + 1;
+    if (nextIdx < st.playQueue.length) nextSong = st.playQueue[nextIdx];
+  } else if (st.playMode === "heartbeat") {
+    nextSong = st.heartbeatQueue[0] ?? null;
+  }
+  if (!nextSong || nextSong.provider === "local") return;
+  if (
+    nextSong.provider === st.currentSong.provider &&
+    nextSong.id === st.currentSong.id
+  ) {
+    return;
+  }
+  const key = sourceCacheKey(nextSong, st.playbackQuality);
+  const hit = sourcePrefetch.get(key);
+  if (hit && Date.now() - hit.at < SOURCE_PREFETCH_TTL_MS) return;
+  if (sourcePrefetch.size > 6) sourcePrefetch.clear();
+  const p = fetchSongSource(nextSong, st.playbackQuality);
+  const entry: SourcePrefetchEntry = { at: Date.now(), promise: p };
+  p.then((res) => {
+    if (sourcePrefetch.get(key) === entry) entry.result = res;
+  }).catch(() => {
+    if (sourcePrefetch.get(key) === entry) sourcePrefetch.delete(key);
+  });
+  sourcePrefetch.set(key, entry);
+}
+
+/** 汽水听歌模式：剩最后一首时提前拉下一批追加进队列，播完不卡顿 */
+function maybePrefetchQishuiFeed(): void {
+  const st = useMusicStore.getState();
+  const session = st.qishuiFeedSession;
+  if (!session || st.playbackSource !== "qishui" || st.playMode !== "list") return;
+  const remaining = st.playQueue.length - 1 - st.currentIndex;
+  if (remaining > 1) return;
+  if (qishuiFeedPrefetchInFlight || Date.now() < qishuiFeedPrefetchCooldownUntil) return;
+  qishuiFeedPrefetchInFlight = true;
+  invoke<Song[]>("qishui_feed", {
+    limit: 40,
+    sceneModeId: session.sceneModeId,
+    subQueueType: session.subQueueType,
+    playedIds: session.playedIds,
+  })
+    .then((songs) => {
+      const cur = useMusicStore.getState();
+      const curSession = cur.qishuiFeedSession;
+      if (!curSession || curSession.sceneModeId !== session.sceneModeId) return;
+      const existing = new Set(cur.playQueue.map((s) => s.id));
+      const fresh = (songs || []).filter((s) => !existing.has(s.id));
+      if (!fresh.length) {
+        qishuiFeedPrefetchCooldownUntil = Date.now() + 5000;
+        return;
+      }
+      const playedIds = Array.from(
+        new Set([...curSession.playedIds, ...(songs || []).map((s) => s.id)])
+      );
+      useMusicStore.setState({
+        playQueue: [...cur.playQueue, ...fresh],
+        qishuiFeedSession: { ...curSession, playedIds },
+      });
+    })
+    .catch((e) => {
+      console.error("prefetch qishui feed failed:", e);
+      qishuiFeedPrefetchCooldownUntil = Date.now() + 5000;
+    })
+    .finally(() => {
+      qishuiFeedPrefetchInFlight = false;
+    });
+}
+
+function scheduleNextPrefetch(): void {
+  const cur = useMusicStore.getState().currentSong;
+  // 汽水当前歌的流式解密可能还在下首块数据，稍等再预取下一首；300ms 足够错开首块
+  if (cur?.provider === "qishui") {
+    setTimeout(() => {
+      prefetchNextSong();
+      maybePrefetchQishuiFeed();
+    }, 300);
+  } else {
+    prefetchNextSong();
+    maybePrefetchQishuiFeed();
+  }
 }
 
 async function getProxyAudioUrl(rawUrl: string, proxyPort: number): Promise<string> {
@@ -938,7 +1121,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   importingLocal: false,
 
   loginInfo: null,
-  loginInfos: { netease: null, kugou: null, qqmusic: null, migu: null, qishui: null },
+  loginInfos: { netease: null, kugou: null, kugou_concept: null, qqmusic: null, migu: null, qishui: null },
   playbackSource: "netease",
   searchProvider: "netease",
 
@@ -1429,16 +1612,12 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         const info = event.payload;
         if (info && info.logged_in) {
           // 如果当前播放源未登录, 自动切换到网易云
-          const currentInfo = get().loginInfos[get().playbackSource];
-          const shouldSwitch = !currentInfo?.logged_in;
-          if (shouldSwitch) {
-            set({ playbackSource: "netease" });
-            try { await invoke("music_switch_provider", { provider: "netease" }); } catch {}
-          }
           set((s) => ({
-            loginInfo: (shouldSwitch || s.playbackSource === "netease") ? info : s.loginInfo,
-            loginInfos: { ...s.loginInfos, netease: info }
+            playbackSource: "netease",
+            loginInfo: info,
+            loginInfos: { ...s.loginInfos, netease: info },
           }));
+          try { await invoke("music_switch_provider", { provider: "netease" }); } catch {}
           get().loadUserPlaylists();
           get().loadLikedList();
           get().loadOfficialCharts();
@@ -1454,16 +1633,12 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         const info = event.payload;
         if (info && info.logged_in) {
           // 如果当前播放源未登录, 自动切换到酷狗
-          const currentInfo = get().loginInfos[get().playbackSource];
-          const shouldSwitch = !currentInfo?.logged_in;
-          if (shouldSwitch) {
-            set({ playbackSource: "kugou" });
-            try { await invoke("music_switch_provider", { provider: "kugou" }); } catch {}
-          }
           set((s) => ({
-            loginInfo: (shouldSwitch || s.playbackSource === "kugou") ? info : s.loginInfo,
-            loginInfos: { ...s.loginInfos, kugou: info }
+            playbackSource: "kugou",
+            loginInfo: info,
+            loginInfos: { ...s.loginInfos, kugou: info },
           }));
+          try { await invoke("music_switch_provider", { provider: "kugou" }); } catch {}
           // 加载歌单等数据
           get().loadUserPlaylists();
           get().loadLikedList();
@@ -1485,22 +1660,26 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       })
     );
 
+    // 监听酷狗概念版登录成功事件
+    unlistenFns.push(
+      await listen<LoginInfo>("kugou-concept-login-success", async (event) => {
+        console.log("[Music] Kugou concept login success", event.payload);
+        get().applyKugouConceptLogin(event.payload);
+      })
+    );
+
     // 监听 QQ 音乐登录成功事件
     unlistenFns.push(
       await listen<LoginInfo>("qqmusic-login-success", async (event) => {
         console.log("[Music] QQ music login success", event.payload);
         const info = event.payload;
         if (info && info.logged_in) {
-          const currentInfo = get().loginInfos[get().playbackSource];
-          const shouldSwitch = !currentInfo?.logged_in;
-          if (shouldSwitch) {
-            set({ playbackSource: "qqmusic" });
-            try { await invoke("music_switch_provider", { provider: "qqmusic" }); } catch {}
-          }
           set((s) => ({
-            loginInfo: (shouldSwitch || s.playbackSource === "qqmusic") ? info : s.loginInfo,
-            loginInfos: { ...s.loginInfos, qqmusic: info }
+            playbackSource: "qqmusic",
+            loginInfo: info,
+            loginInfos: { ...s.loginInfos, qqmusic: info },
           }));
+          try { await invoke("music_switch_provider", { provider: "qqmusic" }); } catch {}
           get().loadUserPlaylists();
           get().loadLikedList();
           get().loadOfficialCharts();
@@ -1519,16 +1698,12 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         console.log("[Music] Migu login success", event.payload);
         const info = event.payload;
         if (info && info.logged_in) {
-          const currentInfo = get().loginInfos[get().playbackSource];
-          const shouldSwitch = !currentInfo?.logged_in;
-          if (shouldSwitch) {
-            set({ playbackSource: "migu" });
-            try { await invoke("music_switch_provider", { provider: "migu" }); } catch {}
-          }
           set((s) => ({
-            loginInfo: (shouldSwitch || s.playbackSource === "migu") ? info : s.loginInfo,
-            loginInfos: { ...s.loginInfos, migu: info }
+            playbackSource: "migu",
+            loginInfo: info,
+            loginInfos: { ...s.loginInfos, migu: info },
           }));
+          try { await invoke("music_switch_provider", { provider: "migu" }); } catch {}
           get().loadUserPlaylists();
           get().loadOfficialCharts();
         }
@@ -1546,16 +1721,12 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         console.log("[Music] Qishui login success", event.payload);
         const info = event.payload;
         if (info && info.logged_in) {
-          const currentInfo = get().loginInfos[get().playbackSource];
-          const shouldSwitch = !currentInfo?.logged_in;
-          if (shouldSwitch) {
-            set({ playbackSource: "qishui" });
-            try { await invoke("music_switch_provider", { provider: "qishui" }); } catch {}
-          }
           set((s) => ({
-            loginInfo: (shouldSwitch || s.playbackSource === "qishui") ? info : s.loginInfo,
-            loginInfos: { ...s.loginInfos, qishui: info }
+            playbackSource: "qishui",
+            loginInfo: info,
+            loginInfos: { ...s.loginInfos, qishui: info },
           }));
+          try { await invoke("music_switch_provider", { provider: "qishui" }); } catch {}
           get().loadUserPlaylists();
           // 红心集合与其他平台登录回调对齐：不加载的话收藏列表/播放器红心全空
           get().loadLikedList();
@@ -1581,7 +1752,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         await get().loadLikedList();
         get().loadOfficialCharts();
         get().loadRecommendations();
-      } else if (get().playbackSource === "kugou") {
+      } else if (isKugouProvider(get().playbackSource)) {
         await get().loadLikedList();
         get().loadOfficialCharts();
         get().loadRecommendations();
@@ -1620,12 +1791,19 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     set({ searching: true });
     try {
       const provider = get().searchProvider;
-      const cmd = provider === "kugou" ? "kugou_search"
+      const cmd = isKugouProvider(provider) ? "kugou_search"
         : provider === "qqmusic" ? "qq_search"
         : provider === "migu" ? "migu_search"
         : provider === "qishui" ? "qishui_search"
         : "music_search";
-      const results = await invoke<Song[]>(cmd, { keywords, limit: 30 });
+      const rawResults = await invoke<Song[]>(cmd, {
+        keywords,
+        limit: 30,
+        ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+      });
+      const results = provider === "kugou_concept"
+        ? rawResults.map((s) => ({ ...s, provider: "kugou_concept" as MusicProvider }))
+        : rawResults;
       // 仅当仍处于同一搜索平台时应用结果，避免切换平台后旧结果覆盖新结果
       if (get().searchProvider !== provider) return;
       set({ searchResults: results });
@@ -1659,10 +1837,14 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         set({ artistSearchResults: results.map((a) => ({ ...a, provider })) });
         return;
       }
-      const cmd = provider === "kugou" ? "kugou_artist_search"
+      const cmd = isKugouProvider(provider) ? "kugou_artist_search"
         : provider === "qqmusic" ? "qq_artist_search"
         : "music_artist_search";
-      const results = await invoke<Artist[]>(cmd, { keywords, limit: 30 });
+      const results = await invoke<Artist[]>(cmd, {
+        keywords,
+        limit: 30,
+        ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+      });
       // 仅当仍处于同一搜索平台时应用结果，避免切换平台后旧结果覆盖新结果
       if (get().searchProvider !== provider) return;
       // 回填搜索来源，供点击歌手后按来源加载歌曲
@@ -1701,12 +1883,20 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         }));
         return;
       }
-      const cmd = provider === "kugou" ? "kugou_artist_songs"
+      const cmd = isKugouProvider(provider) ? "kugou_artist_songs"
         : provider === "qqmusic" ? "qq_artist_songs"
         : "music_artist_songs";
-      const songs = await invoke<Song[]>(cmd, { artistId, limit: 50, offset });
+      const songs = await invoke<Song[]>(cmd, {
+        artistId,
+        limit: 50,
+        offset,
+        ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+      });
+      const mappedSongs = provider === "kugou_concept"
+        ? songs.map((s) => ({ ...s, provider: "kugou_concept" as MusicProvider }))
+        : songs;
       set((state) => ({
-        artistSongs: offset === 0 ? songs : [...state.artistSongs, ...songs],
+        artistSongs: offset === 0 ? mappedSongs : [...state.artistSongs, ...mappedSongs],
       }));
     } catch (e) {
       console.error("Load artist songs failed:", e);
@@ -1799,11 +1989,18 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         });
         return;
       }
-      const cmd = provider === "kugou" ? "kugou_playlist_search"
+      const cmd = isKugouProvider(provider) ? "kugou_playlist_search"
         : provider === "qqmusic" ? "qq_playlist_search"
         : provider === "migu" ? "migu_playlist_search"
         : "music_playlist_search";
-      const results = await invoke<Playlist[]>(cmd, { keywords, limit: 30 });
+      const rawPlaylists = await invoke<Playlist[]>(cmd, {
+        keywords,
+        limit: 30,
+        ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+      });
+      const results = provider === "kugou_concept"
+        ? rawPlaylists.map((pl) => ({ ...pl, provider: "kugou_concept" as MusicProvider }))
+        : rawPlaylists;
       // 仅当仍处于同一搜索平台时应用结果，避免切换平台后旧结果覆盖新结果
       if (get().searchProvider !== provider) return;
       // 同步已收藏状态
@@ -1826,10 +2023,9 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     const audio = state.audioRef;
     if (!audio) return;
 
-    // 立即停止当前播放并清掉引擎里的旧解码器，防止旧歌在新 URL 获取期间播完并触发
-    // ended → nextTrack 竞态；同时递增序列号，使任何正在飞行中的 playSong 调用被忽略。
-    // 用 music_stop 而不是 music_pause：新歌取址期间（汽水解密可能要数秒）若用户按播放，
-    // 引擎里残留的上一首解码器会被 resume 出来（界面显示新歌、声音却是上一首）。
+    // 立即让引擎渐隐停止旧歌：取址期间不能让旧歌继续出声/推进进度，
+    // 否则界面已是新歌但声音和进度条还停在上一首。引擎侧会做短渐隐避免硬切爆音。
+    // 序列号仍立即递增，使任何正在飞行中的 playSong 调用被忽略。
     const mySeq = ++playSongSeq;
     playSongInFlight = true;
     if (autoSkipTimer) {
@@ -1839,7 +2035,15 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     const settle = () => {
       if (mySeq === playSongSeq) playSongInFlight = false;
     };
-    void invoke("music_stop").catch(() => {});
+    // 有预取（进行中或已完成）：不提前停旧歌，直接下发新歌，由引擎在解码就绪后做
+    // 旧出新入的交叉淡化，期间旧曲进度事件由 facade.expectTrack 屏蔽；
+    // 没有预取时先渐隐停掉旧歌，避免取址/加载期间旧声音和进度一直滞留。
+    const preEntry = getPrefetchEntry(song, state.playbackQuality);
+    if (!preEntry) {
+      void invoke("music_stop").catch(() => {});
+    }
+    // 登记目标曲目：旧曲在途的 progress/state 事件会被丢弃，进度条立即归零
+    (audio as unknown as { expectTrack?: (id: string) => void }).expectTrack?.(song.id);
     // 进度归零：否则新歌首帧事件到达前 audio.currentTime 还是上一首的位置，
     // 失败自愈时会拿错位置去续播
     audio.currentTime = 0;
@@ -1893,6 +2097,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       if (song.provider === "local") {
         const localPath = song._localPath || song.hash;
         if (!localPath) {
+          void invoke("music_stop").catch(() => {});
           set({ isPlaying: false });
           return;
         }
@@ -1904,6 +2109,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
           if (mySeq !== playSongSeq) return;
           set({ isPlaying: true, currentQuality: "本地", currentBitrate: 0 });
           recordPlayHistory(song, !!opts?.fromHistory);
+          scheduleNextPrefetch();
         } catch (err) {
           console.error("Rust playback failed:", err);
           set({
@@ -1917,14 +2123,32 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         return;
       }
 
-      // 根据歌曲 provider 调用对应 API
-      const result = await fetchSongSource(song, state.playbackQuality);
+      // 根据歌曲 provider 取播放地址。
+      // 汽水暂存的预取路径可能因后续清理失效：已落盘完成的结果不缓存，走 Rust 端校验
+      // （Rust 会复用仍在流式解密的进程 / 命中完整缓存，避免重复解密）；预取进行中则直接等待它。
+      let result: SongUrlResult;
+      if (song.provider === "qishui") {
+        if (preEntry && !preEntry.result) {
+          try {
+            result = await preEntry.promise;
+          } catch {
+            result = await fetchSongSource(song, state.playbackQuality);
+          }
+        } else {
+          result = await fetchSongSource(song, state.playbackQuality);
+        }
+      } else {
+        result = await fetchSongSourceCached(song, state.playbackQuality);
+      }
 
       // 检查是否有更新的 playSong 调用覆盖了本次请求
       if (mySeq !== playSongSeq) return;
 
       if (!result.playable || !result.url) {
         console.warn("Cannot play:", result.message);
+        // 取址失败时旧歌仍在后台播放（见开头说明），这里补一次停止，避免界面已切到
+        // 新歌却还响着上一首
+        void invoke("music_stop").catch(() => {});
         set({ isPlaying: false });
 
         // 检查是否因版权/会员限制无法播放，自动跳过
@@ -1963,6 +2187,10 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         return;
       }
 
+      if (result.trial) {
+        set({ musicToast: { type: "warning", message: result.message || "该歌曲仅支持试听片段" } });
+      }
+
       // 汽水解密产物落在本地临时目录，直接走文件源；其余走代理 URL 流式播放
       if (result.url.startsWith("file://")) {
         await invoke("music_play_file", {
@@ -1980,6 +2208,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       set({ isPlaying: true, proxyPort: state.proxyPort || get().proxyPort, currentQuality: qualityLabel(result.quality), currentBitrate: result.br });
       pushSmtc(true);
       recordPlayHistory(song, !!opts?.fromHistory);
+      scheduleNextPrefetch();
       // 推送桌面歌词状态
       // 歌词数据已由 loadLyricsForSong 并行加载完成后自动 emit，此处不再重复 emitDesktopLyricsData
       // 避免 loadLyricsForSong 未完成时推送旧歌词
@@ -1990,6 +2219,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     } catch (e) {
       if (mySeq !== playSongSeq) return;
       console.error("Play failed:", e);
+      void invoke("music_stop").catch(() => {});
       notifyQishuiDepsMissing(e);
     } finally {
       settle();
@@ -2129,6 +2359,9 @@ export const useMusicStore = create<MusicState>((set, get) => ({
           set({ musicToast: { type: "warning", message: result.message || "无法播放" } });
           return false;
         }
+        if (result.trial) {
+          set({ musicToast: { type: "warning", message: result.message || "该歌曲仅支持试听片段" } });
+        }
         if (result.url.startsWith("file://")) {
           await invoke("music_play_file", {
             path: fileUrlToPath(result.url),
@@ -2193,6 +2426,8 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   },
 
   nextTrack: () => {
+    // 切歌取址期间旧歌还在播放，若恰好播完触发 ended，不能把队列再往后跳一首
+    if (playSongInFlight) return;
     const { playQueue, currentIndex, playMode, audioRef, heartbeatQueue } = get();
     if (playQueue.length === 0) return;
 
@@ -2389,7 +2624,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     if (state.currentSong && state.audioRef) {
       try {
         const song = state.currentSong;
-        const result = song.provider === "kugou"
+        const result = isKugouProvider(song.provider)
           ? await invoke<SongUrlResult>("kugou_song_url", {
               hash: song.hash || song.id,
               albumId: song.album_id,
@@ -2398,6 +2633,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
               hqHash: song.hq_hash,
               sqHash: song.sq_hash,
               resHash: song.res_hash,
+              ...kugouProviderArg(song.provider),
             })
           : song.provider === "qqmusic"
           ? await invoke<SongUrlResult>("qq_song_url", {
@@ -2421,6 +2657,9 @@ export const useMusicStore = create<MusicState>((set, get) => ({
               quality,
             });
         if (result.playable && result.url) {
+          if (result.trial) {
+            set({ musicToast: { type: "warning", message: result.message || "该歌曲仅支持试听片段" } });
+          }
           const resumeAt = state.audioRef.currentTime;
           const wasPlaying = state.isPlaying;
           if (result.url.startsWith("file://")) {
@@ -2640,6 +2879,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   loginStatusFor: async (provider) => {
     try {
       const cmd = provider === "kugou" ? "kugou_login_status"
+        : provider === "kugou_concept" ? "kugou_concept_login_status"
         : provider === "qqmusic" ? "qq_login_status"
         : provider === "migu" ? "migu_login_status"
         : provider === "qishui" ? "qishui_status"
@@ -2664,6 +2904,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       const loginInfos: Record<MusicProvider, LoginInfo | null> = {
         netease: statuses.netease || null,
         kugou: statuses.kugou || null,
+        kugou_concept: statuses.kugou_concept || null,
         qqmusic: statuses.qqmusic || null,
         migu: statuses.migu || null,
         qishui: statuses.qishui || null,
@@ -2676,6 +2917,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       // fallback to individual calls
       await get().loginStatusFor("netease");
       await get().loginStatusFor("kugou");
+      await get().loginStatusFor("kugou_concept");
       await get().loginStatusFor("qishui");
     }
   },
@@ -2685,9 +2927,11 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       const info = await invoke<LoginInfo>("music_login_cookie", { cookie });
       set((s) => ({
         loginInfos: { ...s.loginInfos, netease: info },
-        loginInfo: s.playbackSource === "netease" ? info : s.loginInfo,
+        loginInfo: info.logged_in ? info : (s.playbackSource === "netease" ? info : s.loginInfo),
+        playbackSource: info.logged_in ? "netease" : s.playbackSource,
       }));
       if (info.logged_in) {
+        try { await invoke("music_switch_provider", { provider: "netease" }); } catch {}
         get().loadUserPlaylists();
         get().loadLikedList();
       }
@@ -2704,6 +2948,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   logoutFor: async (provider) => {
     try {
     const cmd = provider === "kugou" ? "kugou_logout"
+      : provider === "kugou_concept" ? "kugou_concept_logout"
       : provider === "qqmusic" ? "qq_logout"
       : provider === "migu" ? "migu_logout"
       : provider === "qishui" ? "qishui_logout"
@@ -2727,6 +2972,11 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       await get().openQishuiQr();
       return;
     }
+    // 酷狗概念版由 MusicLoginSection 专用弹窗处理（手机号/账号密码/扫码），不打开 WebView
+    if (target === "kugou_concept") {
+      window.dispatchEvent(new Event("nexbox:open-kugou-concept-login"));
+      return;
+    }
     // 如果已登录该平台，先退出
     if (get().loginInfos[target]?.logged_in) {
       await get().logoutFor(target);
@@ -2736,6 +2986,59 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     } catch (e) {
       console.error(`Failed to open ${target} login window:`, e);
     }
+  },
+
+  // 酷狗概念版登录 / 福利（登录成功由 Rust 事件 kugou-concept-login-success 统一回填）
+  kugouConceptSendCaptcha: async (mobile) => {
+    return invoke<{ ok: boolean }>("kugou_concept_send_captcha", { mobile });
+  },
+  kugouConceptPhoneLogin: async (mobile, code, userid) => {
+    return invoke("kugou_concept_phone_login", { mobile, code, userid: userid ?? null });
+  },
+  kugouConceptPasswordLogin: async (username, password) => {
+    return invoke("kugou_concept_password_login", { username, password });
+  },
+  kugouConceptVerifyInfo: async (eventid) => {
+    return invoke("kugou_concept_verify_info", { eventid });
+  },
+  kugouConceptSubmitVerify: async (eventid, vType, verifycode) => {
+    return invoke("kugou_concept_submit_verify", { eventid, vType, verifycode });
+  },
+  applyKugouConceptLogin: (info) => {
+    if (!info?.logged_in) return;
+    const existing = get().loginInfos.kugou_concept;
+    // 事件与 invoke 返回可能先后触发两次，同一账号只做一次完整刷新
+    if (existing?.logged_in && existing.user_id === info.user_id) {
+      set((s) => ({
+        playbackSource: "kugou_concept",
+        loginInfo: info,
+        loginInfos: { ...s.loginInfos, kugou_concept: info },
+      }));
+      void invoke("music_switch_provider", { provider: "kugou_concept" }).catch(() => {});
+      return;
+    }
+    set((s) => ({
+      playbackSource: "kugou_concept",
+      loginInfo: info,
+      loginInfos: { ...s.loginInfos, kugou_concept: info },
+    }));
+    void invoke("music_switch_provider", { provider: "kugou_concept" }).catch(() => {});
+    get().loadUserPlaylists();
+    get().loadLikedList();
+    get().loadOfficialCharts();
+    get().loadRecommendations();
+  },
+  kugouConceptSign: async () => {
+    return invoke("kugou_concept_sign");
+  },
+  kugouConceptClaimVip: async () => {
+    const result = await invoke<{
+      day: { ok: boolean; message: string; already?: boolean; risk?: boolean };
+      upgrade: { ok: boolean; message: string; already?: boolean; risk?: boolean };
+    }>("kugou_concept_claim_vip");
+    // 刷新 VIP 徽标
+    void get().loginStatusFor("kugou_concept");
+    return result;
   },
 
   // ===== 汽水音乐扫码登录 + 签名依赖（全局弹窗状态） =====
@@ -2770,15 +3073,11 @@ export const useMusicStore = create<MusicState>((set, get) => ({
               const info = r.login_info || (await invoke<LoginInfo>("qishui_status"));
               if (info?.logged_in) {
                 useMusicStore.setState((s) => ({
+                  playbackSource: "qishui",
+                  loginInfo: info,
                   loginInfos: { ...s.loginInfos, qishui: info },
-                  loginInfo: s.playbackSource === "qishui" ? info : s.loginInfo,
                 }));
-                const currentInfo = useMusicStore.getState().loginInfos[useMusicStore.getState().playbackSource];
-                const shouldSwitch = !currentInfo?.logged_in;
-                if (shouldSwitch) {
-                  useMusicStore.setState({ playbackSource: "qishui" });
-                  try { await invoke("music_switch_provider", { provider: "qishui" }); } catch {}
-                }
+                try { await invoke("music_switch_provider", { provider: "qishui" }); } catch {}
                 useMusicStore.getState().loadUserPlaylists();
                 void useMusicStore.getState().checkQishuiDeps(true);
               }
@@ -2906,7 +3205,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         await get().loadLikedList();
         get().loadOfficialCharts();
         get().loadRecommendations();
-      } else if (provider === "kugou") {
+      } else if (isKugouProvider(provider)) {
         await get().loadLikedList();
         get().loadRecommendations();
         get().loadOfficialCharts();
@@ -2935,18 +3234,20 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   loadUserPlaylistsFor: async (provider) => {
     set({ loadingPlaylists: true, userPlaylistsError: "" });
     try {
-      const cmd = provider === "kugou" ? "kugou_user_playlists"
+      const cmd = isKugouProvider(provider) ? "kugou_user_playlists"
         : provider === "qqmusic" ? "qq_user_playlists"
         : provider === "migu" ? "migu_user_playlists"
         : provider === "qishui" ? "qishui_user_playlists"
         : "music_user_playlist";
-      const playlists = await invoke<Playlist[]>(cmd);
+      const playlists = await invoke<Playlist[]>(cmd, {
+        ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+      });
       set({ userPlaylists: playlists, userPlaylistsError: "" });
     } catch (e) {
       const msg = typeof e === "string" && e ? e : "歌单获取失败，登录可能已过期";
       set({ userPlaylists: [], userPlaylistsError: msg });
       // 酷狗/QQ/咪咕/汽水 登录态失效时刷新登录状态，让界面提示重新登录
-      if (provider === "kugou" || provider === "qqmusic" || provider === "migu" || provider === "qishui") {
+      if (isKugouProvider(provider) || provider === "qqmusic" || provider === "migu" || provider === "qishui") {
         get().loginStatusFor(provider);
       }
     } finally {
@@ -3026,12 +3327,15 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     set({ loadingLeftTracks: true, leftPlaylistTracks: [], leftPlaylistMeta: null });
     try {
       const provider = get().playbackSource;
-      const cmd = provider === "kugou" ? "kugou_playlist_tracks"
+      const cmd = isKugouProvider(provider) ? "kugou_playlist_tracks"
         : provider === "qqmusic" ? "qq_playlist_tracks"
         : provider === "migu" ? "migu_playlist_tracks"
         : provider === "qishui" ? "qishui_playlist_tracks"
         : "music_playlist_tracks";
-      const [meta, songs] = await invoke<[Playlist, Song[]]>(cmd, { id });
+      const [meta, songs] = await invoke<[Playlist, Song[]]>(cmd, {
+        id,
+        ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+      });
       set({ leftPlaylistMeta: meta, leftPlaylistTracks: songs });
     } catch {
       set({ leftPlaylistTracks: [] });
@@ -3051,11 +3355,16 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     set({ leftPlaylistLoadingMore: true });
     try {
       const provider = get().playbackSource;
-      const cmd = provider === "kugou" ? "kugou_playlist_tracks_range"
+      const cmd = isKugouProvider(provider) ? "kugou_playlist_tracks_range"
         : provider === "qqmusic" ? "qq_playlist_tracks_range"
         : provider === "migu" ? "migu_playlist_tracks_range"
         : "music_playlist_tracks_range";
-      const songs = await invoke<Song[]>(cmd, { id, start, count: 50 });
+      const songs = await invoke<Song[]>(cmd, {
+        id,
+        start,
+        count: 50,
+        ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+      });
       set((s) => {
         // 如果当前播放队列是从左侧歌单播放的，同步追加（去重）
         const shouldSync = s.playQueue.length > 0
@@ -3092,7 +3401,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     set({ leftPlaylistLoadingAll: true });
     try {
       const provider = get().playbackSource;
-      const cmd = provider === "kugou" ? "kugou_playlist_tracks_range"
+      const cmd = isKugouProvider(provider) ? "kugou_playlist_tracks_range"
         : provider === "qqmusic" ? "qq_playlist_tracks_range"
         : provider === "migu" ? "migu_playlist_tracks_range"
         : "music_playlist_tracks_range";
@@ -3103,7 +3412,12 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         if (s.leftPlaylistMeta?.id !== id || start >= total) break;
         let songs: Song[] = [];
         try {
-          songs = await invoke<Song[]>(cmd, { id, start, count: 50 });
+          songs = await invoke<Song[]>(cmd, {
+            id,
+            start,
+            count: 50,
+            ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+          });
         } catch (e) {
           console.error("loadAll left page failed:", e);
           break;
@@ -3139,12 +3453,15 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     set({ loadingRightTracks: true, rightPlaylistTracks: [], rightPlaylistMeta: null });
     try {
       const provider = get().playbackSource;
-      const cmd = provider === "kugou" ? "kugou_playlist_tracks"
+      const cmd = isKugouProvider(provider) ? "kugou_playlist_tracks"
         : provider === "qqmusic" ? "qq_playlist_tracks"
         : provider === "migu" ? "migu_playlist_tracks"
         : provider === "qishui" ? "qishui_playlist_tracks"
         : "music_playlist_tracks";
-      const [meta, songs] = await invoke<[Playlist, Song[]]>(cmd, { id });
+      const [meta, songs] = await invoke<[Playlist, Song[]]>(cmd, {
+        id,
+        ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+      });
       set({ rightPlaylistMeta: meta, rightPlaylistTracks: songs });
     } catch {
       set({ rightPlaylistTracks: [] });
@@ -3179,11 +3496,16 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     set({ rightPlaylistLoadingMore: true });
     try {
       const provider = get().playbackSource;
-      const cmd = provider === "kugou" ? "kugou_playlist_tracks_range"
+      const cmd = isKugouProvider(provider) ? "kugou_playlist_tracks_range"
         : provider === "qqmusic" ? "qq_playlist_tracks_range"
         : provider === "migu" ? "migu_playlist_tracks_range"
         : "music_playlist_tracks_range";
-      const songs = await invoke<Song[]>(cmd, { id, start, count: 50 });
+      const songs = await invoke<Song[]>(cmd, {
+        id,
+        start,
+        count: 50,
+        ...(isKugouProvider(provider) ? kugouProviderArg(provider) : {}),
+      });
       set((s) => {
         const shouldSync = s.playQueue.length > 0
           && s.playQueue[s.currentIndex]?.id === s.currentSong?.id
@@ -3208,19 +3530,34 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     }
   },
 
-  loadLikedList: async () => {
+  loadLikedList: async (opts) => {
     try {
       const provider = get().playbackSource;
-      if (provider === "kugou") {
-        // 酷狗: 从"我喜欢"歌单获取已喜欢的歌曲 hash 列表
-        const hashes = await invoke<string[]>("kugou_liked_hashes").catch(() => []);
+      // 回读结果先合并本次操作目标态，再一次性 set，避免先发布旧列表导致红心闪一下
+      const applyLiked = (next: Iterable<string>) => {
+        const s = new Set(next);
+        if (opts?.forceSongId !== undefined && opts?.forceLiked !== undefined) {
+          if (opts.forceLiked) {
+            s.add(opts.forceSongId);
+          } else {
+            s.delete(opts.forceSongId);
+          }
+        }
+        set({ likedSongIds: s });
+      };
+      if (isKugouProvider(provider)) {
+        // 酷狗/概念版: 从"我喜欢"歌单获取已喜欢的歌曲 hash 列表
+        // 失败时不要用空数组覆盖现有红心（丢给外层 catch 保留原状态）
+        const hashes = await invoke<string[]>("kugou_liked_hashes", {
+          ...kugouProviderArg(provider),
+        });
         console.log("[Music] kugou liked songs loaded:", hashes.length);
-        set({ likedSongIds: new Set(hashes) });
+        applyLiked(hashes);
       } else if (provider === "qqmusic") {
         // QQ 音乐: 从"我喜欢"歌单获取已喜欢的歌曲 mid 列表
         const mids = await invoke<string[]>("qq_liked_hashes").catch(() => []);
         console.log("[Music] qq liked songs loaded:", mids.length);
-        set({ likedSongIds: new Set(mids) });
+        applyLiked(mids);
       } else if (provider === "migu") {
         // 咪咕暂不支持红心读取
         set({ likedSongIds: new Set() });
@@ -3229,11 +3566,11 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         // 这里刻意不 catch：接口失败就抛给外层，保留已有红心，别被空集合清掉。
         const ids = await invoke<string[]>("qishui_liked_tracks");
         console.log("[Music] qishui liked songs loaded:", ids.length);
-        set({ likedSongIds: new Set(ids) });
+        applyLiked(ids);
       } else {
         const ids = await invoke<string[]>("music_likelist");
         console.log("[Music] liked songs loaded:", ids.length);
-        set({ likedSongIds: new Set(ids) });
+        applyLiked(ids);
       }
     } catch (e) {
       console.error("[Music] loadLikedList failed:", e);
@@ -3262,9 +3599,36 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       newSet.add(songId);
     }
     set({ likedSongIds: newSet });
+    // 乐观调整「我喜欢」歌单曲目数量：收藏/取消后服务端计数有延迟，等刷新会看不到变化
+    const adjustFavoriteCount = (delta: number) => {
+      const st = get();
+      const isFavName = (n: string) => {
+        const l = (n || "").trim().toLowerCase();
+        return l.startsWith("我喜欢") || l.includes("我喜欢的音乐") || l.includes("liked music") || l.includes("my favorites");
+      };
+      const favIds = new Set(st.userPlaylists.filter((p) => isFavName(p.name)).map((p) => p.id));
+      const isFav = (pl: Playlist) => isFavName(pl.name) || favIds.has(pl.id);
+      const nextCount = (c: number) => Math.max(0, c + delta);
+      set({
+        userPlaylists: st.userPlaylists.map((p) =>
+          isFav(p) ? { ...p, track_count: nextCount(p.track_count) } : p
+        ),
+        leftPlaylistMeta:
+          st.leftPlaylistMeta && isFav(st.leftPlaylistMeta)
+            ? { ...st.leftPlaylistMeta, track_count: nextCount(st.leftPlaylistMeta.track_count) }
+            : st.leftPlaylistMeta,
+        rightPlaylistMeta:
+          st.rightPlaylistMeta && isFav(st.rightPlaylistMeta)
+            ? { ...st.rightPlaylistMeta, track_count: nextCount(st.rightPlaylistMeta.track_count) }
+            : st.rightPlaylistMeta,
+      });
+    };
+    const delta = liked ? -1 : 1;
+    adjustFavoriteCount(delta);
+    const desiredLiked = !liked;
     try {
-      if (provider === "kugou") {
-        // 酷狗: 需要完整的歌曲对象来执行喜欢/取消喜欢
+      if (isKugouProvider(provider)) {
+        // 酷狗/概念版: 需要完整的歌曲对象来执行喜欢/取消喜欢
         // 从多个来源查找完整歌曲对象 (currentSong → playQueue → searchResults → 歌单列表 → 推荐)
         let song = get().currentSong;
         if (!song || song.id !== songId) {
@@ -3290,34 +3654,13 @@ export const useMusicStore = create<MusicState>((set, get) => ({
           // 构造最小歌曲对象，QQ音乐需要 mid，酷狗需要 hash
           song = { provider, id: songId, hash: songId, mid: songId, name: "", artist: "", artists: [], album: "", cover: "", duration: 0, fee: 0, playable: true, language: 0 };
         }
-        const likeCmd = provider === "kugou" ? "kugou_like_toggle" : "qq_like_toggle";
-        await invoke(likeCmd, { song, like: !liked });
-        // 刷新喜欢列表, 确保与服务器同步
-        await get().loadLikedList();
-        // 后台异步刷新歌单列表，更新"我喜欢"的歌单曲目数量
-        get().loadUserPlaylists();
+        const likeCmd = isKugouProvider(provider) ? "kugou_like_toggle" : "qq_like_toggle";
+        await invoke(likeCmd, { song, like: desiredLiked, ...kugouProviderArg(provider) });
       } else if (provider === "qishui") {
         // 汽水只需 track id，不需要完整 Song 对象
-        await invoke("qishui_like_toggle", { songId, like: !liked });
-        await get().loadLikedList();
-        // 收藏列表接口可能有一小段延迟：写已经成功了，就不允许这次回读
-        // 把刚点的红心抹掉（否则表现为"红心过一会消失"）
-        const after = get().likedSongIds;
-        if (after.has(songId) !== !liked) {
-          const patched = new Set(after);
-          if (liked) {
-            patched.delete(songId);
-          } else {
-            patched.add(songId);
-          }
-          set({ likedSongIds: patched });
-        }
-        get().loadUserPlaylists();
+        await invoke("qishui_like_toggle", { songId, like: desiredLiked });
       } else {
-        await invoke("music_like", { id: songId, like: !liked });
-        // 刷新喜欢列表和歌单列表, 确保与服务器同步
-        await get().loadLikedList();
-        get().loadUserPlaylists();
+        await invoke("music_like", { id: songId, like: desiredLiked });
       }
     } catch (e) {
       // 回滚
@@ -3332,6 +3675,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         rollback.delete(songId);
       }
       set({ likedSongIds: rollback });
+      adjustFavoriteCount(-delta);
     }
   },
 
@@ -3415,7 +3759,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     }
     set({ loadingLyrics: true });
     try {
-      const lyrics = song.provider === "kugou"
+      const lyrics = isKugouProvider(song.provider)
         ? await invoke<Lyrics>("kugou_lyric", {
             hash: song.hash || song.id,
             albumAudioId: song.album_audio_id,
@@ -3496,7 +3840,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   loadRecommendations: async () => {
     try {
       const provider = get().playbackSource;
-      if (provider === "kugou" || provider === "qqmusic") {
+      if (isKugouProvider(provider) || provider === "qqmusic") {
         // 酷狗/QQ 不显示推荐歌单 (QQ 推荐歌单接口受限, 与酷狗一致只显示榜单)
         set({ recommendations: [], recommendSongs: [], dailyRecommendPlaylists: [] });
       } else if (provider === "qishui") {
@@ -3519,10 +3863,16 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   },
 
   loadOfficialCharts: async () => {
-    // 酷狗平台: 加载酷狗官方排行榜
-    if (get().playbackSource === "kugou") {
+    // 酷狗/概念版: 加载酷狗官方排行榜
+    if (isKugouProvider(get().playbackSource)) {
       try {
-        const charts = await invoke<Playlist[]>("kugou_rank_list").catch(() => []);
+        const provider = get().playbackSource;
+        const rawCharts = await invoke<Playlist[]>("kugou_rank_list", {
+          ...kugouProviderArg(provider),
+        }).catch(() => []);
+        const charts = provider === "kugou_concept"
+          ? rawCharts.map((c) => ({ ...c, provider: "kugou_concept" as MusicProvider }))
+          : rawCharts;
         set({ officialCharts: charts });
         // 持久化缓存
         try {

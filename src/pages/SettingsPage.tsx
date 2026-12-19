@@ -42,10 +42,10 @@ import {
   LuSlidersHorizontal,
   LuGithub,
 } from "react-icons/lu";
-import { RiBilibiliFill, RiTiktokFill, RiGithubFill, RiGiteeFill } from "react-icons/ri";
+import { RiBilibiliFill, RiTiktokFill, RiGithubFill } from "react-icons/ri";
 import { useState, useRef, useEffect, useMemo, useCallback, memo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useBackground, MAX_BG_IMAGES, MIN_CAROUSEL_INTERVAL, MAX_CAROUSEL_INTERVAL, BACKGROUND_ADJUSTMENT_RANGES, DEFAULT_BACKGROUND_ADJUSTMENTS } from "@/contexts/background-context";
+import { useBackground, MAX_BG_IMAGES, MIN_CAROUSEL_INTERVAL, MAX_CAROUSEL_INTERVAL, BACKGROUND_ADJUSTMENT_RANGES, DEFAULT_BACKGROUND_ADJUSTMENTS, buildBackgroundFilter } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { useThemeMode } from "@/contexts/theme-mode-context";
 
@@ -1525,6 +1525,7 @@ function BackgroundAdjustmentSlider({
   labelColor,
   accentColor,
   onChange,
+  onPreview,
 }: {
   label: string;
   value: number;
@@ -1534,8 +1535,14 @@ function BackgroundAdjustmentSlider({
   labelColor: string;
   accentColor: string;
   onChange: (value: number) => void;
+  onPreview?: (value: number) => void;
 }) {
   const cm = useColorValue();
+  const [localValue, setLocalValue] = useState(value);
+  const draggingRef = useRef(false);
+  useEffect(() => {
+    if (!draggingRef.current) setLocalValue(value);
+  }, [value]);
   return (
     <Box>
       <HStack justify="space-between" mb={1}>
@@ -1543,10 +1550,25 @@ function BackgroundAdjustmentSlider({
           {label}
         </Text>
         <Text fontSize="sm" color={accentColor} fontWeight="bold">
-          {value}{unit}
+          {localValue}{unit}
         </Text>
       </HStack>
-      <Slider value={value} min={min} max={max} step={1} onChange={onChange}>
+      <Slider
+        value={localValue}
+        min={min}
+        max={max}
+        step={1}
+        onChangeStart={() => { draggingRef.current = true; }}
+        onChange={(v) => {
+          setLocalValue(v);
+          onPreview?.(v);
+        }}
+        onChangeEnd={(v) => {
+          draggingRef.current = false;
+          setLocalValue(v);
+          onChange(v);
+        }}
+      >
         <SliderTrack bg={cm("gray.200", "gray.700")}>
           <SliderFilledTrack bg={accentColor} />
         </SliderTrack>
@@ -1605,6 +1627,23 @@ function AppearanceSettings() {
     setMrCustomColor,
   } = useBackground();
   const videoPreviewSrc = useMemo(() => dynamicBgVideo ? convertFileSrc(dynamicBgVideo) : null, [dynamicBgVideo]);
+  const [glassBlurDraft, setGlassBlurDraft] = useState(liquidGlassBlur);
+  useEffect(() => {
+    setGlassBlurDraft(liquidGlassBlur);
+  }, [liquidGlassBlur]);
+  const previewBackground = useCallback((overrides: { opacity?: number; brightness?: number; contrast?: number; saturation?: number; blur?: number }) => {
+    const root = document.documentElement;
+    const opacity = overrides.opacity ?? backgroundOpacity;
+    const brightness = overrides.brightness ?? backgroundBrightness;
+    const contrast = overrides.contrast ?? backgroundContrast;
+    const saturation = overrides.saturation ?? backgroundSaturation;
+    const blur = overrides.blur ?? backgroundBlur;
+    root.style.setProperty(
+      "--nexbox-bg-filter",
+      buildBackgroundFilter({ blur, brightness, contrast, saturation }) ?? "none"
+    );
+    root.style.setProperty("--nexbox-bg-opacity", String(opacity / 100));
+  }, [backgroundOpacity, backgroundBrightness, backgroundContrast, backgroundSaturation, backgroundBlur]);
   const backgroundAdjustmentsDirty =
     backgroundOpacity !== DEFAULT_BACKGROUND_ADJUSTMENTS.opacity ||
     backgroundBrightness !== DEFAULT_BACKGROUND_ADJUSTMENTS.brightness ||
@@ -1651,27 +1690,6 @@ function AppearanceSettings() {
     setThemeMode(value as "system" | "light" | "dark");
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const result = reader.result as string;
-        const success = addCustomBgImage(result);
-        if (!success) {
-          toast({
-            title: t("settings.appearanceSettings.maxImagesReached") || "最多只能添加4张背景图片",
-            status: "warning",
-            duration: 2000,
-            isClosable: true,
-          });
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-    e.target.value = "";
-  };
-
   const handleVideoUpload = async () => {
     try {
       const filePath = await invoke<string | null>("pick_video_file");
@@ -1694,18 +1712,37 @@ function AppearanceSettings() {
     }
   };
 
-  const handleAddClick = () => {
+  const handleAddClick = async () => {
     if (customBgImages.length >= MAX_BG_IMAGES) {
       toast({
-        title: t("settings.appearanceSettings.maxImagesReached") || "最多只能添加3张背景图片",
+        title: t("settings.appearanceSettings.maxImagesReached") || "最多只能添加4张背景图片",
         status: "warning",
         duration: 2000,
         isClosable: true,
       });
       return;
     }
-    const input = document.getElementById("bg-upload-new") as HTMLInputElement;
-    input?.click();
+    try {
+      const image = await invoke<string | null>("pick_image_background");
+      if (!image) return;
+      if (!addCustomBgImage(image)) {
+        toast({
+          title: t("settings.appearanceSettings.maxImagesReached") || "最多只能添加4张背景图片",
+          status: "warning",
+          duration: 2000,
+          isClosable: true,
+        });
+      }
+    } catch (error) {
+      console.error("选择背景图片失败:", error);
+      toast({
+        title: t("settings.appearanceSettings.imageUploadFailed") || "选择背景图片失败",
+        description: String(error),
+        status: "error",
+        duration: 3000,
+        isClosable: true,
+      });
+    }
   };
 
   const handleVideoAddClick = () => {
@@ -1913,14 +1950,18 @@ function AppearanceSettings() {
                 <Text fontSize="sm" color={labelColor}>
                   {t("settings.appearanceSettings.liquidGlassBlurLabel")}
                 </Text>
-                <Text fontSize="sm" color={getActiveColor()} fontWeight="bold">{liquidGlassBlur}</Text>
+                <Text fontSize="sm" color={getActiveColor()} fontWeight="bold">{glassBlurDraft}</Text>
               </HStack>
               <Slider
-                value={liquidGlassBlur}
+                value={glassBlurDraft}
                 min={1}
                 max={10}
                 step={1}
-                onChange={(val) => setLiquidGlassBlur(val)}
+                onChange={(val) => {
+                  setGlassBlurDraft(val);
+                  document.documentElement.style.setProperty("--nexbox-liquid-glass-blur", `${val}px`);
+                }}
+                onChangeEnd={(val) => setLiquidGlassBlur(val)}
               >
                 <SliderTrack bg={cm("gray.200", "gray.700")}>
                   <SliderFilledTrack bg={getActiveColor()} />
@@ -2343,13 +2384,6 @@ function AppearanceSettings() {
                         )}
                       </Box>
                     ))}
-                    <input
-                      id="bg-upload-new"
-                      type="file"
-                      accept="image/*"
-                      style={{ display: "none" }}
-                      onChange={handleImageUpload}
-                    />
                   </HStack>
                 )}
 
@@ -2538,6 +2572,7 @@ function AppearanceSettings() {
                   labelColor={labelColor}
                   accentColor={getActiveColor()}
                   onChange={setBackgroundOpacity}
+                  onPreview={(v) => previewBackground({ opacity: v })}
                 />
                 <BackgroundAdjustmentSlider
                   label={t("settings.appearanceSettings.backgroundBrightnessLabel")}
@@ -2548,6 +2583,7 @@ function AppearanceSettings() {
                   labelColor={labelColor}
                   accentColor={getActiveColor()}
                   onChange={setBackgroundBrightness}
+                  onPreview={(v) => previewBackground({ brightness: v })}
                 />
                 <BackgroundAdjustmentSlider
                   label={t("settings.appearanceSettings.backgroundContrastLabel")}
@@ -2558,6 +2594,7 @@ function AppearanceSettings() {
                   labelColor={labelColor}
                   accentColor={getActiveColor()}
                   onChange={setBackgroundContrast}
+                  onPreview={(v) => previewBackground({ contrast: v })}
                 />
                 <BackgroundAdjustmentSlider
                   label={t("settings.appearanceSettings.backgroundSaturationLabel")}
@@ -2568,6 +2605,7 @@ function AppearanceSettings() {
                   labelColor={labelColor}
                   accentColor={getActiveColor()}
                   onChange={setBackgroundSaturation}
+                  onPreview={(v) => previewBackground({ saturation: v })}
                 />
                 <BackgroundAdjustmentSlider
                   label={t("settings.appearanceSettings.backgroundBlurLabel")}
@@ -2578,6 +2616,7 @@ function AppearanceSettings() {
                   labelColor={labelColor}
                   accentColor={getActiveColor()}
                   onChange={setBackgroundBlur}
+                  onPreview={(v) => previewBackground({ blur: v })}
                 />
                 <Text fontSize="xs" color={subLabelColor}>
                   {t("settings.appearanceSettings.backgroundAdjustmentsHint")}
@@ -3142,44 +3181,21 @@ function ThanksItemCard({ item, onOpen }: { item: ThanksItem; onOpen: (url: stri
   );
 }
 
-/** 站点 favicon 图标：无对应矢量图标库资源时用远程 favicon，加载失败回退为首字母，避免破图 */
-function FaviconIcon({ src, name, size = 20 }: { src: string; name: string; size?: number }) {
-  const cm = useColorValue();
-  const [failed, setFailed] = useState(false);
-  const fallbackColor = cm("#1a202c", "#ffffff");
-
-  if (failed) {
-    return (
-      <Text fontSize="sm" fontWeight="bold" color={fallbackColor} lineHeight="1">
-        {name.charAt(0)}
-      </Text>
-    );
-  }
-  return (
-    <img
-      src={src}
-      alt={name}
-      style={{ width: size, height: size, objectFit: "contain" }}
-      onError={() => setFailed(true)}
-    />
-  );
-}
-
 function AboutSettings() {
   const cm = useColorValue();
   const { t } = useTranslation();
-  const toast = useDynamicIsland("settings");
   const { getActiveColor } = useThemeColor();
   const titleColor = cm("gray.800", "#ffffff");
   const labelColor = cm("gray.700", "#ffffff");
   const subLabelColor = cm("gray.500", "#ffffff");
   const graphicLogoSrc = cm("/logo/NBB.webp", "/logo/NBW.webp");
   const textLogoSrc = cm("/logo/CNBB.webp", "/logo/CNBW.webp");
+  const teamLogoSrc = "/logo/team.png";
   const changelogScrollColor = getActiveColor();
   // 卡片图标底色（浅色/深色适配）
   const iconBg = cm("#f1f2f4", "#262626");
 
-  const currentVersion = "10.9.4";
+  const currentVersion = "11.1.0";
   const [currentRelease, setCurrentRelease] = useState<ReleaseInfo | null>(null);
   const [isLoadingChangelog, setIsLoadingChangelog] = useState(true);
 
@@ -3211,37 +3227,6 @@ function AboutSettings() {
   const { isOpen: isQqModalOpen, onOpen: onQqModalOpen, onClose: onQqModalClose } = useDisclosure();
   // 官方 QQ 群（卡片副标题展示第一个群，弹窗内部自行拉取全量）
   const { groups: qqGroups } = useQQGroups();
-
-  // LOGO 连续点击 5 次跳转原神官网的彩蛋
-  // 用 useRef 同步计数，避免 React 异步 setState 在快速连点 5 次内计数不生效的问题
-  const logoClickCountRef = useRef(0);
-  const logoClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleLogoClicks = () => {
-    logoClickCountRef.current += 1;
-    const remaining = 5 - logoClickCountRef.current;
-    console.log("[AboutSettings] logo click count:", logoClickCountRef.current);
-    toast({
-      title: `彩蛋触发中 ${logoClickCountRef.current}/5`,
-      description: `还差 ${remaining} 次`,
-      status: "info",
-      duration: 800,
-      isClosable: false,
-    });
-    if (logoClickTimer.current) {
-      clearTimeout(logoClickTimer.current);
-    }
-    logoClickTimer.current = setTimeout(() => {
-      logoClickCountRef.current = 0;
-    }, 2000);
-    if (logoClickCountRef.current >= 5) {
-      logoClickCountRef.current = 0;
-      if (logoClickTimer.current) {
-        clearTimeout(logoClickTimer.current);
-      }
-      console.log("[AboutSettings] logo clicked 5 times, opening browser...");
-      handleOpenLink("https://ys.mihoyo.com/main/?from_fab=1");
-    }
-  };
 
   const {
     hasUpdate,
@@ -3315,7 +3300,7 @@ function AboutSettings() {
         {t("settings.aboutSettings.title")}
       </Text>
 
-      {/* Logo（点击 5 次触发彩蛋） */}
+      {/* Logo（点击一次打开 nexbox.cn） */}
       <LiquidGlassCard p={5} boxShadow="sm" mb={4}>
         <HStack
           spacing={4}
@@ -3323,25 +3308,40 @@ function AboutSettings() {
           align="center"
           cursor="pointer"
           userSelect="none"
-          onClick={handleLogoClicks}
+          onClick={() => void handleOpenLink("https://nexbox.cn")}
           _hover={{ opacity: 0.8 }}
         >
           <img
-            src={graphicLogoSrc}
-            alt="NexBox"
-            style={{ height: "72px", width: "auto", objectFit: "contain", pointerEvents: "none" }}
+            src={teamLogoSrc}
+            alt="Team"
+            style={{ height: "24px", width: "auto", objectFit: "contain", pointerEvents: "none" }}
           />
-          <img
-            src={textLogoSrc}
-            alt="新境盒"
-            style={{ height: "40px", width: "auto", objectFit: "contain", pointerEvents: "none" }}
-          />
+          <Box w="1px" h="20px" bg={cm("gray.300", "rgba(255,255,255,0.22)")} flexShrink={0} />
+          <HStack spacing={1.5} align="center">
+            <img
+              src={graphicLogoSrc}
+              alt="NexBox"
+              style={{
+                height: "44px",
+                width: "auto",
+                objectFit: "contain",
+                pointerEvents: "none",
+                // 图形 Logo 图片自带约 8px 左右透明留白，向左抵消以保证竖线两侧视觉间距一致
+                marginLeft: "-8px",
+              }}
+            />
+            <img
+              src={textLogoSrc}
+              alt="新境盒"
+              style={{ height: "34px", width: "auto", objectFit: "contain", pointerEvents: "none" }}
+            />
+          </HStack>
         </HStack>
       </LiquidGlassCard>
 
       {/* 第一行：开源仓库 + 版本号（含更新状态） + 问题反馈 */}
       <HStack spacing={4} align="stretch" flexWrap="wrap" mb={4}>
-        {/* 开源仓库：GitHub / Gitee / AtomGit 三个平台直达（商店版隐藏，见 Store 10.1.5） */}
+        {/* 开源仓库：仅保留 GitHub 直达（商店版隐藏，见 Store 10.1.5） */}
         {!IS_STORE_BUILD && (
         <LiquidGlassCard className="no-bounce" role="group" p={5} flex="1" minW="200px">
           <HStack spacing={4}>
@@ -3381,39 +3381,6 @@ function AboutSettings() {
                   onClick={() => handleOpenLink("https://github.com/MuLiuSaMa/NexBox")}
                 >
                   <RiGithubFill size={20} />
-                </Box>
-              </Tooltip>
-              <Tooltip label="Gitee">
-                <Box
-                  w="30px"
-                  h="30px"
-                  borderRadius="md"
-                  display="flex"
-                  alignItems="center"
-                  justifyContent="center"
-                  color="#C71D23"
-                  cursor="pointer"
-                  transition="all 0.2s"
-                  _hover={{ bg: "rgba(199, 29, 35, 0.12)", transform: "scale(1.1)" }}
-                  onClick={() => handleOpenLink("https://gitee.com/muliuawa/nexbox")}
-                >
-                  <RiGiteeFill size={20} />
-                </Box>
-              </Tooltip>
-              <Tooltip label="AtomGit">
-                <Box
-                  w="30px"
-                  h="30px"
-                  borderRadius="md"
-                  display="flex"
-                  alignItems="center"
-                  justifyContent="center"
-                  cursor="pointer"
-                  transition="all 0.2s"
-                  _hover={{ bg: "rgba(128, 128, 128, 0.18)", transform: "scale(1.1)" }}
-                  onClick={() => handleOpenLink("https://atomgit.com/MuLiuSaMa/nexbox")}
-                >
-                  <FaviconIcon src="https://atomgit.com/favicon.ico" name="AtomGit" />
                 </Box>
               </Tooltip>
             </Flex>

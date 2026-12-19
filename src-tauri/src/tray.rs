@@ -319,9 +319,7 @@ use native_menu::show as show_tray_menu_native;
 #[cfg(target_os = "windows")]
 fn spawn_memory_cleanup() {
     std::thread::spawn(move || {
-        let freed1 = crate::optimization::clean_standby_memory_inner();
-        let freed2 = crate::optimization::trim_working_set_inner();
-        let total = freed1 + freed2;
+        let result = crate::optimization::clean_all_memory_inner();
 
         // 悬停刷新线程每秒会覆盖 tooltip；悬停期间不抢写，结果留给非悬停时刻。
         // （毫秒级差异下多数用户点完菜单鼠标已离开图标，能看到结果文案）
@@ -335,10 +333,12 @@ fn spawn_memory_cleanup() {
         else {
             return;
         };
-        let text = if total > 0 {
-            format!("已释放 {total} MB")
+        let text = if !result.success {
+            format!("清理未全部完成：{}", result.message)
+        } else if result.freed_mb > 0 {
+            format!("已释放 {} MB", result.freed_mb)
         } else {
-            "内存已清理".to_string()
+            "清理已执行，当前可用内存未增加".to_string()
         };
         let _ = tray.set_tooltip(Some(text));
         std::thread::sleep(std::time::Duration::from_secs(2));

@@ -25,6 +25,7 @@ import BuiltinToolsPage from "./pages/BuiltinToolsPage";
 import GpuRenamePage from "./pages/GpuRenamePage";
 import CpuRenamePage from "./pages/CpuRenamePage";
 import MousePollingPage from "./pages/MousePollingPage";
+import GameTunnelPage from "./pages/GameTunnelPage";
 import ResolutionConverterPage from "./pages/ResolutionConverterPage";
 import ShaderCachePage from "./pages/ShaderCachePage";
 import PsoCachePage from "./pages/PsoCachePage";
@@ -61,7 +62,7 @@ import VacRepairPage from "./pages/VacRepairPage";
 import TimeSyncPage from "./pages/TimeSyncPage";
 import ScreenTestPage from "./pages/ScreenTestPage";
 import BsodLogPage from "./pages/BsodLogPage";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useNavigate } from "react-router-dom";
@@ -79,6 +80,7 @@ import { ImportantAnnouncementModal } from "./components/ImportantAnnouncementMo
 import { StarPromptModal } from "./components/StarPromptModal";
 import { DynamicIslandHost } from "./components/ui/dynamic-island";
 import { AccelIslandBridge } from "./components/ui/accel-island-bridge";
+import { GameTunnelIslandBridge } from "./components/ui/game-tunnel-island-bridge";
 import { IslandRemoteBridge } from "./components/ui/island-remote-bridge";
 
 /** 启动完成后展示一次开屏广告弹窗（ads 为空时不显示任何内容） */
@@ -139,6 +141,8 @@ function StartupPageRedirect() {
 function App() {
   const { isStartupComplete } = useAppStartup();
   const location = useLocation();
+  const homePageElement = useMemo(() => <HomePage />, []);
+  const toolsPageElement = useMemo(() => <ToolsPage />, []);
 
   // 性能数据从进入软件就开始采集，切换页面/页签不丢历史曲线
   useEffect(() => {
@@ -202,11 +206,11 @@ function App() {
       <MainLayout>
           {/* 主页常驻挂载：路由切换只隐藏、不卸载，避免每次回到主页重新加载硬件信息与快捷启动 */}
           <Box display={location.pathname === "/" ? "block" : "none"}>
-            <HomePage />
+            {homePageElement}
           </Box>
           {/* 工具页常驻挂载：路由切换只隐藏、不卸载，避免每次进入工具页时各栏目（官方/社区/第三方）重新加载 */}
           <Box display={location.pathname === "/tools" ? "block" : "none"}>
-            <ToolsPage />
+            {toolsPageElement}
           </Box>
           {location.pathname !== "/" && location.pathname !== "/tools" && (
               <Routes location={location}>
@@ -346,6 +350,12 @@ function App() {
                     path="/mouse-polling"
                     element={
                       <MousePollingPage />
+                    }
+                  />
+                  <Route
+                    path="/game-tunnel"
+                    element={
+                      <GameTunnelPage />
                     }
                   />
                   <Route
@@ -553,6 +563,7 @@ function App() {
         <StarPromptModal />
         <DynamicIslandHost />
         <AccelIslandBridge />
+        <GameTunnelIslandBridge />
         <IslandRemoteBridge />
       </>
   );

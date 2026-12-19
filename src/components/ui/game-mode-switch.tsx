@@ -40,13 +40,13 @@ export function GameModeSwitch() {
   // 玻璃开启时使用半透明玻璃底色 + 柔和边框；关闭时用普通底色
   const glassTrackBg = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
   const plainTrackBg = useColorModeValue("whiteAlpha.700", "blackAlpha.500");
-  const glassBorderColor = useColorModeValue("rgba(255,255,255,0.2)", "rgba(255,255,255,0.1)");
+  const glassBorderColor = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
   const plainBorderColor = useColorModeValue("gray.200", "#333333");
   const trackBg = liquidGlassEnabled ? glassTrackBg : plainTrackBg;
   const borderColor = liquidGlassEnabled ? glassBorderColor : plainBorderColor;
   const effectiveBlur = liquidGlassEnabled ? liquidGlassBlur : 0;
   const backdropFilter = liquidGlassEnabled
-    ? `blur(${effectiveBlur}px) saturate(1.3)`
+    ? `blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px)) saturate(1.3)`
     : "blur(10px)";
 
   // 弹窗玻璃：开启时半透明 + 模糊（与软件内一致），关闭时纯色不透明
@@ -54,7 +54,7 @@ export function GameModeSwitch() {
   const plainPopupBg = useColorModeValue("white", "#111111");
   const popupBg = liquidGlassEnabled ? glassPopupBg : plainPopupBg;
   const popupBackdropFilter = liquidGlassEnabled
-    ? `blur(${effectiveBlur}px) saturate(1.3)`
+    ? `blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px)) saturate(1.3)`
     : "none";
   const popupBorderColor = liquidGlassEnabled ? glassBorderColor : plainBorderColor;
 
@@ -187,6 +187,19 @@ export function GameModeSwitch() {
         border="1px solid"
         borderColor={borderColor}
         backdropFilter={backdropFilter}
+        sx={
+          liquidGlassEnabled
+            ? {
+                WebkitBackdropFilter: backdropFilter,
+                transform: "translateZ(0)",
+                WebkitTransform: "translateZ(0)",
+                WebkitBackfaceVisibility: "hidden",
+                backfaceVisibility: "hidden",
+                transition:
+                  "background 0.45s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.45s cubic-bezier(0.4, 0, 0.2, 1), backdrop-filter 0.45s cubic-bezier(0.4, 0, 0.2, 1)",
+              }
+            : undefined
+        }
       >
         <Text fontSize="xs" fontWeight="medium" color={labelColor} whiteSpace="nowrap">
           游戏模式

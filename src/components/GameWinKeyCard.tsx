@@ -3,8 +3,25 @@ import { Text, HStack, VStack, useColorModeValue, Spinner } from "@chakra-ui/rea
 import { useTranslation } from "react-i18next";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { ThemeSwitch } from "@/components/special/theme-switch";
-import { FaWindows } from "react-icons/fa6";
 import { invoke } from "@tauri-apps/api/core";
+
+function Windows11Icon({ color }: { color: string }) {
+  return (
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill={color}
+      style={{ flexShrink: 0 }}
+      aria-hidden="true"
+    >
+      <rect x="1.5" y="1.5" width="10" height="10" rx="0.6" />
+      <rect x="12.5" y="1.5" width="10" height="10" rx="0.6" />
+      <rect x="1.5" y="12.5" width="10" height="10" rx="0.6" />
+      <rect x="12.5" y="12.5" width="10" height="10" rx="0.6" />
+    </svg>
+  );
+}
 
 export default function GameWinKeyCard() {
   const { t } = useTranslation();
@@ -62,7 +79,7 @@ export default function GameWinKeyCard() {
         </HStack>
       ) : (
         <HStack spacing={3} align="center" w="full">
-          <FaWindows size={22} color={textColor} style={{ flexShrink: 0 }} />
+          <Windows11Icon color={textColor} />
           <VStack flex="1" spacing={0.5} align="start" minW="0">
             <Text fontSize="sm" color={textColor} fontWeight="bold" noOfLines={1}>
               {t("home.gameWinKey.line1") || "游戏时"} {t("home.gameWinKey.line2") || "禁用 Win 键"}

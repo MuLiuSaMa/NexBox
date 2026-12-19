@@ -1,4 +1,5 @@
-import { Box, Text, VStack, HStack, Button, SimpleGrid, Badge, IconButton, Switch, Modal, ModalContent, ModalHeader, ModalCloseButton, ModalBody, ModalFooter, Checkbox, useDisclosure, Tooltip, Input, InputGroup, InputLeftElement } from "@chakra-ui/react";
+import { Box, Text, VStack, HStack, Button, SimpleGrid, Badge, IconButton, Modal, ModalContent, ModalHeader, ModalCloseButton, ModalBody, ModalFooter, Checkbox, useDisclosure, Tooltip, Input, InputGroup, InputLeftElement } from "@chakra-ui/react";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useProcessIcons } from "@/hooks/use-process-icons";
@@ -559,7 +560,7 @@ function GameCard({
             )}
           </HStack>
         </HStack>
-        <Switch
+        <ThemeSwitch
           isChecked={checked}
           onChange={e => onToggleAuto(game.id, kind, e.target.checked)}
           isDisabled={disabled}

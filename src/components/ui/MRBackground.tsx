@@ -365,6 +365,7 @@ export function MRBackground({ filter, opacity = 1, colors }: { filter?: string;
     >
       <canvas
         ref={canvasRef}
+        data-nexbox-background-source=""
         style={{
           width: "100%",
           height: "100%",

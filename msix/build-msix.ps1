@@ -224,17 +224,101 @@ if (-not (Test-Path $MsixOut)) { throw "makeappx 打包失败" }
 Write-Host ("[5/6] MSIX 已生成：{0}  ({1:N1} MB)" -f $MsixOut, ((Get-Item $MsixOut).Length / 1MB))
 
 # --- 自签测试证书 + 签名（仅供本地侧载；商店提交不需要签名包） ---
-$PfxPath = "$WorkDir\NexBoxTest.pfx"
-$cert = Get-ChildItem "Cert:\CurrentUser\My" | Where-Object { $_.Subject -eq $Publisher -and $_.HasPrivateKey } | Sort-Object NotAfter -Descending | Select-Object -First 1
-if (-not $cert) {
-    $cert = New-SelfSignedCertificate -Type Custom -Subject $Publisher -KeyUsage DigitalSignature `
-        -FriendlyName "NexBox MSIX Test" -CertStoreLocation "Cert:\CurrentUser\My" `
-        -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
-    Write-Host "  已创建测试证书：$($cert.Thumbprint)"
+$PfxPath = Join-Path $WorkDir "NexBoxTest.pfx"
+$signingCert = $null
+$needExportPfx = $false
+$X509Store = [System.Security.Cryptography.X509Certificates.X509Store]
+$X509StoreName = [System.Security.Cryptography.X509Certificates.StoreName]
+$X509StoreLocation = [System.Security.Cryptography.X509Certificates.StoreLocation]
+$OpenFlags = [System.Security.Cryptography.X509Certificates.OpenFlags]
+$X509ContentType = [System.Security.Cryptography.X509Certificates.X509ContentType]
+
+if (Test-Path $PfxPath) {
+    try {
+        $existingPfx = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            $PfxPath,
+            $CertPassword
+        )
+        if ($existingPfx.HasPrivateKey -and $existingPfx.Subject -eq $Publisher -and $existingPfx.NotAfter -gt (Get-Date)) {
+            $signingCert = $existingPfx
+            Write-Host "  复用已有测试证书：$($signingCert.Thumbprint)"
+        }
+    } catch {
+        Write-Warning "已有 PFX 无法读取，将重新生成：$($_.Exception.Message)"
+    }
 }
-$securePwd = ConvertTo-SecureString -String $CertPassword -Force -AsPlainText
-Export-PfxCertificate -Cert $cert -FilePath $PfxPath -Password $securePwd | Out-Null
+
+if (-not $signingCert) {
+    $store = $X509Store::new($X509StoreName::My, $X509StoreLocation::CurrentUser)
+    try {
+        $store.Open($OpenFlags::ReadOnly)
+        $signingCert = $store.Certificates |
+            Where-Object { $_.Subject -eq $Publisher -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) } |
+            Sort-Object NotAfter -Descending |
+            Select-Object -First 1
+    } finally {
+        $store.Close()
+    }
+    if ($signingCert) {
+        $needExportPfx = $true
+        Write-Host "  从证书库读取测试证书：$($signingCert.Thumbprint)"
+    }
+}
+
+if (-not $signingCert -and (Get-Command New-SelfSignedCertificate -ErrorAction SilentlyContinue) -and (Get-PSDrive Cert -ErrorAction SilentlyContinue)) {
+    try {
+        $signingCert = New-SelfSignedCertificate -Type Custom -Subject $Publisher -KeyUsage DigitalSignature `
+            -FriendlyName "NexBox MSIX Test" -CertStoreLocation "Cert:\CurrentUser\My" `
+            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+        $needExportPfx = $true
+        Write-Host "  已创建测试证书：$($signingCert.Thumbprint)"
+    } catch {
+        Write-Warning "New-SelfSignedCertificate 不可用，改用 .NET 生成：$($_.Exception.Message)"
+    }
+}
+
+if (-not $signingCert -and ('System.Security.Cryptography.X509Certificates.CertificateRequest' -as [type])) {
+    $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+    $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        $Publisher,
+        $rsa,
+        [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+        [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
+    )
+    $request.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false, $false, 0, $false)
+    )
+    $request.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(
+            [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature,
+            $false
+        )
+    )
+    $oids = [System.Security.Cryptography.OidCollection]::new()
+    $oids.Add([System.Security.Cryptography.Oid]::new("1.3.6.1.5.5.7.3.3"))
+    $request.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($oids, $false)
+    )
+    $signingCert = $request.CreateSelfSigned(
+        [DateTimeOffset]::Now.AddDays(-1),
+        [DateTimeOffset]::Now.AddYears(5)
+    )
+    $needExportPfx = $true
+    Write-Host "  已通过 .NET 创建测试证书：$($signingCert.Thumbprint)"
+}
+
+if (-not $signingCert) {
+    throw "无法创建 MSIX 测试证书：当前 PowerShell 缺少证书模块且 .NET CertificateRequest 不可用"
+}
+
+if ($needExportPfx) {
+    [System.IO.File]::WriteAllBytes(
+        $PfxPath,
+        $signingCert.Export($X509ContentType::Pfx, $CertPassword)
+    )
+}
 & $Signtool sign /fd SHA256 /f $PfxPath /p $CertPassword $MsixOut 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "signtool 签名失败 (exit=$LASTEXITCODE)" }
 $verify = & $Signtool verify /pa $MsixOut 2>&1
 Write-Host "[6/6] 签名完成（signtool verify /pa: $($verify | Select-Object -Last 1)）"
 

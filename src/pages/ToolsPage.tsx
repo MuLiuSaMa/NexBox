@@ -43,7 +43,9 @@ import { useTranslation } from "react-i18next";
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStartup } from "@/contexts/app-startup-context";
-import { Image } from "@chakra-ui/react";
+import { Image, useColorModeValue } from "@chakra-ui/react";
+import epicGamesIcon from "@/assets/tools/epic-games.webp";
+import epicGamesIconDark from "@/assets/tools/epic-games-dark.webp";
 import { store } from "@/lib/store";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
 import { APP_TOP_FADE_PX } from "@/config/ui-metrics";
@@ -491,6 +493,7 @@ function OfficialToolSection({
   activeCategory: string;
 }) {
   const cm = useColorValue();
+  const epicGamesIconSrc = useColorModeValue(epicGamesIcon, epicGamesIconDark);
   const { t } = useTranslation();
   const { getActiveColor } = useThemeColor();
   const sectionTitleColor = cm("gray.800", "#ffffff");
@@ -1126,7 +1129,7 @@ function OfficialToolSection({
               overflow={"hidden"}
             >
               <Image
-                src={getToolIconImage("epic-games") || ""}
+                src={epicGamesIconSrc || ""}
                 alt={"Epic Games"}
                 w={"32px"}
                 h={"32px"}

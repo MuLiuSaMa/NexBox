@@ -315,7 +315,7 @@ export default function AppManagerPage() {
               borderColor: activeBg,
               boxShadow: `0 0 0 1px ${activeBg}`,
             }}
-            backdropFilter={`blur(${effectiveBlur}px)`}
+            backdropFilter={`blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`}
             sx={{
               transform: "translateZ(0)",
               WebkitTransform: "translateZ(0)",

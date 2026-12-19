@@ -21,6 +21,7 @@ const PAGE_PARENT: Record<string, string> = {
   "/gpu-rename": "/builtin-tools",
   "/cpu-rename": "/builtin-tools",
   "/mouse-polling": "/builtin-tools",
+  "/game-tunnel": "/builtin-tools",
   "/resolution-converter": "/builtin-tools",
   "/dlss-preset": "/builtin-tools",
   "/disk-health": "/builtin-tools",

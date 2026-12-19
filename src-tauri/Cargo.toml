@@ -1,6 +1,6 @@
 [package]
 name = "nexbox"
-version = "10.9.4"
+version = "11.1.0"
 description = "NexBox - 为现代玩家打造的游戏工具箱"
 authors = ["MuLiu_SaMa"]
 license = "GPL-3.0"
@@ -109,6 +109,7 @@ hex = "0.4"
 
 # QQ 音乐搜索签名
 sha1 = "0.10"
+sha2 = "0.10"
 encoding_rs = "0.8"
 
 # 本地音频元数据解析（封面/标题/艺术家/时长）
@@ -145,6 +146,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Memory",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
+    "Win32_System_JobObjects",
     "Win32_System_Diagnostics_Etw",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Time",

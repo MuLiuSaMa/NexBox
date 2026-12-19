@@ -1,3 +1,4 @@
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import {
   Alert,
   AlertDescription,
@@ -12,7 +13,6 @@ import {
   Input,
   SimpleGrid,
   Spinner,
-  Switch,
   Text,
   VStack,
   useColorModeValue,
@@ -911,7 +911,7 @@ export default function CpuIsolationPanel({
             </Button>
           </HStack>
           <HStack spacing={2}>
-            <Switch
+            <ThemeSwitch
               isChecked={autoApply}
               onChange={(e) => setAutoApply(e.target.checked)}
               size="md"

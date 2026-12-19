@@ -142,6 +142,7 @@ export function CustomSelect({
           px={3}
           py={1.5}
           cursor="pointer"
+          glow={false}
           onClick={toggleSelect}
         >
           <HStack justify="space-between">

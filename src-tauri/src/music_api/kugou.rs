@@ -1015,7 +1015,7 @@ fn map_search_item(item: &Value) -> Song {
 }
 
 /// 将歌单曲目映射到 Song (对照 mapKugouPlaylistTrack)
-fn map_playlist_track(item: &Value) -> Song {
+pub(crate) fn map_playlist_track(item: &Value) -> Song {
     let singers = item.get("singerinfo")
         .and_then(|v| v.as_array())
         .or_else(|| item.get("Singers").and_then(|v| v.as_array()))
@@ -1117,7 +1117,7 @@ fn map_playlist_track(item: &Value) -> Song {
     mapped
 }
 
-fn map_playlist_item(item: &Value) -> Playlist {
+pub(crate) fn map_playlist_item(item: &Value) -> Playlist {
     let id = item.get("global_collection_id")
         .or_else(|| item.get("global_specialid"))
         .or_else(|| item.get("gid"))
@@ -1149,7 +1149,7 @@ fn map_playlist_item(item: &Value) -> Playlist {
 }
 
 /// 从 gateway 歌单列表数据中提取歌单数组 (对照 extractKugouGatewayPlaylistLists)
-fn extract_gateway_playlist_lists(data: &Value) -> Vec<Value> {
+pub(crate) fn extract_gateway_playlist_lists(data: &Value) -> Vec<Value> {
     let data = data.get("data").unwrap_or(data);
     if let Some(arr) = data.get("info").and_then(|v| v.as_array()) {
         return arr.clone();
@@ -1167,7 +1167,7 @@ fn extract_gateway_playlist_lists(data: &Value) -> Vec<Value> {
     result
 }
 
-fn parse_kugou_list_id(playlist_id: &str) -> String {
+pub(crate) fn parse_kugou_list_id(playlist_id: &str) -> String {
     let id = playlist_id.trim();
     if id.is_empty() {
         return String::new();

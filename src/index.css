@@ -270,9 +270,7 @@ body.jelly-bounce-enabled .jelly-bounce-sidebar-top.jelly-bouncing {
     inset 0 0 2px 1px rgba(255, 255, 255, 0.18),
     inset 0 0 10px 4px rgba(255, 255, 255, 0.06),
     inset 0 4px 16px rgba(0, 0, 0, 0.04),
-    inset 0 8px 24px rgba(0, 0, 0, 0.03),
-    0 4px 16px rgba(0, 0, 0, 0.08),
-    0 8px 24px rgba(0, 0, 0, 0.04);
+    inset 0 8px 24px rgba(0, 0, 0, 0.03);
 }
 
 /* 暗色模式：减弱白色高光，增强深色阴影 */
@@ -282,9 +280,7 @@ body.jelly-bounce-enabled .jelly-bounce-sidebar-top.jelly-bouncing {
     inset 0 0 2px 1px rgba(255, 255, 255, 0.10),
     inset 0 0 10px 4px rgba(255, 255, 255, 0.03),
     inset 0 4px 16px rgba(0, 0, 0, 0.12),
-    inset 0 8px 24px rgba(0, 0, 0, 0.08),
-    0 4px 16px rgba(0, 0, 0, 0.20),
-    0 8px 24px rgba(0, 0, 0, 0.10);
+    inset 0 8px 24px rgba(0, 0, 0, 0.08);
 }
 
 /* SVG 滤镜容器：隐藏不占空间 */
@@ -416,4 +412,58 @@ body[data-window-hidden] *,
 body[data-window-hidden] *::before,
 body[data-window-hidden] *::after {
   animation-play-state: paused !important;
+}
+
+/* ============================================================
+   全局滑动条 UI：加粗轨道 + 竖线拇指 + 按下液态玻璃折射
+   ============================================================ */
+
+.chakra-slider__container {
+  padding-top: 14px !important;
+  padding-bottom: 14px !important;
+}
+
+.chakra-slider__track {
+  height: 10px !important;
+  border-radius: 999px !important;
+}
+
+.chakra-slider__filled-track {
+  border-radius: 999px !important;
+  transition: width 0.14s cubic-bezier(0.22, 1, 0.36, 1), height 0.14s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.chakra-slider__thumb {
+  width: 8px !important;
+  height: 28px !important;
+  min-width: 8px !important;
+  border-radius: 999px !important;
+  background: #ffffff !important;
+  border: 1px solid rgba(0, 0, 0, 0.1) !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.06) !important;
+  cursor: pointer;
+  transition:
+    left 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    bottom 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.22s cubic-bezier(0.22, 1.2, 0.36, 1),
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    backdrop-filter 0.2s ease !important;
+}
+
+.chakra-slider__thumb[data-active] {
+  --slider-thumb-scale: 1.2;
+  box-shadow: 0 3px 9px rgba(0, 0, 0, 0.32) !important;
+}
+
+html[data-liquid-glass] .chakra-slider__thumb[data-active] {
+  background: transparent !important;
+  border-color: rgba(255, 255, 255, 0.62) !important;
+  box-shadow:
+    0 4px 12px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.22) !important;
+  backdrop-filter: blur(2px) saturate(1.2) !important;
+  -webkit-backdrop-filter: blur(2px) saturate(1.2) !important;
 }

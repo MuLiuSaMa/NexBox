@@ -1,4 +1,5 @@
-import { Box, VStack, Text, HStack, Button, Progress, SimpleGrid, Switch, Slider, SliderTrack, SliderFilledTrack, SliderThumb, Input, Alert, AlertIcon, AlertDescription, Badge } from "@chakra-ui/react";
+import { Box, VStack, Text, HStack, Button, Progress, SimpleGrid, Slider, SliderTrack, SliderFilledTrack, SliderThumb, Input, Alert, AlertIcon, AlertDescription, Badge } from "@chakra-ui/react";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { MemoryStick, Cpu, HardDrive, Settings } from "lucide-react";
 
@@ -71,6 +72,7 @@ export default function MemoryCleanupPage() {
   const [cleaningAll, setCleaningAll] = useState(false);
   const [cleaningStandby, setCleaningStandby] = useState(false);
   const [trimmingWs, setTrimmingWs] = useState(false);
+  const cleaning = cleaningAll || cleaningStandby || trimmingWs;
 
   const [autoClean, setAutoClean] = useState(false);
   const [autoInterval, setAutoInterval] = useState("300");
@@ -356,20 +358,16 @@ export default function MemoryCleanupPage() {
   const handleCleanAll = async () => {
     setCleaningAll(true);
     try {
-      // 并行执行待机缓存清理 + 工作集收紧，缩短等待时间
-      const [result1, result2] = await Promise.all([
-        invoke<CleanupResult>("clean_standby_memory"),
-        invoke<CleanupResult>("trim_system_working_set"),
-      ]);
-      const totalFreed = result1.freed_mb + result2.freed_mb;
+      const result = await invoke<CleanupResult>("optimize_memory");
       await fetchMemoryData();
       toast({
         title: t("optimization.memoryCleanup.cleanAll"),
-        description:
-          totalFreed > 0
-            ? t("optimization.memoryCleanup.freedMemory", { size: totalFreed })
+        description: !result.success
+          ? result.message
+          : result.freed_mb > 0
+            ? t("optimization.memoryCleanup.freedMemory", { size: result.freed_mb })
             : t("optimization.memoryCleanup.noMemoryFreed"),
-        status: totalFreed > 0 ? "success" : "info",
+        status: !result.success ? "warning" : result.freed_mb > 0 ? "success" : "info",
         duration: 4000,
         isClosable: true,
       });
@@ -393,11 +391,12 @@ export default function MemoryCleanupPage() {
       await fetchMemoryData();
       toast({
         title: t("optimization.memoryCleanup.cleanStandby"),
-        description:
-          result.freed_mb > 0
+        description: !result.success
+          ? result.message
+          : result.freed_mb > 0
             ? t("optimization.memoryCleanup.freedMemory", { size: result.freed_mb })
             : t("optimization.memoryCleanup.noMemoryFreed"),
-        status: result.freed_mb > 0 ? "success" : "info",
+        status: !result.success ? "warning" : result.freed_mb > 0 ? "success" : "info",
         duration: 4000,
         isClosable: true,
       });
@@ -421,11 +420,12 @@ export default function MemoryCleanupPage() {
       await fetchMemoryData();
       toast({
         title: t("optimization.memoryCleanup.trimWorkingSet"),
-        description:
-          result.freed_mb > 0
+        description: !result.success
+          ? result.message
+          : result.freed_mb > 0
             ? t("optimization.memoryCleanup.freedMemory", { size: result.freed_mb })
             : t("optimization.memoryCleanup.noMemoryFreed"),
-        status: result.freed_mb > 0 ? "success" : "info",
+        status: !result.success ? "warning" : result.freed_mb > 0 ? "success" : "info",
         duration: 4000,
         isClosable: true,
       });
@@ -520,6 +520,7 @@ export default function MemoryCleanupPage() {
         >
           <HStack spacing={3}>
               <Button
+                isDisabled={cleaning}
                 bg={themeConfig.primaryColor}
                 color={getContrastTextColor()}
                 size="sm"
@@ -538,6 +539,7 @@ export default function MemoryCleanupPage() {
                 variant="outline"
                 size="sm"
                 onClick={handleCleanStandby}
+                isDisabled={cleaning}
                 isLoading={cleaningStandby}
                 loadingText={t("optimization.memoryCleanup.cleaning")}
                 borderRadius="xl"
@@ -549,6 +551,7 @@ export default function MemoryCleanupPage() {
                 variant="outline"
                 size="sm"
                 onClick={handleTrimWorkingSet}
+                isDisabled={cleaning}
                 isLoading={trimmingWs}
                 loadingText={t("optimization.memoryCleanup.cleaning")}
                 borderRadius="xl"
@@ -589,7 +592,6 @@ export default function MemoryCleanupPage() {
                     memoryData.working_set_total
                   )}
                 </SimpleGrid>
-
                 {/* Scheduled cleanup card */}
                 <LiquidGlassCard w="full" p={5}>
                   <VStack align="start" spacing={4} w="full">
@@ -597,7 +599,7 @@ export default function MemoryCleanupPage() {
                       <Text fontWeight="bold" color={headingColor} fontSize="md">
                         {t("optimization.memoryCleanup.scheduledCleanup", "定时清理")}
                       </Text>
-                      <Switch
+                      <ThemeSwitch
                         isChecked={autoClean}
                         onChange={(e) => handleAutoCleanChange(e.target.checked)}
                         sx={{
@@ -612,7 +614,7 @@ export default function MemoryCleanupPage() {
                       <Text fontWeight="bold" color={headingColor} fontSize="md">
                         {t("optimization.memoryCleanup.cleanOnGameStart", "游戏启动时自动清理内存")}
                       </Text>
-                      <Switch
+                      <ThemeSwitch
                         isChecked={gameStartClean}
                         onChange={(e) => handleGameStartCleanChange(e.target.checked)}
                         sx={{

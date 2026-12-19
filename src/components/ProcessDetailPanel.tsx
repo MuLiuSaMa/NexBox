@@ -557,7 +557,7 @@ export default function ProcessDetailPanel() {
 
   if (liquidGlassEnabled) {
     return (
-      <LiquidGlassCard overflow="hidden" position="relative" borderColor="white">
+      <LiquidGlassCard overflow="hidden" position="relative">
         {content}
       </LiquidGlassCard>
     );

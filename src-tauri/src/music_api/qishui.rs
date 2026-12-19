@@ -120,9 +120,6 @@ struct QishuiAuthRuntime {
 
 static RUNTIME: OnceLock<Arc<QishuiAuthRuntime>> = OnceLock::new();
 
-/// 签名载荷临时文件序号：并发请求各用独立文件，避免互相覆盖（见 qishui_signed_post）
-static SIGN_PAYLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
-
 fn runtime(app: &AppHandle) -> Arc<QishuiAuthRuntime> {
     RUNTIME
         .get_or_init(|| {
@@ -1408,6 +1405,156 @@ pub async fn qishui_playlist_tracks(
     Ok((meta, songs))
 }
 
+const QISHUI_WORKER_JS: &str = include_str!("../../resources/qishui-auth/qishui-worker.js");
+
+/// 常驻签名进程：bdms.node 首次加载约 500ms，复用后每次签名只剩网络往返。
+struct QishuiWorker {
+    child: Mutex<std::process::Child>,
+    stdin: Mutex<std::process::ChildStdin>,
+    pending: Arc<Mutex<std::collections::HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
+}
+static QISHUI_WORKER: OnceLock<Mutex<Option<Arc<QishuiWorker>>>> = OnceLock::new();
+static QISHUI_WORKER_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn qishui_worker_acquire(
+    bdms: &std::path::Path,
+    node: &std::path::Path,
+) -> Result<Arc<QishuiWorker>, String> {
+    let cell = QISHUI_WORKER.get_or_init(|| Mutex::new(None));
+    let mut guard = cell.lock().unwrap();
+    if let Some(w) = guard.as_ref() {
+        let dead = {
+            let mut child = w.child.lock().unwrap();
+            matches!(child.try_wait(), Ok(Some(_)))
+        };
+        if !dead {
+            return Ok(w.clone());
+        }
+        *guard = None;
+    }
+    let script_path = std::env::temp_dir().join("qishui-worker.cjs");
+    if std::fs::read_to_string(&script_path).ok().as_deref() != Some(QISHUI_WORKER_JS) {
+        std::fs::write(&script_path, QISHUI_WORKER_JS).map_err(|e| e.to_string())?;
+    }
+    use std::process::Stdio;
+    let mut cmd = std::process::Command::new(node);
+    cmd.arg(&script_path)
+        .arg(bdms)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动汽水签名进程失败: {e}"))?;
+    let stdin = child.stdin.take().ok_or("无法获取签名进程 stdin")?;
+    let stdout = child.stdout.take().ok_or("无法获取签名进程 stdout")?;
+    let pending: Arc<Mutex<std::collections::HashMap<u64, oneshot::Sender<serde_json::Value>>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let pending_reader = pending.clone();
+    let _ = std::thread::Builder::new()
+        .name("qishui-signer-reader".into())
+        .spawn(move || {
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(stdout);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
+                    if let Some(id) = val.get("id").and_then(|v| v.as_u64()) {
+                        let tx = pending_reader.lock().unwrap().remove(&id);
+                        if let Some(tx) = tx {
+                            let _ = tx.send(val);
+                        }
+                    }
+                }
+            }
+            pending_reader.lock().unwrap().clear();
+        });
+    let worker = Arc::new(QishuiWorker {
+        child: Mutex::new(child),
+        stdin: Mutex::new(stdin),
+        pending,
+    });
+    *guard = Some(worker.clone());
+    Ok(worker)
+}
+
+fn qishui_worker_kill() {
+    if let Some(cell) = QISHUI_WORKER.get() {
+        if let Ok(mut guard) = cell.lock() {
+            if let Some(w) = guard.take() {
+                if let Ok(mut child) = w.child.lock() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+    }
+}
+
+/// 向常驻签名进程提交一个 HTTP 任务并等待结果（自带超时与一次进程重启重试）
+async fn qishui_worker_job(
+    app: &AppHandle,
+    mut job: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let (bdms, node) = qishui_find_signer(app).await.ok_or_else(qishui_deps_missing_err)?;
+    let mut last_err = String::new();
+    for _ in 0..2 {
+        let worker = match qishui_worker_acquire(&bdms, &node) {
+            Ok(w) => w,
+            Err(e) => {
+                last_err = e;
+                break;
+            }
+        };
+        let id = QISHUI_WORKER_SEQ.fetch_add(1, Ordering::Relaxed);
+        if let Some(obj) = job.as_object_mut() {
+            obj.insert("id".into(), serde_json::json!(id));
+        }
+        let line = format!("{}\n", job);
+        let (tx, rx) = oneshot::channel();
+        worker.pending.lock().unwrap().insert(id, tx);
+        let write_ok = {
+            use std::io::Write;
+            let mut stdin = worker.stdin.lock().unwrap();
+            stdin
+                .write_all(line.as_bytes())
+                .and_then(|_| stdin.flush())
+                .is_ok()
+        };
+        if !write_ok {
+            worker.pending.lock().unwrap().remove(&id);
+            qishui_worker_kill();
+            last_err = "签名进程写入失败".into();
+            continue;
+        }
+        match tokio::time::timeout(Duration::from_secs(20), rx).await {
+            Ok(Ok(val)) => return Ok(val),
+            Ok(Err(_)) => {
+                last_err = "汽水签名进程已退出".into();
+                qishui_worker_kill();
+                continue;
+            }
+            Err(_) => {
+                worker.pending.lock().unwrap().remove(&id);
+                return Err("汽水签名进程超时（20s）".into());
+            }
+        }
+    }
+    Err(if last_err.is_empty() {
+        "汽水签名进程不可用".into()
+    } else {
+        last_err
+    })
+}
+
 /// 用本机 SodaMusic 的 bdms 签名发起 POST 请求（返回解析后的 JSON body）
 async fn qishui_signed_post(
     app: &AppHandle,
@@ -1415,7 +1562,6 @@ async fn qishui_signed_post(
     path: &str,
     body: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let (bdms, node) = qishui_find_signer(app).await.ok_or_else(qishui_deps_missing_err)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -1456,68 +1602,17 @@ async fn qishui_signed_post(
         "x-luna-is-local-user": "1",
         "cookie": cookie,
     });
-    let payload = serde_json::json!({
-        "bdmsPath": bdms.to_string_lossy(),
+    let job = serde_json::json!({
+        "type": "http",
         "deviceId": device_id,
         "url": url,
         "method": "POST",
         "headers": headers,
         "body": body.to_string(),
     });
-    // 脚本与载荷都按请求序号独立命名：并发签名请求（登录后红心列表与听歌模式
-    // 同时发）共用同名文件会互相覆盖 —— 先写的请求其 node 进程可能读到后一个
-    // 请求的文件，轻则载荷错乱，重则读到被截断的脚本（语法错误 → stdout 为空）
-    let seq = SIGN_PAYLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
-    let script_path = std::env::temp_dir().join(format!(
-        "qishui-signer-{}-{seq}.cjs",
-        std::process::id()
-    ));
-    let payload_path = std::env::temp_dir().join(format!(
-        "qishui-sign-payload-{}-{seq}.json",
-        std::process::id()
-    ));
-    std::fs::write(&script_path, QISHUI_SIGNER_JS).map_err(|e| e.to_string())?;
-    std::fs::write(&payload_path, payload.to_string()).map_err(|e| e.to_string())?;
-
-    let node_c = node.clone();
-    let script_c = script_path.clone();
-    let payload_c = payload_path.clone();
-    // 签名进程卡死时不能无限等：前端那边只会一直转圈
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        tokio::task::spawn_blocking(move || {
-            let mut cmd = std::process::Command::new(&node_c);
-            cmd.arg(&script_c).arg(&payload_c);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000);
-            }
-            cmd.output()
-        }),
-    )
-    .await
-    .map_err(|_| "汽水签名进程超时（20s）".to_string())?
-    .map_err(|e| format!("签名进程调度失败: {e}"))?
-    .map_err(|e| format!("启动 Node 签名进程失败: {e}"))?;
-    let _ = std::fs::remove_file(&payload_path);
-    let _ = std::fs::remove_file(&script_path);
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).map_err(|e| {
-        // 把退出码和 stderr 一起带出来：脚本因 require 失败 / 语法问题直接退出时，
-        // 只有这两样能说明原因
-        format!(
-            "签名进程输出无效: {e} | exit={:?} | stderr={}",
-            output.status.code(),
-            clip(stderr.trim(), 200)
-        )
-    })?;
+    let parsed = qishui_worker_job(app, job).await?;
     let status = parsed.get("status").and_then(|v| v.as_i64()).unwrap_or(0);
     if status != 200 {
-        // 脚本异常分支返回的是 {status:0, error}，body 为空。旧实现只读 body，
-        // 于是错误被压成一句没有任何信息的「HTTP 0:」，完全无法定位
         let detail = parsed
             .get("error")
             .and_then(|v| v.as_str())
@@ -1529,13 +1624,7 @@ async fn qishui_signed_post(
                     .filter(|s| !s.trim().is_empty())
             })
             .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                format!(
-                    "exit={:?} stderr={}",
-                    output.status.code(),
-                    clip(stderr.trim(), 160)
-                )
-            });
+            .unwrap_or_else(|| "签名进程未返回详情".to_string());
         return Err(format!("汽水接口 HTTP {status}: {}", clip(&detail, 300)));
     }
     let body_text = parsed.get("body").and_then(|v| v.as_str()).unwrap_or("");
@@ -1959,8 +2048,6 @@ fn qishui_map_public_item(raw: &serde_json::Value) -> Option<Song> {
     })
 }
 
-const QISHUI_SIGNER_JS: &str = include_str!("../../resources/qishui-auth/qishui-signer.js");
-
 // ============================================================
 //  签名依赖（node.exe + bdms.node + metasecml.dll）
 //  三个文件都不进开源仓库：优先本地打包进安装包（resources/qishui-auth/），
@@ -2346,58 +2433,179 @@ fn qishui_track_v2_parts(cookie: &str, track_id: &str) -> (String, serde_json::V
     (url, headers, body)
 }
 
-/// 方案二（解密）：签名 track_v2 → 下载加密流 → Node(AES-128-CTR) 解密 → 临时明文文件。
-/// 返回 (文件路径, 音质档, 时长ms)
-async fn qishui_decrypt_track(
-    app: &AppHandle,
-    cookie: &str,
-    track_id: &str,
-    quality: &str,
-) -> Result<(String, String, u64), String> {
-    let (bdms, node) = qishui_find_signer(app).await.ok_or_else(qishui_deps_missing_err)?;
-    let out_dir = std::env::temp_dir().join("NexBox-qishui");
-    let _ = std::fs::create_dir_all(&out_dir);
-    let (url, headers, body) = qishui_track_v2_parts(cookie, track_id);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let payload = serde_json::json!({
-        "bdmsPath": bdms.to_string_lossy(),
-        "deviceId": now.to_string(),
-        "url": url,
-        "method": "POST",
-        "headers": headers,
-        "body": body,
-        "quality": quality,
-        "outDir": out_dir.to_string_lossy(),
-    });
-    let script_path = std::env::temp_dir().join("qishui-decrypt.cjs");
-    let payload_path = std::env::temp_dir().join(format!("qishui-decrypt-payload-{}.json", std::process::id()));
-    std::fs::write(&script_path, QISHUI_DECRYPT_JS).map_err(|e| e.to_string())?;
-    std::fs::write(&payload_path, payload.to_string()).map_err(|e| e.to_string())?;
+/// 当前活跃的汽水解密 Node 进程：允许并行（正在播放的歌 + 预取下一首），
+/// 被切走/过期的进程在下次请求时清理，避免并发下载抢带宽。
+struct ActiveDecryptChild {
+    gen: u64,
+    song_id: String,
+    file_track_id: String,
+    level: String,
+    /// 落盘文件名使用的音质键：试听片段带 `-preview` 后缀，避免污染整曲缓存
+    file_level: String,
+    duration: u64,
+    trial: bool,
+    trial_ms: u64,
+    child: std::process::Child,
+}
 
-    let node_c = node.clone();
-    let script_c = script_path.clone();
-    let payload_c = payload_path.clone();
-    let output = tokio::task::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new(&node_c);
-        cmd.arg(&script_c).arg(&payload_c);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
+/// 汽水解密成功后的取歌结果
+struct QishuiDecrypted {
+    path: String,
+    level: String,
+    duration: u64,
+    trial: bool,
+    trial_ms: u64,
+}
+static QISHUI_DECRYPT_GEN: AtomicU64 = AtomicU64::new(0);
+static QISHUI_ACTIVE_CHILDREN: OnceLock<Mutex<Vec<ActiveDecryptChild>>> = OnceLock::new();
+
+fn qishui_active_children() -> &'static Mutex<Vec<ActiveDecryptChild>> {
+    QISHUI_ACTIVE_CHILDREN.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 清掉指定歌曲名下的流式解密残留（.part 标记 + 残缺明文 + meta），已完成缓存不动
+fn cleanup_qishui_partials_for(out_dir: &std::path::Path, file_track_id: &str) {
+    if file_track_id.is_empty() {
+        return;
+    }
+    let prefix = format!("qishui-{file_track_id}-");
+    let Ok(entries) = std::fs::read_dir(out_dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        if !name.starts_with(&prefix) {
+            continue;
         }
-        cmd.output()
-    })
-    .await
-    .map_err(|e| format!("解密进程调度失败: {e}"))?
-    .map_err(|e| format!("启动 Node 解密进程失败: {e}"))?;
-    let _ = std::fs::remove_file(&payload_path);
+        if name.ends_with(".part") || name.ends_with(".meta") || name.ends_with(".meta.err") {
+            let _ = std::fs::remove_file(&path);
+        } else if name.ends_with(".m4a") || name.ends_with(".flac") {
+            let marker = format!("{}.part", path.to_string_lossy());
+            if std::path::Path::new(&marker).exists() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
-        .map_err(|e| format!("解密进程输出无效: {e} | {}", clip(&stdout, 200)))?;
+/// 新请求到来时清理过期解密进程；保护正在播放的歌曲与新请求的歌曲
+fn qishui_prepare_decrypt(song_id: &str, out_dir: &std::path::Path) {
+    let playing_id = crate::music_player::snapshot().song_id;
+    let Ok(mut list) = qishui_active_children().lock() else { return };
+    // 上一次请求的解密可能刚被前端预取/播放用上，但引擎快照尚未切到该曲，先保留一轮
+    let latest_gen = list.iter().map(|a| a.gen).max().unwrap_or(0);
+    let mut kept = Vec::new();
+    for mut active in list.drain(..) {
+        if matches!(active.child.try_wait(), Ok(Some(_))) {
+            continue;
+        }
+        let protected = active.song_id == song_id
+            || (!playing_id.is_empty() && active.song_id == playing_id)
+            || active.gen == latest_gen;
+        if protected {
+            kept.push(active);
+        } else {
+            let _ = active.child.kill();
+            let _ = active.child.wait();
+            cleanup_qishui_partials_for(out_dir, &active.file_track_id);
+        }
+    }
+    *list = kept;
+}
+
+fn qishui_find_cached(
+    out_dir: &std::path::Path,
+    file_track_id: &str,
+    file_level: &str,
+    min_bytes: u64,
+) -> Option<String> {
+    let min_bytes = min_bytes.max(1024);
+    for ext in [".m4a", ".flac"] {
+        let path = out_dir.join(format!("qishui-{file_track_id}-{file_level}{ext}"));
+        if !path.is_file() {
+            continue;
+        }
+        if std::path::Path::new(&format!("{}.part", path.to_string_lossy())).exists() {
+            continue;
+        }
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if len >= min_bytes {
+            return Some(path.to_string_lossy().to_string());
+        }
+        // 旧版本会把 30~60s 试听片段按整曲文件名缓存：体积不符视为失效文件并清掉
+        let _ = std::fs::remove_file(&path);
+    }
+    None
+}
+
+/// 同一首歌已有预取/上一次请求的流式解密在跑：明文头与 meta 已写出时直接复用，
+/// 不再重复请求 track_v2 / 再起一个解密进程
+fn qishui_reuse_active_stream(
+    song_id: &str,
+    out_dir: &std::path::Path,
+) -> Option<QishuiDecrypted> {
+    let list = qishui_active_children().lock().ok()?;
+    for active in list.iter() {
+        if active.song_id != song_id {
+            continue;
+        }
+        for ext in [".m4a", ".flac"] {
+            let base = out_dir.join(format!(
+                "qishui-{}-{}{}",
+                active.file_track_id, active.file_level, ext
+            ));
+            let meta = format!("{}.meta", base.to_string_lossy());
+            if base.is_file() && std::path::Path::new(&meta).is_file() {
+                return Some(QishuiDecrypted {
+                    path: base.to_string_lossy().to_string(),
+                    level: active.level.clone(),
+                    duration: active.duration,
+                    trial: active.trial,
+                    trial_ms: active.trial_ms,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn qishui_choose_video(
+    list: &[serde_json::Value],
+    want_quality: &str,
+) -> Option<serde_json::Value> {
+    let pick = |q: &str| {
+        list.iter()
+            .find(|v| {
+                v.pointer("/video_meta/quality").and_then(|x| x.as_str()) == Some(q)
+            })
+            .cloned()
+    };
+    let want = want_quality.to_lowercase();
+    let matched = if want.contains("lossless") || want.contains("jymaster") {
+        pick("lossless")
+    } else if want.contains("hires") {
+        pick("hi_res")
+    } else if want.contains("higher") || want.contains("exhigh") {
+        pick("higher")
+    } else {
+        None
+    };
+    matched
+        .or_else(|| pick("lossless"))
+        .or_else(|| pick("hi_res"))
+        .or_else(|| pick("highest"))
+        .or_else(|| pick("higher"))
+        .or_else(|| pick("medium"))
+        .or_else(|| list.first().cloned())
+}
+
+fn parse_qishui_result(path: &std::path::Path) -> Result<Option<(String, String, u64)>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(path);
+    let parsed: serde_json::Value = serde_json::from_str(text.trim())
+        .map_err(|e| format!("解密进程输出无效: {e} | {}", clip(&text, 200)))?;
     if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         return Err(parsed
             .get("error")
@@ -2405,13 +2613,315 @@ async fn qishui_decrypt_track(
             .unwrap_or("解密失败")
             .to_string());
     }
-    let path = parsed.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if path.is_empty() {
+    let out_path = parsed.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if out_path.is_empty() {
         return Err("解密未返回文件路径".into());
     }
     let level = parsed.get("level").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let duration = parsed.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
-    Ok((path, level, duration))
+    Ok(Some((out_path, level, duration)))
+}
+
+/// 方案二（解密）：常驻签名进程取 track_v2 → 轻量 Node 下载加密流并流式解密 → 临时明文文件。
+/// 签名走常驻进程（bdms 只加载一次），解密脚本不再 require bdms（启动 ~60ms）；
+/// 解析完文件头并写出明文头后就返回路径，后续边下边解密追加，Rust 用 GrowingFile 边写边读。
+async fn qishui_decrypt_track(
+    app: &AppHandle,
+    cookie: &str,
+    track_id: &str,
+    quality: &str,
+) -> Result<QishuiDecrypted, String> {
+    let (_bdms, node) = qishui_find_signer(app).await.ok_or_else(qishui_deps_missing_err)?;
+    let out_dir = std::env::temp_dir().join("NexBox-qishui");
+    let _ = std::fs::create_dir_all(&out_dir);
+    let gen = QISHUI_DECRYPT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    qishui_prepare_decrypt(track_id, &out_dir);
+    if let Some(reused) = qishui_reuse_active_stream(track_id, &out_dir) {
+        return Ok(reused);
+    }
+
+    // 1) 常驻签名进程发起 track_v2（bdms 已热加载，只剩网络耗时）
+    let (url, headers, body) = qishui_track_v2_parts(cookie, track_id);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let job = serde_json::json!({
+        "type": "http",
+        "deviceId": now.to_string(),
+        "url": url,
+        "method": "POST",
+        "headers": headers,
+        "body": body,
+    });
+    let resp = qishui_worker_job(app, job).await?;
+    if QISHUI_DECRYPT_GEN.load(Ordering::SeqCst) != gen {
+        return Err("已被新的取歌请求取消".into());
+    }
+    let status = resp.get("status").and_then(|v| v.as_i64()).unwrap_or(0);
+    if status != 200 {
+        return Err(format!("track_v2 HTTP {status}"));
+    }
+    let body_text = resp.get("body").and_then(|v| v.as_str()).unwrap_or("");
+    let track_json: serde_json::Value = serde_json::from_str(body_text)
+        .map_err(|e| format!("track_v2 返回无效 JSON: {e} | {}", clip(body_text, 160)))?;
+    let mut video_model = track_json
+        .pointer("/track_player/video_model")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    if let serde_json::Value::String(s) = &video_model {
+        video_model = serde_json::from_str(s).unwrap_or(serde_json::Value::Null);
+    }
+    let list = video_model
+        .get("video_list")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if list.is_empty() {
+        return Err("track_v2 无 video_list".into());
+    }
+    let chosen = qishui_choose_video(&list, quality).ok_or("track_v2 无可选音质")?;
+    let main_url = chosen
+        .get("main_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if main_url.is_empty() {
+        return Err("track_v2 无播放地址".into());
+    }
+    let enc = chosen.get("encrypt_info").cloned().unwrap_or(serde_json::Value::Null);
+    let encrypt = json_truthy(enc.get("encrypt"));
+    let mut spade_a = enc
+        .get("spade_a")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if spade_a.is_empty() {
+        spade_a = chosen
+            .get("play_auth")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+    }
+    let level = chosen
+        .pointer("/video_meta/quality")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let track_obj = track_json.get("track").cloned().unwrap_or(serde_json::Value::Null);
+    let duration = json_u64(&track_obj, &["duration", "duration_ms"]);
+    let mut file_track_id = json_str(&track_obj, &["id"]);
+    if file_track_id.is_empty() {
+        file_track_id = track_id.to_string();
+    }
+
+    // 非会员账号请求 VIP 曲目时 track_v2 只返回试听流（30~60s）：
+    // 用 video_meta 的码率/体积估算流时长并与整曲时长比对，元数据缺失时回退到 audition_info。
+    let meta = chosen.get("video_meta").cloned().unwrap_or(serde_json::Value::Null);
+    let stream_bitrate = json_u64(&meta, &["real_bitrate", "bitrate"]);
+    let stream_size = json_u64(&meta, &["size"]);
+    let stream_ms = if stream_bitrate > 0 && stream_size > 0 {
+        stream_size.saturating_mul(8000) / stream_bitrate
+    } else {
+        0
+    };
+    let audition_ms = track_obj
+        .pointer("/audition_info/duration_ms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .max(
+            track_obj
+                .pointer("/preview/duration")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+        );
+    let vip_only = json_truthy(track_obj.pointer("/label_info/only_vip_playable"));
+    let is_preview = if duration > 0 && stream_ms > 0 {
+        stream_ms + 1000 < duration
+    } else {
+        vip_only && audition_ms > 0 && duration > 0 && audition_ms + 1000 < duration
+    };
+    let preview_ms = if is_preview {
+        if audition_ms > 0 { audition_ms } else { stream_ms }
+    } else {
+        0
+    };
+    let expected_full_bytes = if stream_bitrate > 0 && duration > 0 {
+        stream_bitrate.saturating_mul(duration) / 8000
+    } else {
+        0
+    };
+    let full_min_bytes = if is_preview {
+        // 试听流且无法估算整曲体积时，旧同名缓存一律视为无效
+        if expected_full_bytes > 0 {
+            expected_full_bytes.saturating_mul(7) / 10
+        } else {
+            u64::MAX
+        }
+    } else if expected_full_bytes > 0 {
+        expected_full_bytes.saturating_mul(7) / 10
+    } else {
+        1024
+    };
+
+    // 2) 整曲缓存命中直接在 Rust 侧判定，连解密 Node 都不用起
+    if let Some(cached) = qishui_find_cached(&out_dir, &file_track_id, &level, full_min_bytes) {
+        return Ok(QishuiDecrypted {
+            path: cached,
+            level,
+            duration,
+            trial: false,
+            trial_ms: 0,
+        });
+    }
+    // 试听片段走独立文件名（qishui-{id}-{level}-preview.*），不污染整曲缓存
+    let file_level = if is_preview {
+        format!("{level}-preview")
+    } else {
+        level.clone()
+    };
+    if is_preview {
+        if let Some(cached) = qishui_find_cached(&out_dir, &file_track_id, &file_level, 1024) {
+            return Ok(QishuiDecrypted {
+                path: cached,
+                level,
+                duration,
+                trial: true,
+                trial_ms: preview_ms,
+            });
+        }
+    }
+
+    // 3) 轻量 Node：只负责下载 + AES-CTR 流式解密，不加载 bdms
+    let result_path = std::env::temp_dir().join(format!(
+        "qishui-decrypt-result-{}-{}.json",
+        std::process::id(),
+        gen
+    ));
+    let _ = std::fs::remove_file(&result_path);
+    let payload = serde_json::json!({
+        "directUrl": main_url,
+        "encrypt": encrypt,
+        "spadeA": spade_a,
+        "trackId": file_track_id,
+        "level": level.clone(),
+        "fileLevel": file_level.clone(),
+        "minSize": if is_preview { 1024u64 } else { full_min_bytes },
+        "duration": duration,
+        "outDir": out_dir.to_string_lossy(),
+        "resultPath": result_path.to_string_lossy(),
+    });
+    let script_path = std::env::temp_dir().join("qishui-decrypt.cjs");
+    let payload_path = std::env::temp_dir().join(format!(
+        "qishui-decrypt-payload-{}-{}.json",
+        std::process::id(),
+        gen
+    ));
+    // 脚本可能被上一个仍在收尾的 Node 打开着；内容没变就别覆盖
+    if std::fs::read_to_string(&script_path).ok().as_deref() != Some(QISHUI_DECRYPT_JS) {
+        std::fs::write(&script_path, QISHUI_DECRYPT_JS).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&payload_path, payload.to_string()).map_err(|e| e.to_string())?;
+
+    let child = {
+        let mut cmd = std::process::Command::new(&node);
+        cmd.arg(&script_path)
+            .arg(&payload_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = std::fs::remove_file(&payload_path);
+                return Err(format!("启动 Node 解密进程失败: {e}"));
+            }
+        }
+    };
+    // payload 由 Node 读完自行删除（这里不能删：进程刚启动还没读到文件）
+    if let Ok(mut list) = qishui_active_children().lock() {
+        list.push(ActiveDecryptChild {
+            gen,
+            song_id: track_id.to_string(),
+            file_track_id: file_track_id.clone(),
+            level: level.clone(),
+            file_level: file_level.clone(),
+            duration,
+            trial: is_preview,
+            trial_ms: preview_ms,
+            child,
+        });
+    }
+
+    // 轮询 Node 写出的结果：流式模式下解析完文件头（约首块数据）即返回路径，
+    // 整首回退则在脚本结束时返回。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if QISHUI_DECRYPT_GEN.load(Ordering::SeqCst) != gen {
+            let _ = std::fs::remove_file(&result_path);
+            return Err("已被新的取歌请求取消".into());
+        }
+        match parse_qishui_result(&result_path) {
+            Ok(Some(found)) => {
+                return Ok(QishuiDecrypted {
+                    path: found.0,
+                    level: if found.1.is_empty() { level.clone() } else { found.1 },
+                    duration,
+                    trial: is_preview,
+                    trial_ms: preview_ms,
+                })
+            }
+            Ok(None) => {}
+            Err(e) => return Err(e),
+        }
+        let exited = {
+            let mut list = qishui_active_children().lock().unwrap();
+            if let Some(pos) = list.iter().position(|a| a.gen == gen) {
+                match list[pos].child.try_wait() {
+                    Ok(Some(status)) => {
+                        list.remove(pos);
+                        Some(status)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(status) = exited {
+            match parse_qishui_result(&result_path) {
+                Ok(Some(found)) => {
+                    return Ok(QishuiDecrypted {
+                        path: found.0,
+                        level: if found.1.is_empty() { level.clone() } else { found.1 },
+                        duration,
+                        trial: is_preview,
+                        trial_ms: preview_ms,
+                    })
+                }
+                Ok(None) => return Err(format!("解密进程提前退出（{status}）")),
+                Err(e) => return Err(e),
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            if let Ok(mut list) = qishui_active_children().lock() {
+                if let Some(pos) = list.iter().position(|a| a.gen == gen) {
+                    let mut active = list.remove(pos);
+                    let _ = active.child.kill();
+                    let _ = active.child.wait();
+                    cleanup_qishui_partials_for(&out_dir, &active.file_track_id);
+                }
+            }
+            let _ = std::fs::remove_file(&result_path);
+            return Err("解密超时".into());
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
 }
 
 /// 汽水播放地址。
@@ -2438,17 +2948,29 @@ pub async fn qishui_song_url(
     let cookie = crate::music_api::load_provider_cookie(&app, "qishui").await;
     if qishui_cookie_has_login(&cookie) {
         match qishui_decrypt_track(&app, &cookie, &id, &want_quality).await {
-            Ok((path, level, duration)) => {
-                log::info!("[Qishui] song_url(decrypted) id={} level={}", id, level);
+            Ok(decrypted) => {
+                let message = if decrypted.trial {
+                    let secs = ((decrypted.trial_ms.max(1) + 500) / 1000).max(1);
+                    format!("VIP 歌曲仅可试听约 {secs} 秒")
+                } else {
+                    String::new()
+                };
+                log::info!(
+                    "[Qishui] song_url(decrypted) id={} level={} trial={} trial_ms={}",
+                    id,
+                    decrypted.level,
+                    decrypted.trial,
+                    decrypted.trial_ms
+                );
                 return Ok(serde_json::json!({
-                    "url": format!("file://{}", path.replace('\\', "/")),
+                    "url": format!("file://{}", decrypted.path.replace('\\', "/")),
                     "playable": true,
-                    "trial": false,
-                    "level": level,
-                    "quality": level,
+                    "trial": decrypted.trial,
+                    "level": decrypted.level,
+                    "quality": decrypted.level,
                     "br": 0,
-                    "duration": duration,
-                    "message": "",
+                    "duration": decrypted.duration,
+                    "message": message,
                 }));
             }
             Err(e) => log::info!("[Qishui] decrypt 不可用，回退 SEO: {}", e),
@@ -2516,7 +3038,7 @@ pub async fn qishui_song_url(
         None => {
             return Ok(serde_json::json!({
                 "url": null, "playable": false, "trial": false, "level": "", "quality": "", "br": 0,
-                "reason": "source_unavailable", "message": "汽水 SEO 接口未返回音频地址"
+                "reason": "unavailable", "message": "该歌曲暂不可播放（无版权或已下架）"
             }))
         }
     };
@@ -2545,11 +3067,16 @@ pub async fn qishui_song_url(
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     let trial = vip_only && audition_ms > 0;
+    let trial_secs = if audition_ms > 0 {
+        ((audition_ms + 500) / 1000).max(1)
+    } else {
+        30
+    };
 
     if url.is_empty() {
         return Ok(serde_json::json!({
             "url": null, "playable": false, "trial": trial, "level": level, "quality": level, "br": br,
-            "reason": "source_unavailable", "message": "汽水 SEO 接口未返回音频地址"
+            "reason": "unavailable", "message": "该歌曲暂不可播放（无版权或已下架）"
         }));
     }
 
@@ -2570,7 +3097,7 @@ pub async fn qishui_song_url(
         "quality": level,
         "br": br,
         "duration": full_ms,
-        "message": if trial { "VIP 歌曲仅 30 秒试听" } else { "" },
+        "message": if trial { format!("VIP 歌曲仅可试听约 {trial_secs} 秒") } else { String::new() },
     }))
 }
 

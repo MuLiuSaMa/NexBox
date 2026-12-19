@@ -25,12 +25,12 @@ import {
   ModalFooter,
   ModalHeader,
   Spinner,
-  Switch,
   Text,
   Tooltip,
   VStack,
   useColorModeValue,
 } from "@chakra-ui/react";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { BlurredModalOverlay } from "@/components/special/blurred-modal-overlay";
 import { invoke } from "@tauri-apps/api/core";
@@ -512,7 +512,7 @@ export default function HiddenFeaturesPage() {
                   </HStack>
                   <Tooltip label={t("hiddenFeatures.namedOnlyHint")} placement="top">
                     <HStack spacing={2}>
-                      <Switch
+                      <ThemeSwitch
                         size="sm"
                         isChecked={namedOnly}
                         onChange={(e) => setNamedOnly(e.target.checked)}
@@ -527,7 +527,7 @@ export default function HiddenFeaturesPage() {
                   </Tooltip>
                   <Tooltip label={t("hiddenFeatures.persistBootHint")} placement="top">
                     <HStack spacing={2}>
-                      <Switch
+                      <ThemeSwitch
                         size="sm"
                         isChecked={persistBoot}
                         onChange={(e) => setPersistBoot(e.target.checked)}

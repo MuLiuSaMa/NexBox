@@ -8,7 +8,8 @@ import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
 import { volumePercent, stepVolume } from "@/lib/volume";
 import { rafThrottle } from "@/lib/raf-throttle";
 import { RustAudioFacade } from "@/lib/rust-playback/audio-facade";
-import { Box, VStack, HStack, Input, InputGroup, InputLeftElement, InputRightElement, Button, Text, Spinner, IconButton, Tooltip, Menu, MenuButton, MenuList, MenuItem, Image as ChakraImage, Heading, Portal, Fade, Popover, PopoverTrigger, PopoverContent, PopoverBody, Switch, SimpleGrid, Progress, Drawer, DrawerContent, DrawerBody } from "@chakra-ui/react";
+import { Box, VStack, HStack, Input, InputGroup, InputLeftElement, InputRightElement, Button, Text, Spinner, IconButton, Tooltip, Menu, MenuButton, MenuList, MenuItem, Image as ChakraImage, Heading, Portal, Fade, Popover, PopoverTrigger, PopoverContent, PopoverBody, SimpleGrid, Progress, Drawer, DrawerContent, DrawerBody } from "@chakra-ui/react";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import {
   Search,
@@ -1708,7 +1709,7 @@ const ExpandedPlayer = memo(function ExpandedPlayer({ onClose }: ExpandedPlayerP
             {isModern && (
               <HStack spacing={1}>
                 <Text fontSize="xs" color={effectiveSubTextColor} fontWeight="medium">动态</Text>
-                <Switch
+                <ThemeSwitch
                   size="sm"
                   isChecked={dynamicEnabled}
                   onChange={(e) => useMusicStore.getState().setDynamicEnabled(e.target.checked)}
@@ -2155,7 +2156,7 @@ const PlayerBar = memo(function PlayerBar({ onExpand, hidden }: { onExpand?: () 
   const textColor = cm("gray.800", "#ffffff");
   const subTextColor = cm("gray.500", "#ffffff");
   const dropdownBg = cm("white", "#1a1a1a");
-  const sliderTrackBg = cm("rgba(255,255,255,0.9)", "#333333");
+  const sliderTrackBg = cm("rgba(0,0,0,0.1)", "rgba(255,255,255,0.9)");
 
   const ModeIcon = playMode === "one" ? Repeat1 : playMode === "shuffle" ? Shuffle : playMode === "heartbeat" ? HeartPulse : Repeat;
 
@@ -2428,6 +2429,7 @@ const PlayerBar = memo(function PlayerBar({ onExpand, hidden }: { onExpand?: () 
 const PROVIDER_TAG_META: Record<string, { name: string; logo?: string; color: string }> = {
   netease: { name: "网易云", logo: "/music-providers/wyy.webp", color: "#C20C0C" },
   kugou: { name: "酷狗", logo: "/music-providers/kugou.webp", color: "#00A0E9" },
+  kugou_concept: { name: "酷狗概念版", logo: "/music-providers/kugou-concept.webp", color: "#00A0E9" },
   qqmusic: { name: "QQ音乐", logo: "/music-providers/qqmusic.webp", color: "#FEC135" },
   migu: { name: "咪咕", logo: "/music-providers/migu.webp", color: "#FF69B4" },
   qishui: { name: "汽水", logo: "/music-providers/qishui.webp", color: "#22C55E" },
@@ -3162,6 +3164,7 @@ const PlayQueueDrawer = memo(function PlayQueueDrawer({
 const SEARCH_PROVIDERS: { id: MusicProvider; name: string; logo: string }[] = [
   { id: "netease", name: "网易云", logo: "/music-providers/wyy.webp" },
   { id: "kugou", name: "酷狗", logo: "/music-providers/kugou.webp" },
+  { id: "kugou_concept", name: "酷狗概念版", logo: "/music-providers/kugou-concept.webp" },
   { id: "qqmusic", name: "QQ音乐", logo: "/music-providers/qqmusic.webp" },
   { id: "migu", name: "咪咕", logo: "/music-providers/migu.webp" },
   { id: "qishui", name: "汽水", logo: "/music-providers/qishui.webp" },
@@ -3177,6 +3180,8 @@ interface QishuiFeedMode {
 
 /** 听歌模式卡片图标：按顺序循环取用，官方接口不给封面样式 */
 const QISHUI_FEED_ICONS = [Sparkles, Disc3, Waves, TrendingUp, AudioWaveform, MusicIcon];
+/** 听歌模式列表缓存：同一账号重进页面不再重复请求（签名接口冷启动较慢） */
+let qishuiFeedModesCache: { userId: string; modes: QishuiFeedMode[] } | null = null;
 
 function SearchProviderSwitcher({ onSwitch }: { onSwitch?: (provider: MusicProvider) => void }) {
   const cm = useColorValue();
@@ -3279,8 +3284,8 @@ function SearchProviderSwitcher({ onSwitch }: { onSwitch?: (provider: MusicProvi
                 border: "1px solid",
                 borderColor: active ? activeColor : (liquidGlassEnabled ? glassBorder : plainBorder),
                 fontWeight: active ? "bold" : "normal",
-                backdropFilter: liquidGlassEnabled ? `blur(${effectiveBlur}px) saturate(1.3)` : undefined,
-                WebkitBackdropFilter: liquidGlassEnabled ? `blur(${effectiveBlur}px) saturate(1.3)` : undefined,
+                backdropFilter: liquidGlassEnabled ? `blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px)) saturate(1.3)` : undefined,
+                WebkitBackdropFilter: liquidGlassEnabled ? `blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px)) saturate(1.3)` : undefined,
                 transition: glassTransition,
                 opacity: disabled ? 0.45 : 1,
                 cursor: disabled ? "not-allowed" : "pointer",
@@ -3738,6 +3743,7 @@ export default function MusicPage() {
     const map: Record<string, string> = {
       netease: "网易云音乐",
       kugou: "酷狗音乐",
+      kugou_concept: "酷狗概念版",
       qqmusic: "QQ 音乐",
       migu: "咪咕音乐",
       qishui: "汽水音乐",
@@ -3982,14 +3988,22 @@ export default function MusicPage() {
   // null = 尚未请求；数组 = 已请求（空数组说明接口成功但没有模式，或彻底失败，靠 qishuiFeedError 区分）
   const [qishuiFeedModes, setQishuiFeedModes] = useState<QishuiFeedMode[] | null>(null);
   const [qishuiFeedError, setQishuiFeedError] = useState<string | null>(null);
-  const loadQishuiFeedModes = useCallback(async () => {
+  const loadQishuiFeedModes = useCallback(async (force = false) => {
+    const uid = useMusicStore.getState().loginInfo?.user_id || "";
+    if (!force && qishuiFeedModesCache && qishuiFeedModesCache.userId === uid) {
+      setQishuiFeedModes(qishuiFeedModesCache.modes);
+      setQishuiFeedError(null);
+      return;
+    }
     setQishuiFeedModes(null);
     setQishuiFeedError(null);
     // 首次失败多半是 Node 签名进程抖动（冷启动/并发），等一下重试一次再报错
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const modes = await invoke<QishuiFeedMode[]>("qishui_feed_modes");
-        setQishuiFeedModes(modes ?? []);
+        const list = modes ?? [];
+        qishuiFeedModesCache = { userId: uid, modes: list };
+        setQishuiFeedModes(list);
         return;
       } catch (e) {
         if (attempt === 0) {
@@ -4105,12 +4119,17 @@ export default function MusicPage() {
     }
     // 歌手可能没有头像（从歌曲卡片进入时），按来源异步搜索补齐
     if (!patched.pic_url && patched.name) {
+      const isKugouLike = artistProvider === "kugou" || artistProvider === "kugou_concept";
       const cmd =
-        artistProvider === "kugou" ? "kugou_artist_search"
+        isKugouLike ? "kugou_artist_search"
           : artistProvider === "qqmusic" ? "qq_artist_search"
           : artistProvider === "qishui" ? "qishui_search_artists"
           : "music_artist_search";
-      invoke<Artist[]>(cmd, { keywords: patched.name, limit: 10 }).then((results) => {
+      invoke<Artist[]>(cmd, {
+        keywords: patched.name,
+        limit: 10,
+        ...(isKugouLike && artistProvider === "kugou_concept" ? { provider: "kugou_concept" } : {}),
+      }).then((results) => {
         if (!results?.length) return;
         // 各来源候选项命中方式不同：netease/kugou 用 id，qq 搜索项不带 id 需用 mid；名称精确匹配为辅
         const match =
@@ -4314,7 +4333,7 @@ const handleChartClick = useCallback((pl: Playlist) => {
 }, [playbackSource, storeActions]);
 
 // 榜单平铺：酷狗/QQ 用网格铺满面板，网易云/咪咕保持横向滚动小卡片
-const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
+const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_concept" || playbackSource === "qqmusic";
 
   const handleBackToRecommendations = useCallback(() => {
     setRightPanelView("recommendations");
@@ -4336,12 +4355,16 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
     setSearchExpandedTracks([]);
     setSearchLoadingExpanded(true);
     try {
-      const cmd = pl.provider === "kugou" ? "kugou_playlist_tracks"
+      const isKugouLike = pl.provider === "kugou" || pl.provider === "kugou_concept";
+      const cmd = isKugouLike ? "kugou_playlist_tracks"
         : pl.provider === "qqmusic" ? "qq_playlist_tracks"
         : pl.provider === "migu" ? "migu_playlist_tracks"
         : pl.provider === "qishui" ? "qishui_playlist_tracks"
         : "music_playlist_tracks";
-      const result = await invoke<[Playlist, Song[]]>(cmd, { id: pl.id });
+      const result = await invoke<[Playlist, Song[]]>(cmd, {
+        id: pl.id,
+        ...(pl.provider === "kugou_concept" ? { provider: "kugou_concept" } : {}),
+      });
       setSearchExpandedTracks(result[1]);
     } catch {
       setSearchExpandedTracks([]);
@@ -5367,7 +5390,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
                   : "transparent",
                 color: searchTab === tab.key ? activeColor : subTextColor,
                 fontWeight: searchTab === tab.key ? "bold" : "normal",
-                boxShadow: searchTab === tab.key ? "sm" : "none",
+                boxShadow: "none",
                 _hover: { bg: searchTab === tab.key ? undefined : hoverBg },
               }}
             >
@@ -6291,7 +6314,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
                       听歌模式
                     </Text>
                   </HStack>
-                  <Button size="xs" data-corner="round" variant="ghost" onClick={loadQishuiFeedModes} sx={{ color: activeColor, _hover: { bg: hoverBg } }}>
+                  <Button size="xs" data-corner="round" variant="ghost" onClick={() => loadQishuiFeedModes(true)} sx={{ color: activeColor, _hover: { bg: hoverBg } }}>
                     刷新
                   </Button>
                 </HStack>
@@ -6355,7 +6378,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
                             data-corner="round"
                             variant="ghost"
                             color={activeColor}
-                            onClick={loadQishuiFeedModes}
+                            onClick={() => loadQishuiFeedModes(true)}
                           >
                             重新加载
                           </Button>
@@ -6370,7 +6393,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
                             data-corner="round"
                             variant="ghost"
                             color={activeColor}
-                            onClick={loadQishuiFeedModes}
+                            onClick={() => loadQishuiFeedModes(true)}
                           >
                             重新加载
                           </Button>
@@ -6429,7 +6452,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
               </>
             ) : (
               <>
-                {loginInfo?.logged_in && playbackSource !== "kugou" && playbackSource !== "qqmusic" && (
+                {loginInfo?.logged_in && !["kugou", "kugou_concept", "qqmusic"].includes(playbackSource) && (
                   <>
                 <HStack justify="space-between" mb={3} flexShrink={0}>
                   <HStack spacing={2}>
@@ -6608,7 +6631,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "qqmusic";
                 </VStack>
                 )}
 
-                {playbackSource !== "kugou" && playbackSource !== "qqmusic" && (
+                {!["kugou", "kugou_concept", "qqmusic"].includes(playbackSource) && (
                 <Box flex={1} overflowY="auto" sx={memoScrollbarSx}>
                   {!loginInfo?.logged_in ? (
                     <VStack py={8} spacing={3}>

@@ -3579,7 +3579,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexbox"
-version = "10.9.4"
+version = "11.1.0"
 dependencies = [
  "aes",
  "async-stream",
@@ -3622,6 +3622,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2",
  "spin_sleep",
  "symphonia",
  "sysinfo",

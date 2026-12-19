@@ -1,4 +1,5 @@
 import { memo, useState, useEffect, useCallback, useRef } from "react";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import {
   Box,
   Heading,
@@ -7,7 +8,6 @@ import {
   Text,
   SimpleGrid,
   Flex,
-  Switch,
   Button,
   IconButton,
   Input,
@@ -90,7 +90,7 @@ const OptimizeCard = memo(function OptimizeCard({
           </Text>
         </Box>
       </HStack>
-      <Switch
+      <ThemeSwitch
         isChecked={state}
         isDisabled={isToggling}
         onChange={() => onToggle(item, !state)}

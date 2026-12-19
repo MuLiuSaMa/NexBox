@@ -70,7 +70,7 @@ export function GlobalSearch() {
   // 模糊立即生效
   const effectiveBlur = liquidGlassEnabled ? liquidGlassBlur : 0;
   const dropdownBackdropFilter = liquidGlassEnabled
-    ? `blur(${effectiveBlur}px) saturate(1)`
+    ? `blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px)) saturate(1)`
     : "none";
   const dropdownShadow =
     "0 25px 50px -12px rgba(0, 0, 0, 0.25)";
@@ -274,7 +274,7 @@ export function GlobalSearch() {
             borderColor: activeBg,
             boxShadow: `0 0 0 1px ${activeBg}`,
           }}
-          backdropFilter={`blur(${effectiveBlur}px)`}
+          backdropFilter={`blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`}
           sx={{
             transform: "translateZ(0)",
             WebkitTransform: "translateZ(0)",
@@ -319,7 +319,9 @@ export function GlobalSearch() {
           data-backdrop-filter
           style={{
             backgroundColor: isOpen ? inputBg : "rgba(0, 0, 0, 0)",
-            borderColor: isOpen ? inputBorderColor : "rgba(0, 0, 0, 0)",
+            borderColor: isOpen
+              ? (liquidGlassEnabled ? "transparent" : inputBorderColor)
+              : "rgba(0, 0, 0, 0)",
             boxShadow: isOpen ? dropdownShadow : "0 0 0 0 rgba(0, 0, 0, 0)",
             backdropFilter: dropdownBackdropFilter,
             WebkitBackdropFilter: dropdownBackdropFilter,
@@ -340,7 +342,7 @@ export function GlobalSearch() {
               borderRadius: "2px",
             },
           }}
-          border="1px solid"
+          border={liquidGlassEnabled ? "none" : "1px solid"}
           borderRadius="xl"
           maxH="400px"
           overflowY="auto"

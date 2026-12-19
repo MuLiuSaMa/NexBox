@@ -6,7 +6,7 @@ pub struct Snapshot {
 }
 
 /// 远程歌词行（带时间戳，毫秒）。serde camelCase：`timeMs` / `text`。
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteLyricLine {
     pub time_ms: i64,
@@ -14,7 +14,7 @@ pub struct RemoteLyricLine {
 }
 
 /// 一首歌的完整歌词包：`track_key` 供 PC 端缓存对位，手机端按 title/artist 对齐当前播放。
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteLyrics {
     pub track_key: String,

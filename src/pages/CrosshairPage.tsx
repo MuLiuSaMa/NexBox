@@ -3,7 +3,6 @@ import {
   Text,
   VStack,
   HStack,
-  Switch,
   SimpleGrid,
   Slider,
   SliderTrack,
@@ -635,7 +634,7 @@ export default function CrosshairPage() {
                       });
                     }}
                   />
-                  <Switch
+                  <ThemeSwitch
                     isChecked={settings.enabled}
                     onChange={toggleCrosshair}
                     isDisabled={isLoading}

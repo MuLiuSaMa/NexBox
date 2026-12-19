@@ -294,7 +294,7 @@ export default function PerformancePanel() {
 
   const shell = (content: React.ReactNode) =>
     liquidGlassEnabled ? (
-      <LiquidGlassCard overflow="hidden" position="relative" borderColor="white" p={4}>
+      <LiquidGlassCard overflow="hidden" position="relative" p={4}>
         {content}
       </LiquidGlassCard>
     ) : (

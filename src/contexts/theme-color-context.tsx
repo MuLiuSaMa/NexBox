@@ -116,14 +116,18 @@ export function ThemeColorProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!isLoaded) return;
 
-    async function saveSettings() {
-      try {
-        // 同步写入 localStorage，供下次启动首帧快速读取
-        localStorage.setItem(LS_PRIMARY_COLOR, config.primaryColor);
-        localStorage.setItem(LS_HOVER_OPACITY, String(config.hoverOpacity));
-        localStorage.setItem(LS_ACTIVE_OPACITY, String(config.activeOpacity));
-        localStorage.setItem(LS_BORDER_OPACITY, String(config.borderOpacity));
+    try {
+      // 同步写入 localStorage，供下次启动首帧快速读取
+      localStorage.setItem(LS_PRIMARY_COLOR, config.primaryColor);
+      localStorage.setItem(LS_HOVER_OPACITY, String(config.hoverOpacity));
+      localStorage.setItem(LS_ACTIVE_OPACITY, String(config.activeOpacity));
+      localStorage.setItem(LS_BORDER_OPACITY, String(config.borderOpacity));
+    } catch {
+      // localStorage 不可用时忽略
+    }
 
+    const timer = setTimeout(async () => {
+      try {
         await store.set("theme-primary-color", config.primaryColor);
         await store.set("theme-hover-opacity", config.hoverOpacity);
         await store.set("theme-active-opacity", config.activeOpacity);
@@ -132,9 +136,8 @@ export function ThemeColorProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         console.error("Failed to save theme color settings:", error);
       }
-    }
-
-    saveSettings();
+    }, 250);
+    return () => clearTimeout(timer);
   }, [config, isLoaded]);
 
   // 暴露主题色 CSS 变量，供全局样式（滚动条等）跟随主题色

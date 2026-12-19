@@ -28,6 +28,7 @@ import {
   ScrollText,
   Microchip,
   Activity,
+  Waypoints,
 } from "lucide-react";
 import nvidiaLogoImg from "@/assets/nvidia.png";
 import csLogoImg from "@/assets/cs-logo.png";
@@ -263,6 +264,14 @@ const defaultTools: ViewItem[] = [
     titleKey: "sidebar.mousePolling",
     descriptionKey: "builtinTools.mousePollingDesc",
     color: "#F97316",
+  },
+  {
+    id: "game-tunnel",
+    path: "/game-tunnel",
+    icon: Waypoints,
+    titleKey: "sidebar.gameTunnel",
+    descriptionKey: "builtinTools.gameTunnelDesc",
+    color: "#22C55E",
   },
 ];
 

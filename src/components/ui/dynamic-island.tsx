@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { motion, useAnimationControls } from "framer-motion";
 import { useColorModeValue, Tooltip } from "@chakra-ui/react";
 import { useNavigate } from "react-router-dom";
@@ -43,6 +43,19 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ExternalPlayback, Song } from "@/types/music";
 
 export type IslandStatus = "success" | "error" | "info" | "warning" | "loading" | "blue";
+
+export type IslandKind = "music" | "gameTunnel";
+
+/** 游戏联机房间灵动岛数据（全部可序列化，供桌面岛窗口渲染） */
+export interface IslandTunnelInfo {
+  /** 联机房间地址（房主虚拟 IP:游戏端口） */
+  ip: string;
+  /** 已连接玩家数（不含自己） */
+  players: number;
+  role: "host" | "guest";
+  stage: "working" | "ready";
+  game: string;
+}
 
 /** 预设语义图标键，按页面/操作类型区分（如电源计划→闪电） */
 export type IconKey =
@@ -89,12 +102,16 @@ export interface IslandOptions {
   onCloseComplete?: () => void;
   /** 持久基线（如更新下载岛）：无自动关闭，普通提示消失后自动恢复显示 */
   persistent?: boolean;
+  /** 持久基线优先级：默认高；low = 最低兜底（如联机岛），只在没有提示和其他基线时显示 */
+  priority?: "low";
   /** 有值时展开态渲染进度条（0-100） */
   progress?: number;
   /** 覆盖默认点击行为（如完成态点击重启安装） */
   onClick?: () => void;
-  /** 音乐播放灵动岛：渲染专辑封面 + 音量波动，悬停展开更高的播放控制布局 */
-  kind?: "music";
+  /** 音乐播放灵动岛：渲染专辑封面 + 音量波动，悬停展开更高的播放控制布局；
+   *  游戏联机：悬停展开显示 IP 地址与已连接玩家数 */
+  kind?: IslandKind;
+  tunnel?: IslandTunnelInfo;
 }
 
 /** 岛窗口收藏状态帧：主窗口 island-remote-bridge 下发（岛窗口 loginInfos 是空镜像，无法自判）。
@@ -118,11 +135,13 @@ interface IslandItem {
   iconKey?: IconKey;
   onCloseComplete?: () => void;
   persistent?: boolean;
+  priority?: "low";
   progress?: number;
   onClick?: () => void;
   /** onClick 是否存在（可序列化版本，供桌面岛窗口判断点击行为） */
   hasClick?: boolean;
-  kind?: "music";
+  kind?: IslandKind;
+  tunnel?: IslandTunnelInfo;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -244,8 +263,12 @@ function shortenVerb(t: string): string {
 /* 模块级全局 store：只保留单个灵动岛，新提示替换旧提示                */
 /* ------------------------------------------------------------------ */
 let current: IslandItem | null = null;
-// 持久基线（如更新下载岛）：普通提示显示时被覆盖，提示关闭后自动恢复
+// 高优先级持久基线（音乐 / 更新下载 / 加速下载等）：普通提示显示时被覆盖，提示关闭后自动恢复
 let pending: IslandItem | null = null;
+// 最低优先级持久基线（联机房间岛）：只在没有任何提示和其他基线时显示，其他岛消失后自动回到前台
+let lowPersistent: IslandItem | null = null;
+// 当前显示的 current 是否为持久基线（false = 普通提示）
+let baselineShown = false;
 let revision = 0;
 const listeners = new Set<() => void>();
 let idSeed = 0;
@@ -322,7 +345,8 @@ export interface RemoteIslandItem {
   iconKey?: IconKey;
   persistent?: boolean;
   progress?: number;
-  kind?: "music";
+  kind?: IslandKind;
+  tunnel?: IslandTunnelInfo;
   hasClick: boolean;
 }
 
@@ -343,6 +367,7 @@ function serializeItem(it: IslandItem | null): RemoteIslandItem | null {
     persistent: it.persistent,
     progress: it.progress,
     kind: it.kind,
+    tunnel: it.tunnel,
     hasClick: Boolean(it.onClick),
   };
 }
@@ -364,7 +389,8 @@ export function applyRemoteSnapshot(snap: RemoteIslandSnapshot) {
   const snapItem = snap.item;
   // key 必须包含 progress（静默进度更新同 revision 但 progress 变）与 title；
   // 未来给 item 新增字段时需同步加入
-  const key = `${snap.revision}|${snapItem ? snapItem.id : "-"}|${snapItem?.progress ?? "-"}|${snapItem?.title ?? "-"}`;
+  const snapTunnel = snapItem?.tunnel;
+  const key = `${snap.revision}|${snapItem ? snapItem.id : "-"}|${snapItem?.progress ?? "-"}|${snapItem?.title ?? "-"}|${snapTunnel ? `${snapTunnel.ip}|${snapTunnel.players}|${snapTunnel.role}|${snapTunnel.stage}|${snapTunnel.game}` : "-"}`;
   if (key === lastSnapKey) return;
   lastSnapKey = key;
   revision = snap.revision;
@@ -380,6 +406,7 @@ export function applyRemoteSnapshot(snap: RemoteIslandSnapshot) {
         persistent: it.persistent,
         progress: it.progress,
         kind: it.kind,
+        tunnel: it.tunnel,
         hasClick: it.hasClick,
       }
     : null;
@@ -440,6 +467,15 @@ export function notifyIslandIdle() {
   islandIdleHook?.();
 }
 
+/** 主动把当前展开的岛收成小胶囊（岛内点「停止联机」等操作前用），收起动画完成后 resolve */
+let islandCollapseHook: (() => Promise<void>) | null = null;
+export function setIslandCollapseHook(fn: (() => Promise<void>) | null) {
+  islandCollapseHook = fn;
+}
+export async function collapseIslandToPill(): Promise<void> {
+  if (islandCollapseHook) await islandCollapseHook();
+}
+
 /** 桌面窗口 → 主窗口的命令回传 */
 type IslandCmd =
   | { op: "hold" | "extend" | "close"; id: string }
@@ -473,10 +509,12 @@ function buildItem(options: IslandOptions): IslandItem {
     iconKey: options.iconKey,
     onCloseComplete: options.onCloseComplete,
     persistent: options.persistent,
+    priority: options.priority,
     progress: options.progress,
     onClick: options.onClick,
     hasClick: Boolean(options.onClick),
     kind: options.kind,
+    tunnel: options.tunnel,
   };
 }
 
@@ -489,6 +527,7 @@ function show(options: IslandOptions) {
   revision++;
   if (current?.timer) clearTimeout(current.timer);
   current = next;
+  baselineShown = false;
   if (typeof next.duration === "number" && next.duration > 0) {
     next.timer = setTimeout(() => close(next.id), next.duration);
   }
@@ -499,20 +538,54 @@ function update(id: string, options: IslandOptions) {
   show({ ...options, id });
 }
 
-/** 显示持久基线（无自动关闭）。若当前正显示普通提示则不覆盖，等待其关闭后由 close() 恢复 */
+function fallbackBaseline(): IslandItem | null {
+  return pending ?? lowPersistent;
+}
+
+/**
+ * 显示持久基线（无自动关闭）。
+ * 普通提示正在显示时不覆盖，等它关闭后由 close() 恢复；
+ * priority="low" 的基线只在没有任何提示与其他基线时显示，其他岛关闭后自动接上。
+ */
 function showPersistent(options: IslandOptions) {
   if (IS_ISLAND_WINDOW) return;
   const next = buildItem({ ...options, duration: null });
+
+  if (next.priority === "low") {
+    lowPersistent = next;
+    if (!current && !pending) {
+      revision++;
+      current = next;
+      baselineShown = true;
+      emit();
+    } else if (current?.id === next.id) {
+      revision++;
+      if (current.timer) clearTimeout(current.timer);
+      current = next;
+      baselineShown = true;
+      emit();
+    }
+    return;
+  }
+
   pending = next;
   if (!current) {
     revision++;
     current = next;
+    baselineShown = true;
     emit();
   } else if (current.id === next.id) {
     // 当前已是同 id 基线：直接换内容（触发 replace 动画）
     revision++;
     if (current.timer) clearTimeout(current.timer);
     current = next;
+    baselineShown = true;
+    emit();
+  } else if (baselineShown && current.id === lowPersistent?.id) {
+    // 当前显示的是低优先级联机岛 → 被高优先级基线顶替（replace 动画）
+    revision++;
+    current = next;
+    baselineShown = true;
     emit();
   }
 }
@@ -520,29 +593,41 @@ function showPersistent(options: IslandOptions) {
 /**
  * 更新持久基线。animate=true 触发 replace 动画（状态切换：下载中→完成）；
  * animate=false 静默更新（进度实时刷新，避免每 200ms 缩→扩动画）。
- * 当前正显示普通提示时仅暂存 pending，待其关闭后恢复。
+ * 当前正显示普通提示或其他岛时仅暂存内容，待其消失后恢复。
  */
 function updatePersistent(id: string, options: IslandOptions, animate = true) {
   if (IS_ISLAND_WINDOW) return;
-  if (!pending || pending.id !== id) return;
-  const next = { ...pending, ...options, id };
-  pending = next;
+  const inHigh = pending?.id === id;
+  const inLow = !inHigh && lowPersistent?.id === id;
+  if (!inHigh && !inLow) return;
+  const base = inHigh ? pending! : lowPersistent!;
+  const next = { ...base, ...options, id };
+  if (inHigh) pending = next;
+  else lowPersistent = next;
   if (current?.id === id) {
     if (animate) revision++;
     if (current.timer) clearTimeout(current.timer);
     current = next;
+    baselineShown = true;
     emit();
   }
 }
 
-/** 关闭持久基线：清除 pending；若正显示基线则淡出，否则不影响当前普通提示 */
+/** 关闭持久基线：清除记录；若正显示它则让位的其他基线接上，否则不影响当前提示 */
 function closePersistent(id: string) {
   if (IS_ISLAND_WINDOW) return;
   if (pending?.id === id) pending = null;
+  if (lowPersistent?.id === id) lowPersistent = null;
   if (current?.id === id) {
-    // 另一个持久基线在等位时接上，避免两个基线互相卡死
-    current = pending && pending.id !== id ? pending : null;
+    const fallback = fallbackBaseline();
     revision++;
+    if (fallback && fallback.id !== id) {
+      current = fallback;
+      baselineShown = true;
+    } else {
+      current = null;
+      baselineShown = false;
+    }
     emit();
   }
 }
@@ -556,12 +641,19 @@ function close(id: string) {
   if (!current || current.id !== id) return;
   if (current.timer) clearTimeout(current.timer);
   const cb = current.onCloseComplete;
-  // 若存在持久基线且被关闭的不是它 → 恢复基线显示（replace 动画）
-  if (pending && pending.id !== id) {
+  if (baselineShown) {
+    if (pending?.id === id) pending = null;
+    else if (lowPersistent?.id === id) lowPersistent = null;
+  }
+  // 恢复兜底基线（高优先级优先，其次低优先级联机岛）
+  const fallback = fallbackBaseline();
+  if (fallback && fallback.id !== id) {
     revision++;
-    current = pending;
+    current = fallback;
+    baselineShown = true;
   } else {
     current = null;
+    baselineShown = false;
   }
   emit();
   cb?.();
@@ -571,12 +663,15 @@ function closeAll() {
   if (IS_ISLAND_WINDOW) return;
   if (current?.timer) clearTimeout(current.timer);
   // 清空普通提示后恢复持久基线；当前已是基线或无变化时不重复触发动画
-  if (pending && current?.id !== pending.id) {
+  const fallback = fallbackBaseline();
+  if (fallback && current?.id !== fallback.id) {
     revision++;
-    current = pending;
+    current = fallback;
+    baselineShown = true;
     emit();
-  } else if (!pending && current) {
+  } else if (!fallback && current) {
     current = null;
+    baselineShown = false;
     revision++;
     emit();
   }
@@ -662,7 +757,7 @@ function makeToast(defaultIcon?: IconKey): DynamicIslandToast {
 }
 
 /* ------------------------------------------------------------------ */
-/* 状态图标：自绘 SVG（渐变 + 发光），info/loading 复用品牌主题色        */
+/* 状态图标：裸图标（随状态着色），不垫圆形底板 / 发光卡片               */
 /* ------------------------------------------------------------------ */
 function StatusIcon({
   status,
@@ -675,95 +770,85 @@ function StatusIcon({
   primaryColor: string;
   size?: number;
 }) {
-  const gid = useId().replace(/:/g, "");
-  const palette: Record<IslandStatus, { from: string; to: string }> = {
-    success: { from: "#34d399", to: "#10b981" },
-    error: { from: "#f87171", to: "#ef4444" },
-    warning: { from: "#fbbf24", to: "#f59e0b" },
-    info: { from: primaryColor, to: primaryColor },
-    loading: { from: primaryColor, to: primaryColor },
-    blue: { from: "#3b82f6", to: "#22d3ee" },
+  const palette: Record<IslandStatus, string> = {
+    success: "#10b981",
+    error: "#ef4444",
+    warning: "#f59e0b",
+    info: primaryColor,
+    loading: primaryColor,
+    blue: "#3b82f6",
   };
-  const p = palette[status];
-  const glowColor = status === "info" || status === "loading" ? `${primaryColor}55` : `${p.to}55`;
+  const color = palette[status];
 
-  return (
-    <div
-      style={{
-        position: "relative",
-        width: size,
-        height: size,
-        borderRadius: 999,
-        flexShrink: 0,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        boxShadow: `0 0 14px 0 ${glowColor}, inset 0 1px 0 rgba(255,255,255,0.35)`,
-      }}
-    >
-      <svg width={size} height={size} viewBox="0 0 36 36">
-        <defs>
-          <linearGradient id={`ig-${gid}`} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor={p.from} stopOpacity="0.8" />
-            <stop offset="100%" stopColor={p.to} stopOpacity="1" />
-          </linearGradient>
-        </defs>
-        <circle cx="18" cy="18" r="18" fill={`url(#ig-${gid})`} />
-        {!iconKey && <StatusSymbol status={status} />}
-      </svg>
-      {iconKey && (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            pointerEvents: "none",
-          }}
-        >
-          <SemanticIcon iconKey={iconKey} />
-        </div>
-      )}
-      {status === "loading" && (
+  if (status === "loading" && !iconKey) {
+    return (
+      <div
+        style={{
+          width: size,
+          height: size,
+          flexShrink: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
         <motion.svg
-          width={size * 0.55}
-          height={size * 0.55}
+          width={size * 0.85}
+          height={size * 0.85}
           viewBox="0 0 24 24"
-          style={{ position: "absolute", inset: 0, margin: "auto" }}
           animate={{ rotate: 360 }}
           transition={{ repeat: Infinity, duration: 0.9, ease: "linear" }}
         >
-          <circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.35)" strokeWidth="2.6" />
+          <circle cx="12" cy="12" r="9" fill="none" stroke={color} strokeOpacity="0.28" strokeWidth="2.6" />
           <path
             d="M12 3a9 9 0 0 1 8.4 5.2"
             fill="none"
-            stroke="#fff"
+            stroke={color}
             strokeWidth="2.6"
             strokeLinecap="round"
           />
         </motion.svg>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        width: size,
+        height: size,
+        flexShrink: 0,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        pointerEvents: "none",
+      }}
+    >
+      {iconKey ? (
+        <SemanticIcon iconKey={iconKey} color={color} />
+      ) : (
+        <svg width={size} height={size} viewBox="0 0 36 36">
+          <StatusSymbol status={status} color={color} />
+        </svg>
       )}
     </div>
   );
 }
 
-function StatusSymbol({ status }: { status: IslandStatus }) {
+function StatusSymbol({ status, color }: { status: IslandStatus; color: string }) {
   if (status === "success")
-    return <path d="M12.2 18.2 16.3 22.4 23.6 14.6" fill="none" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />;
+    return <path d="M12.2 18.2 16.3 22.4 23.6 14.6" fill="none" stroke={color} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />;
   if (status === "error")
-    return <g><path d="M18 12.2v7.6" stroke="#fff" strokeWidth="2.8" strokeLinecap="round" /><circle cx="18" cy="22.6" r="1.4" fill="#fff" /></g>;
+    return <g><path d="M18 12.2v7.6" stroke={color} strokeWidth="2.8" strokeLinecap="round" /><circle cx="18" cy="22.6" r="1.4" fill={color} /></g>;
   if (status === "warning")
-    return <g><path d="M18 10.4 25.6 22.6H10.4Z" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinejoin="round" /><path d="M18 15.2v4.2" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" /><circle cx="18" cy="21.8" r="1.3" fill="#fff" /></g>;
-  if (status === "info")
-    return <g><circle cx="18" cy="13.2" r="1.4" fill="#fff" /><path d="M17.1 17.4h1.8v5.4h-1.8z" fill="#fff" /></g>;
-  if (status === "blue")
-    return <g><circle cx="18" cy="13.2" r="1.4" fill="#fff" /><path d="M17.1 17.4h1.8v5.4h-1.8z" fill="#fff" /></g>;
+    return <g><path d="M18 10.4 25.6 22.6H10.4Z" fill="none" stroke={color} strokeWidth="2.2" strokeLinejoin="round" /><path d="M18 15.2v4.2" stroke={color} strokeWidth="2.4" strokeLinecap="round" /><circle cx="18" cy="21.8" r="1.3" fill={color} /></g>;
+  if (status === "info" || status === "blue" || status === "loading")
+    return <g><circle cx="18" cy="13.2" r="1.4" fill={color} /><path d="M17.1 17.4h1.8v5.4h-1.8z" fill={color} /></g>;
   return null;
 }
 
-function SemanticIcon({ iconKey }: { iconKey: IconKey }) {
-  const p = { size: 15, strokeWidth: 2.4, color: "#fff" as const, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+function SemanticIcon({ iconKey, color = "#fff" }: { iconKey: IconKey; color?: string }) {
+  const p = { size: 17, strokeWidth: 2.2, color, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
   switch (iconKey) {
     case "power":     return <Zap {...p} />;
     case "memory":    return <MemoryStick {...p} />;
@@ -1280,6 +1365,205 @@ function MusicIslandContent({ expanded, expandedVisible, foldVisible }: { expand
   );
 }
 
+/** 游戏联机房间灵动岛：折叠显示状态短语，悬停展开显示 IP 地址与已连接玩家数 */
+function GameTunnelIslandContent({
+  expanded,
+  expandedVisible,
+  foldVisible,
+  tunnel,
+}: {
+  expanded: boolean;
+  expandedVisible: boolean;
+  foldVisible: boolean;
+  tunnel?: IslandTunnelInfo;
+}) {
+  const titleColor = useColorModeValue("#1a1a1a", "#ffffff");
+  const descColor = useColorModeValue("rgba(0,0,0,0.62)", "rgba(255,255,255,0.66)");
+  const { config } = useThemeColor();
+  const primaryColor = config.primaryColor;
+  if (!tunnel) return null;
+
+  const ready = tunnel.stage === "ready";
+  const dotColor = ready ? "#22c55e" : "#f59e0b";
+  const title =
+    tunnel.role === "host"
+      ? ready
+        ? "房间已开启"
+        : "正在创建房间…"
+      : ready
+        ? "已加入房间"
+        : "正在加入房间…";
+  const foldTitle =
+    tunnel.role === "host"
+      ? ready
+        ? "联机中"
+        : "正在创建房间…"
+      : ready
+        ? "已加入"
+        : "正在加入房间…";
+
+  return (
+    <div style={{ flex: 1, minWidth: 0, position: "relative", alignSelf: "stretch" }}>
+      {/* 折叠态：图标 + 状态短语 */}
+      <div
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: "100%",
+          height: TUNNEL_COLLAPSED_HEIGHT,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "0 12px 0 4px",
+          opacity: foldVisible ? 1 : 0,
+          transition: "opacity 0.18s",
+          pointerEvents: "none",
+          boxSizing: "border-box",
+        }}
+      >
+        <StatusIcon status="info" iconKey="gamepad" primaryColor={primaryColor} size={22} />
+        <span
+          style={{
+            fontSize: 11.5,
+            fontWeight: 700,
+            color: titleColor,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+          }}
+        >
+          {foldTitle}
+        </span>
+        {ready ? (
+          <span
+            style={{
+              marginLeft: "auto",
+              fontSize: 11.5,
+              fontWeight: 700,
+              color: titleColor,
+              whiteSpace: "nowrap",
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {tunnel.players} 人
+          </span>
+        ) : null}
+      </div>
+
+      {/* 展开态：状态 + 游戏名 + IP 地址 + 已连接玩家数 */}
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          padding: "10px 16px",
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "space-between",
+          opacity: expanded && expandedVisible ? 1 : 0,
+          transition: "opacity 0.18s",
+          pointerEvents: "none",
+          boxSizing: "border-box",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+          <span
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: 999,
+              background: dotColor,
+              boxShadow: `0 0 8px ${dotColor}88`,
+              flexShrink: 0,
+            }}
+          />
+          <span style={{ fontSize: 13, fontWeight: 700, color: titleColor, whiteSpace: "nowrap" }}>
+            {title}
+          </span>
+          {tunnel.game ? (
+            <span
+              style={{
+                marginLeft: "auto",
+                fontSize: 11,
+                fontWeight: 600,
+                color: descColor,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                minWidth: 0,
+              }}
+            >
+              {tunnel.game}
+            </span>
+          ) : null}
+        </div>
+
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 10.5, fontWeight: 600, color: descColor, marginBottom: 1 }}>
+            IP 地址
+          </div>
+          <div
+            style={{
+              fontSize: 16,
+              fontWeight: 700,
+              color: titleColor,
+              letterSpacing: 0.3,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {tunnel.ip}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 6, minWidth: 0 }}>
+            <span style={{ fontSize: 10.5, fontWeight: 600, color: descColor }}>已连接玩家</span>
+            <span
+              style={{
+                fontSize: 15,
+                fontWeight: 700,
+                color: titleColor,
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {tunnel.players}
+            </span>
+            <span style={{ fontSize: 10.5, color: descColor }}>人</span>
+          </div>
+          <button
+            type="button"
+            aria-label="停止联机"
+            onClick={(e) => {
+              e.stopPropagation();
+              // 先收起为小胶囊，收起动画完成后才真正停止联机（随后岛自动消失）
+              void collapseIslandToPill().finally(() => {
+                void invoke("game_tunnel_stop").catch(() => {});
+              });
+            }}
+            style={{
+              pointerEvents: "auto",
+              cursor: "pointer",
+              height: 22,
+              padding: "0 9px",
+              borderRadius: 999,
+              border: "1px solid rgba(239,68,68,0.4)",
+              background: "rgba(239,68,68,0.14)",
+              color: "#ef4444",
+              fontSize: 10.5,
+              fontWeight: 700,
+              lineHeight: "20px",
+              flexShrink: 0,
+            }}
+          >
+            停止联机
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* 与音乐页底部播放器一致的圆角控制图标 */
 const MPlayIcon = ({ size = 22, color }: { size?: number; color: string }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ color }}>
@@ -1403,6 +1687,9 @@ const COLLAPSED_HEIGHT = 30;
 const MUSIC_COLLAPSED_HEIGHT = 30;
 const MUSIC_COLLAPSED_WIDTH = 200;
 const MUSIC_EXPANDED_HEIGHT = 150;
+const TUNNEL_COLLAPSED_WIDTH = 168;
+const TUNNEL_COLLAPSED_HEIGHT = 30;
+const TUNNEL_EXPANDED_HEIGHT = 106;
 
 /** 岛体外层容器 id：桌面岛窗口轮询光标位置时据此算可交互矩形（做鼠标穿透判定） */
 export const ISLAND_HOST_DOM_ID = "nexbox-dynamic-island-host";
@@ -1574,9 +1861,14 @@ export function DynamicIslandHost() {
     setExpandedTextVisible(false);
     setDisplayed(next);
     setTextVisible(false);
-    if (next.kind === "music") setFoldVisible(false); // 圆形阶段隐藏波形
+    if (next.kind === "music" || next.kind === "gameTunnel") setFoldVisible(false); // 圆形阶段隐藏自定义折叠层
     // 1. 淡化出圆形（图标已直接显示在圆形上）
-    const baseHeight = itemRef.current?.kind === "music" ? MUSIC_COLLAPSED_HEIGHT : COLLAPSED_HEIGHT;
+    const baseHeight =
+      next.kind === "music"
+        ? MUSIC_COLLAPSED_HEIGHT
+        : next.kind === "gameTunnel"
+          ? TUNNEL_COLLAPSED_HEIGHT
+          : COLLAPSED_HEIGHT;
     if (backdropActiveRef.current) {
       controls.set({ opacity: 1, scale: 0, width: 30, height: baseHeight });
       await controls.start({ scale: 1 });
@@ -1586,9 +1878,15 @@ export function DynamicIslandHost() {
     if (!visibleRef.current || !itemRef.current) return;
     // 2. 文字浮现，向两侧扩散成胶囊
     setTextVisible(true);
-    const targetWidth = itemRef.current?.kind === "music" ? MUSIC_COLLAPSED_WIDTH : "auto";
+    const appearKind = itemRef.current?.kind;
+    const targetWidth =
+      appearKind === "music"
+        ? MUSIC_COLLAPSED_WIDTH
+        : appearKind === "gameTunnel"
+          ? TUNNEL_COLLAPSED_WIDTH
+          : "auto";
     await controls.start({ width: targetWidth });
-    if (targetWidth === MUSIC_COLLAPSED_WIDTH) setFoldVisible(true); // 扩散到折叠宽后显示波形
+    if (appearKind === "music" || appearKind === "gameTunnel") setFoldVisible(true); // 扩散到折叠宽后显示自定义折叠内容
   }, [controls]);
 
   const playReplace = useCallback(async () => {
@@ -1607,9 +1905,14 @@ export function DynamicIslandHost() {
     // 2. 换上新内容，再扩散成胶囊
     setDisplayed(next);
     setTextVisible(true);
-    const targetWidth = next.kind === "music" ? MUSIC_COLLAPSED_WIDTH : "auto";
+    const targetWidth =
+      next.kind === "music"
+        ? MUSIC_COLLAPSED_WIDTH
+        : next.kind === "gameTunnel"
+          ? TUNNEL_COLLAPSED_WIDTH
+          : "auto";
     await controls.start({ width: targetWidth });
-    if (targetWidth === MUSIC_COLLAPSED_WIDTH) setFoldVisible(true); // 扩散到折叠宽后显示波形
+    if (next.kind === "music" || next.kind === "gameTunnel") setFoldVisible(true); // 扩散到折叠宽后显示自定义折叠内容
   }, [controls]);
 
   const playDismiss = useCallback(async () => {
@@ -1630,12 +1933,13 @@ export function DynamicIslandHost() {
     const next = itemRef.current;
     if (!next || expandedRef.current) return;
 
-    // 音乐岛：折叠文字固定在顶部、不随胶囊高度移动，可即时同步展开/淡出/放大
-    if (next.kind === "music") {
+    // 自定义内容（音乐岛 / 联机房间）：折叠层与展开层叠在同一容器，宽高同步放大
+    if (next.kind === "music" || next.kind === "gameTunnel") {
       expandedRef.current = true;
-      setFoldVisible(false); // 折叠文字原位透明淡出（位置固定，无位移）
-      setExpanded(true); // 触发封面放大（与胶囊同帧）
-      await controls.start({ width: EXPANDED_WIDTH, height: MUSIC_EXPANDED_HEIGHT }); // 胶囊同步放大
+      setFoldVisible(false); // 折叠层原位透明淡出
+      setExpanded(true);
+      const height = next.kind === "music" ? MUSIC_EXPANDED_HEIGHT : TUNNEL_EXPANDED_HEIGHT;
+      await controls.start({ width: EXPANDED_WIDTH, height }); // 胶囊同步放大
       if (!expandedRef.current) return;
       setExpandedTextVisible(true); // 展开文字在最终位淡入
       setTextVisible(false);
@@ -1661,15 +1965,19 @@ export function DynamicIslandHost() {
   const playCollapse = useCallback(async () => {
     if (!expandedRef.current) return;
 
-    // 音乐岛：折叠文字固定在顶部、位置不变，可即时同步淡入/收缩
-    if (itemRef.current?.kind === "music") {
+    // 自定义内容（音乐岛 / 联机房间）：折叠层原位淡入，宽高同步收缩
+    const collapsingKind = itemRef.current?.kind;
+    if (collapsingKind === "music" || collapsingKind === "gameTunnel") {
       expandedRef.current = false;
       setExpandedTextVisible(false); // 展开文字淡出
-      setFoldVisible(true); // 折叠文字原位透明淡入（位置固定，无位移）
-      setExpanded(false); // 触发：封面 framer 回缩
-      await new Promise<void>((r) => requestAnimationFrame(() => r())); // 与封面动画同帧
+      setFoldVisible(true); // 折叠层原位透明淡入
+      setExpanded(false);
+      await new Promise<void>((r) => requestAnimationFrame(() => r())); // 与内容动画同帧
       if (expandedRef.current) return; // 期间被重新展开则中止
-      await controls.start({ width: MUSIC_COLLAPSED_WIDTH, height: MUSIC_COLLAPSED_HEIGHT }); // 胶囊收缩
+      await controls.start({
+        width: collapsingKind === "music" ? MUSIC_COLLAPSED_WIDTH : TUNNEL_COLLAPSED_WIDTH,
+        height: collapsingKind === "music" ? MUSIC_COLLAPSED_HEIGHT : TUNNEL_COLLAPSED_HEIGHT,
+      }); // 胶囊收缩
       setTextVisible(true);
       return;
     }
@@ -1778,6 +2086,24 @@ export function DynamicIslandHost() {
     return () => setIslandIdleHook(null);
   }, [run, playCollapse]);
 
+  // 岛内操作（如联机岛上的「停止联机」）：先收起为小胶囊，动画完成后再继续后续动作
+  useEffect(() => {
+    setIslandCollapseHook(
+      () =>
+        new Promise<void>((resolve) => {
+          if (!visibleRef.current || !expandedRef.current) {
+            resolve();
+            return;
+          }
+          run(async () => {
+            if (expandedRef.current) await playCollapse();
+            resolve();
+          });
+        })
+    );
+    return () => setIslandCollapseHook(null);
+  }, [run, playCollapse]);
+
   useEffect(() => {
     if (item) {
       if (dismissQueuedRef.current) {
@@ -1851,7 +2177,8 @@ export function DynamicIslandHost() {
   // 音乐岛条目可能比跨窗口推过来的歌曲数据先到（重建窗口、心跳补推竞态），
   // 此时 MusicIslandContent 会自己返回 null，剩下一个空白胶囊 → 直接隐藏等数据
   const waitingMusicData =
-    displayed?.kind === "music" && !currentSong && !externalTrack?.title;
+    (displayed?.kind === "music" && !currentSong && !externalTrack?.title) ||
+    (displayed?.kind === "gameTunnel" && !displayed.tunnel);
 
   return (
     <div
@@ -1899,6 +2226,13 @@ export function DynamicIslandHost() {
       >
         {displayed?.kind === "music" ? (
           <MusicIslandContent expanded={expanded} expandedVisible={expandedTextVisible} foldVisible={foldVisible} />
+        ) : displayed?.kind === "gameTunnel" ? (
+          <GameTunnelIslandContent
+            expanded={expanded}
+            expandedVisible={expandedTextVisible}
+            foldVisible={foldVisible}
+            tunnel={displayed.tunnel}
+          />
         ) : (
         <>
         {/* 图标始终显示（圆形阶段即图标），扩散/收缩时文字淡入淡出 */}

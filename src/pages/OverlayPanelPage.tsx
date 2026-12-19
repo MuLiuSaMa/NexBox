@@ -3,7 +3,6 @@ import {
   Text,
   VStack,
   HStack,
-  Switch,
   Slider,
   SliderTrack,
   SliderFilledTrack,
@@ -282,7 +281,7 @@ function CustomItemCard({ item, onUpdate, onRemove }: CustomItemCardProps) {
             <CustomColorPicker color={item.color} onChange={(c) => onUpdate(item.id, "color", c)} compact />
             <Text color={textColor} fontSize="xs">{item.color}</Text>
           </HStack>
-          <Switch
+          <ThemeSwitch
             isChecked={item.enabled}
             onChange={(e) => onUpdate(item.id, "enabled", e.target.checked)}
             size="sm"
@@ -740,7 +739,7 @@ export default function OverlayPanelPage() {
                   });
                 }}
               />
-              <Switch
+              <ThemeSwitch
                 isChecked={isEnabled}
                 onChange={toggleOverlay}
                 isDisabled={isLoading}

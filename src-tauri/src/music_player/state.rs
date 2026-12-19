@@ -50,6 +50,8 @@ pub struct PositionPayload {
     pub playing: bool,
     /// 发送时刻（Unix 毫秒），前端据此做插值，避免 4Hz 事件看起来一顿一顿
     pub at: u64,
+    /// 当前曲目 id：前端切歌后据此丢弃旧曲在途的进度事件
+    pub song_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

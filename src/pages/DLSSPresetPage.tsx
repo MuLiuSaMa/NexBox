@@ -1,3 +1,4 @@
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import {
   Box,
   Flex,
@@ -8,7 +9,6 @@ import {
   Button,
   Badge,
   Grid,
-  Switch,
   Table,
   Thead,
   Tbody,
@@ -550,7 +550,7 @@ function DLSSIndicatorCard() {
             </>
           )}
         </VStack>
-        <Switch
+        <ThemeSwitch
           isChecked={isEnabled}
           onChange={handleToggle}
           isDisabled={isLoading}

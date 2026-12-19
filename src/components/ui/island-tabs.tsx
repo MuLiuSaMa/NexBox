@@ -66,10 +66,10 @@ function useIslandStyle() {
       ? cm("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)")
       : cm("rgba(255,255,255,1)", "rgba(17,17,17,1)"),
     islandBorder: liquidGlassEnabled
-      ? cm("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)")
+      ? "transparent"
       : cm("rgba(200,200,200,0.3)", "rgba(51,51,51,0.5)"),
     glowColor: cm("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)"),
-    backdropFilter: liquidGlassEnabled ? `blur(${liquidGlassBlur}px)` : undefined,
+    backdropFilter: liquidGlassEnabled ? `blur(var(--nexbox-liquid-glass-blur, ${liquidGlassBlur}px))` : undefined,
     pillBg: getActiveColor(),
     hoverBg: getHoverColor(true),
     idleColor: cm("rgba(0,0,0,0.75)", "rgba(255,255,255,0.8)"),
@@ -160,7 +160,7 @@ const islandContainerProps = {
   py: 2,
   px: 2,
   borderRadius: "3xl",
-  boxShadow: "2xl",
+  boxShadow: "none",
   border: "1px solid",
   overflowX: "auto" as const,
   sx: hideScrollbar,
@@ -211,6 +211,7 @@ export function IslandTabList({
         {...(framed
           ? {
               bg: styles.islandBg,
+              border: styles.liquidGlassEnabled ? "none" : "1px solid",
               borderColor: styles.islandBorder,
               backdropFilter: styles.backdropFilter,
             }
@@ -287,6 +288,7 @@ export function IslandTabBar({ children, ...props }: BoxProps) {
         alignItems="center"
         {...islandContainerProps}
         bg={styles.islandBg}
+        border={styles.liquidGlassEnabled ? "none" : "1px solid"}
         borderColor={styles.islandBorder}
         backdropFilter={styles.backdropFilter}
         {...props}

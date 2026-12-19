@@ -10,6 +10,7 @@
  */
 
 import { useState, useEffect, useMemo, memo } from "react";
+import { ThemeSwitch } from "@/components/special/theme-switch";
 import {
   Modal,
   ModalContent,
@@ -24,7 +25,6 @@ import {
   Box,
   useColorModeValue,
   ButtonGroup,
-  Switch,
   useToast,
   Divider,
 } from "@chakra-ui/react";
@@ -335,7 +335,7 @@ function DesktopLyricsSettingsModalInner({
                     在歌词下方显示翻译内容
                   </Text>
                 </Box>
-                <Switch
+                <ThemeSwitch
                   size="lg"
                   isChecked={desktopLyricsShowTranslation}
                   onChange={(e) =>
@@ -363,7 +363,7 @@ function DesktopLyricsSettingsModalInner({
                     锁定歌词后不显示解锁按钮
                   </Text>
                 </Box>
-                <Switch
+                <ThemeSwitch
                   size="lg"
                   isChecked={desktopLyricsHideUnlockBtn}
                   onChange={(e) =>

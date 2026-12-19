@@ -19,7 +19,7 @@ export function LiquidGlassButton({ children, className, ...props }: LiquidGlass
 
   // 模糊立即生效
   const effectiveBlur = liquidGlassEnabled ? liquidGlassBlur : 0;
-  const backdropFilter = `blur(${effectiveBlur}px)`;
+  const backdropFilter = `blur(var(--nexbox-liquid-glass-blur, ${effectiveBlur}px))`;
 
   return (
     <Button

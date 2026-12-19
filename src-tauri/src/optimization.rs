@@ -11,19 +11,19 @@ use tauri::Manager;
 use winreg::enums::*;
 use winreg::RegKey;
 use windows_sys::core::GUID as WinGuid;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, SetLastError, HANDLE};
 use windows_sys::Win32::System::Power::{
     PowerDuplicateScheme, PowerWriteACValueIndex, PowerWriteDCValueIndex,
 };
 use windows_sys::Win32::System::ProcessStatus::{
-    EmptyWorkingSet, K32EnumProcesses, K32GetProcessImageFileNameW, K32GetProcessMemoryInfo,
-    PROCESS_MEMORY_COUNTERS,
+    EmptyWorkingSet, K32EnumProcesses, K32GetPerformanceInfo, K32GetProcessImageFileNameW,
+    K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
 };
 use windows_sys::Win32::System::Memory::SetSystemFileCacheSize;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, SetPriorityClass, SetProcessAffinityMask,
-    SetProcessWorkingSetSize, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ,
+    PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ,
 };
 
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -53,10 +53,14 @@ const MEMORY_PRIORITY_VERY_LOW: u32 = 1;
 // SystemMemoryListInformation 的各类命令值，与 Mem Reduct 等主流工具一致
 const SYSTEM_MEMORY_LIST_INFORMATION: u32 = 80;
 const SYSTEM_COMBINE_PHYSICAL_MEMORY_INFORMATION: u32 = 130;
-const SYSTEM_REGISTRY_RECONCILIATION_INFORMATION: u32 = 149;
-const MEMORY_FLUSH_MODIFIED_LIST: u32 = 3;
-const MEMORY_PURGE_STANDBY_LIST: u32 = 4;
-const MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST: u32 = 5;
+const SYSTEM_REGISTRY_RECONCILIATION_INFORMATION: u32 = 155;
+#[repr(u32)]
+#[derive(Clone, Copy)]
+enum MemoryListCommand {
+    FlushModifiedList = 3,
+    PurgeStandbyList = 4,
+    PurgeLowPriorityStandbyList = 5,
+}
 
 /// 受保护的系统关键进程（工作集整理时跳过，避免 UI 闪烁 / 服务卡顿）
 const PROTECTED_SYSTEM_PROCESSES: &[&str] = &[
@@ -612,32 +616,23 @@ fn get_memory_info() -> MemoryInfo {
 
 #[tauri::command]
 pub async fn optimize_memory() -> Result<OptimizationResult, String> {
-    let before = get_memory_info();
-
-    if cfg!(target_os = "windows") {
-        // 原生并行清理：待机缓存 + 全进程工作集收紧，无需 PowerShell
-        thread::scope(|s| {
-            s.spawn(|| {
-                clean_standby_memory_inner();
-            });
-            s.spawn(|| {
-                trim_working_set_inner();
-            });
-        });
-
+    if !cfg!(target_os = "windows") {
+        return Err("内存优化仅支持 Windows 系统".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        let before = get_memory_info();
+        let result = clean_all_memory_inner();
         let after = get_memory_info();
-        let freed = after.available.saturating_sub(before.available);
-
-        Ok(OptimizationResult {
-            success: true,
-            message: format!("内存优化完成，释放约 {} MB", freed),
+        OptimizationResult {
+            success: result.success,
+            message: result.message,
             before,
             after,
-            freed_mb: freed,
-        })
-    } else {
-        Err("内存优化仅支持 Windows 系统".to_string())
-    }
+            freed_mb: result.freed_mb,
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1278,17 +1273,10 @@ struct SystemMemoryListInformation {
     free_page_count: usize,
     modified_page_count: usize,
     modified_no_write_page_count: usize,
-    standby_page_count: usize,
-    standby_cache_normal_priority: usize,
-    standby_cache_system_priority: usize,
-    standby_cache_reserve_priority: usize,
-    standby_cache_code_priority: usize,
-    modified_no_write_cache_normal_priority: usize,
-    modified_no_write_cache_system_priority: usize,
-    modified_no_write_cache_reserve_priority: usize,
-    modified_no_write_cache_code_priority: usize,
-    standby_repurposed_count: usize,
-    combines_page_count: usize,
+    bad_page_count: usize,
+    page_count_by_priority: [usize; 8],
+    repurposed_pages_by_priority: [usize; 8],
+    modified_page_count_pagefile: usize,
 }
 
 const PAGE_SIZE: usize = 4096;
@@ -1297,8 +1285,7 @@ fn pages_to_mb(pages: usize) -> u64 {
     (pages as u64) * (PAGE_SIZE as u64) / 1024 / 1024
 }
 
-/// 启用 SeProfileSingleProcessPrivilege（查询/下发内存列表命令所需，管理员进程持有但默认禁用）
-fn enable_profile_single_process_privilege() -> bool {
+fn enable_memory_privilege(name: &str) -> bool {
     use windows_sys::Win32::Security::{
         AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
         TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
@@ -1315,7 +1302,7 @@ fn enable_profile_single_process_privilege() -> bool {
             return false;
         }
         let mut luid: windows_sys::Win32::Foundation::LUID = std::mem::zeroed();
-        let name: Vec<u16> = "SeProfileSingleProcessPrivilege".encode_utf16().collect();
+        let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         if LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid) == 0 {
             CloseHandle(token);
             return false;
@@ -1327,6 +1314,7 @@ fn enable_profile_single_process_privilege() -> bool {
                 Attributes: SE_PRIVILEGE_ENABLED,
             }],
         };
+        SetLastError(0);
         let ok = AdjustTokenPrivileges(
             token,
             0,
@@ -1335,8 +1323,9 @@ fn enable_profile_single_process_privilege() -> bool {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         );
+        let error = GetLastError();
         CloseHandle(token);
-        ok != 0 && GetLastError() == 0
+        ok != 0 && error == 0
     }
 }
 
@@ -1348,7 +1337,7 @@ pub async fn get_memory_list_sizes() -> Result<MemoryListSizes, String> {
     }
     unsafe {
         // 查询系统内存列表需要 SeProfileSingleProcessPrivilege，先尝试启用
-        enable_profile_single_process_privilege();
+        enable_memory_privilege("SeProfileSingleProcessPrivilege");
 
         let mut info: SystemMemoryListInformation = std::mem::zeroed();
         let mut ret_len: u32 = 0;
@@ -1373,9 +1362,9 @@ pub async fn get_memory_list_sizes() -> Result<MemoryListSizes, String> {
             available: true,
             zeroed_mb: pages_to_mb(info.zero_page_count),
             free_mb: pages_to_mb(info.free_page_count),
-            standby_mb: pages_to_mb(info.standby_page_count),
+            standby_mb: pages_to_mb(info.page_count_by_priority.iter().sum()),
             modified_mb: pages_to_mb(info.modified_page_count + info.modified_no_write_page_count),
-            combined_mb: pages_to_mb(info.combines_page_count),
+            combined_mb: 0,
         })
     }
 }
@@ -1406,18 +1395,19 @@ pub async fn get_detailed_memory_status() -> Result<DetailedMemoryInfo, String> 
         return Err("此功能仅支持 Windows 系统".to_string());
     }
 
-    // 原生获取虚拟内存 + 全进程工作集总和（GlobalMemoryStatusEx + EnumProcesses），无需 PowerShell
-    let mut virtual_total: u64 = 0;
-    let mut virtual_available: u64 = 0;
+    let virtual_total: u64;
+    let virtual_used: u64;
     let mut working_set_used: u64 = 0;
 
     unsafe {
-        let mut status: MEMORYSTATUSEX = std::mem::zeroed();
-        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        if GlobalMemoryStatusEx(&mut status) != 0 {
-            virtual_total = status.ullTotalPageFile / 1024 / 1024;
-            virtual_available = status.ullAvailPageFile / 1024 / 1024;
+        let mut performance: PERFORMANCE_INFORMATION = std::mem::zeroed();
+        let performance_size = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+        performance.cb = performance_size;
+        if K32GetPerformanceInfo(&mut performance, performance_size) == 0 {
+            return Err(format!("读取系统提交内存失败（Windows 错误 {}）", GetLastError()));
         }
+        virtual_total = (performance.CommitLimit as u64) * (performance.PageSize as u64) / 1024 / 1024;
+        virtual_used = (performance.CommitTotal as u64) * (performance.PageSize as u64) / 1024 / 1024;
 
         let mut pids: [u32; 8192] = [0; 8192];
         let mut needed: u32 = 0;
@@ -1447,7 +1437,7 @@ pub async fn get_detailed_memory_status() -> Result<DetailedMemoryInfo, String> 
         }
     }
 
-    let virtual_used = virtual_total.saturating_sub(virtual_available);
+    let virtual_available = virtual_total.saturating_sub(virtual_used);
     let working_set_total = physical_total;
     let working_set_available = working_set_total.saturating_sub(working_set_used);
 
@@ -1464,148 +1454,287 @@ pub async fn get_detailed_memory_status() -> Result<DetailedMemoryInfo, String> 
     })
 }
 
-#[repr(C)]
-struct MemoryPurgeStandbyListCommand {
-    next: *mut std::ffi::c_void,
-    command: u32,
-}
-
-/// 执行一条内存列表清理命令（SystemMemoryListInformation 下发给内核），需要管理员权限
-fn purge_memory_list_command(command: u32) -> bool {
+fn purge_memory_list_command(mut command: MemoryListCommand) -> Result<(), String> {
+    if !enable_memory_privilege("SeProfileSingleProcessPrivilege") {
+        return Err("缺少内存列表清理权限，请以管理员身份运行应用".to_string());
+    }
     unsafe {
-        let mut cmd = MemoryPurgeStandbyListCommand {
-            next: std::ptr::null_mut(),
-            command,
-        };
-        NtSetSystemInformation(
+        // SystemMemoryListInformation 接收单个 32 位枚举，而非链表结构。
+        let status = NtSetSystemInformation(
             SYSTEM_MEMORY_LIST_INFORMATION,
-            &mut cmd as *mut _ as *const std::ffi::c_void,
-            std::mem::size_of::<MemoryPurgeStandbyListCommand>() as u32,
-        ) == 0
+            &mut command as *mut _ as *const std::ffi::c_void,
+            std::mem::size_of::<MemoryListCommand>() as u32,
+        );
+        if status < 0 {
+            Err(format!(
+                "内存列表命令 {} 失败（NTSTATUS 0x{:08X}）",
+                command as u32, status as u32
+            ))
+        } else {
+            Ok(())
+        }
     }
 }
 
-/// 原生清空待机列表（standby list），需要管理员权限，失败返回 false
-fn purge_standby_list_native() -> bool {
-    purge_memory_list_command(MEMORY_PURGE_STANDBY_LIST)
+#[repr(C)]
+struct MemoryCombineInformationEx {
+    event_handle: HANDLE,
+    pages_combined: usize,
+    flags: u32,
 }
 
-/// 合并内存列表（Win10+，物理内存去重）
-fn combine_memory_lists_native() -> bool {
+fn combine_memory_lists_native() -> Result<(), String> {
+    if !enable_memory_privilege("SeProfileSingleProcessPrivilege") {
+        return Err("缺少物理页合并权限，请以管理员身份运行应用".to_string());
+    }
     unsafe {
-        #[repr(C)]
-        struct MemoryCombineInformationEx {
-            pages_combined: usize,
-            pages_combined_failures: usize,
-        }
         let mut info: MemoryCombineInformationEx = std::mem::zeroed();
-        NtSetSystemInformation(
+        let status = NtSetSystemInformation(
             SYSTEM_COMBINE_PHYSICAL_MEMORY_INFORMATION,
             &mut info as *mut _ as *const std::ffi::c_void,
             std::mem::size_of::<MemoryCombineInformationEx>() as u32,
-        ) == 0
+        );
+        if status < 0 {
+            Err(format!("物理页合并失败（NTSTATUS 0x{:08X}）", status as u32))
+        } else {
+            Ok(())
+        }
     }
 }
 
-/// 刷新注册表缓存（Win8.1+）
-fn flush_registry_cache_native() -> bool {
+fn flush_registry_cache_native() -> Result<(), String> {
     unsafe {
-        NtSetSystemInformation(
+        let status = NtSetSystemInformation(
             SYSTEM_REGISTRY_RECONCILIATION_INFORMATION,
             std::ptr::null(),
             0,
-        ) == 0
+        );
+        if status < 0 {
+            Err(format!(
+                "注册表缓存清理失败（NTSTATUS 0x{:08X}），请确认以管理员身份运行应用",
+                status as u32
+            ))
+        } else {
+            Ok(())
+        }
     }
 }
 
-/// 回收系统文件缓存（压低上限再恢复）
-fn reclaim_file_cache_native() {
+fn reclaim_file_cache_native() -> Result<(), String> {
+    if !enable_memory_privilege("SeIncreaseQuotaPrivilege") {
+        return Err("缺少系统文件缓存清理权限，请以管理员身份运行应用".to_string());
+    }
     unsafe {
-        SetSystemFileCacheSize(usize::MAX, usize::MAX, 0);
-        thread::sleep(Duration::from_millis(400));
-        SetSystemFileCacheSize(usize::MAX, usize::MAX, 1);
-    }
-}
-
-/// 原生清理待机内存（standby 文件缓存 + 待机列表），无需 PowerShell
-pub(crate) fn clean_standby_memory_inner() -> u64 {
-    let before = get_memory_info();
-
-    // 1) 清空待机列表（管理员权限下生效）
-    let purged = purge_standby_list_native();
-
-    // 2) 回收系统文件缓存
-    reclaim_file_cache_native();
-
-    if !purged {
-        unsafe {
-            // 权限不足时回退：收紧当前进程工作集（原逻辑兜底，保证至少执行一次清理动作）
-            let handle = GetCurrentProcess();
-            SetProcessWorkingSetSize(handle, usize::MAX, usize::MAX);
+        if SetSystemFileCacheSize(usize::MAX, usize::MAX, 0) == 0 {
+            Err(format!("系统文件缓存清理失败（Windows 错误 {}）", GetLastError()))
+        } else {
+            Ok(())
         }
     }
-
-    let after = get_memory_info();
-    after.available.saturating_sub(before.available)
 }
 
-/// 按勾选项执行内存清理，返回释放的 MB。items 支持：
-/// standby / low_pri_standby / modified / registry / combined / file_cache / working_set
-/// 列表 purge、文件缓存回收、工作集整理三类动作并行执行，缩短总耗时
-fn clean_items_inner(items: &[String]) -> u64 {
-    let before = get_memory_info();
+pub(crate) fn clean_standby_memory_inner() -> MemoryCleanupResult {
+    clean_items_inner(&["file_cache".to_string(), "standby".to_string()])
+}
 
-    let mut purge_cmds: Vec<u32> = Vec::new();
-    let mut has_file_cache = false;
-    let mut has_working_set = false;
+const MEMORY_CLEAN_ITEMS: [&str; 7] = [
+    "working_set", "file_cache", "modified", "standby", "low_pri_standby", "registry", "combined",
+];
+static MEMORY_CLEAN_LOCK: Mutex<()> = Mutex::new(());
 
+fn all_memory_clean_items() -> Vec<String> {
+    ["working_set", "file_cache", "standby"].into_iter().map(String::from).collect()
+}
+
+fn validate_memory_clean_items(items: &[String]) -> Result<(), String> {
     for item in items {
-        match item.as_str() {
-            "standby" => purge_cmds.push(MEMORY_PURGE_STANDBY_LIST),
-            "low_pri_standby" => purge_cmds.push(MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST),
-            "modified" => purge_cmds.push(MEMORY_FLUSH_MODIFIED_LIST),
-            "registry" => {
-                flush_registry_cache_native();
-            }
-            "combined" => {
-                combine_memory_lists_native();
-            }
-            "file_cache" => has_file_cache = true,
-            "working_set" => has_working_set = true,
-            _ => {}
+        if !MEMORY_CLEAN_ITEMS.contains(&item.as_str()) {
+            return Err(format!("不支持的清理项：{}", item));
         }
     }
+    Ok(())
+}
 
-    std::thread::scope(|s| {
-        if !purge_cmds.is_empty() {
-            s.spawn(move || {
-                for cmd in purge_cmds {
-                    purge_memory_list_command(cmd);
-                }
-            });
+fn automatic_memory_clean_items(items: &[String]) -> Vec<String> {
+    let mut safe_items = Vec::new();
+    for item in items {
+        if !matches!(item.as_str(), "working_set" | "file_cache" | "standby" | "low_pri_standby") {
+            continue;
         }
-        if has_file_cache {
-            s.spawn(|| {
-                reclaim_file_cache_native();
-            });
+        let item = if item == "standby" { "low_pri_standby" } else { item.as_str() };
+        if !safe_items.iter().any(|value| value == item) {
+            safe_items.push(item.to_string());
         }
-        if has_working_set {
-            s.spawn(|| {
-                trim_working_set_inner();
-            });
+    }
+    safe_items
+}
+
+pub(crate) fn clean_all_memory_inner() -> MemoryCleanupResult {
+    clean_items_inner(&all_memory_clean_items())
+}
+
+fn clean_items_inner(items: &[String]) -> MemoryCleanupResult {
+    let validation = if items.is_empty() {
+        Err("未选择任何清理项".to_string())
+    } else {
+        validate_memory_clean_items(items)
+    };
+    let _guard = match validation.and_then(|_| {
+        MEMORY_CLEAN_LOCK.try_lock().map_err(|_| "正在清理内存，请稍后重试".to_string())
+    }) {
+        Ok(guard) => guard,
+        Err(message) => return MemoryCleanupResult { success: false, message, freed_mb: 0 },
+    };
+    let before = get_memory_info();
+    let mut errors = Vec::new();
+    let has_item = |name: &str| items.iter().any(|item| item == name);
+
+    thread::scope(|s| {
+        if has_item("working_set") {
+            s.spawn(trim_working_set_inner);
+        }
+        if has_item("file_cache") {
+            if let Err(error) = reclaim_file_cache_native() {
+                errors.push(error);
+            }
         }
     });
 
+    // 工作集与文件缓存回收后先写回修改页，再清空待机列表，避免立即重新填满。
+    for (item, command) in [
+        ("modified", MemoryListCommand::FlushModifiedList),
+        (
+            "low_pri_standby",
+            MemoryListCommand::PurgeLowPriorityStandbyList,
+        ),
+        ("standby", MemoryListCommand::PurgeStandbyList),
+    ] {
+        if has_item(item) {
+            if let Err(error) = purge_memory_list_command(command) {
+                errors.push(error);
+            }
+        }
+    }
+
+    if has_item("registry") {
+        if let Err(error) = flush_registry_cache_native() {
+            errors.push(error);
+        }
+    }
+    if has_item("combined") {
+        if let Err(error) = combine_memory_lists_native() {
+            errors.push(error);
+        }
+    }
+
     let after = get_memory_info();
-    after.available.saturating_sub(before.available)
+    let freed_mb = after.available.saturating_sub(before.available);
+    let success = errors.is_empty();
+    let message = if success {
+        if freed_mb > 0 {
+            format!("内存清理完成，释放 {} MB", freed_mb)
+        } else {
+            "清理已执行，当前可用物理内存未增加".to_string()
+        }
+    } else {
+        let message = errors.join("；");
+        log::warn!("[内存清理] {}", message);
+        message
+    };
+    MemoryCleanupResult {
+        success,
+        message,
+        freed_mb,
+    }
+}
+
+#[cfg(test)]
+mod memory_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn memory_list_commands_match_windows_abi() {
+        assert_eq!(std::mem::size_of::<MemoryListCommand>(), 4);
+        assert_eq!(MemoryListCommand::FlushModifiedList as u32, 3);
+        assert_eq!(MemoryListCommand::PurgeStandbyList as u32, 4);
+        assert_eq!(MemoryListCommand::PurgeLowPriorityStandbyList as u32, 5);
+        assert_eq!(
+            std::mem::size_of::<SystemMemoryListInformation>(),
+            22 * std::mem::size_of::<usize>()
+        );
+    }
+
+    #[test]
+    fn quick_cleanup_only_reclaims_working_sets_and_caches() {
+        assert_eq!(all_memory_clean_items(), ["working_set", "file_cache", "standby"]);
+    }
+
+    #[test]
+    fn registry_and_combine_match_windows_abi() {
+        assert_eq!(SYSTEM_REGISTRY_RECONCILIATION_INFORMATION, 155);
+        assert_eq!(std::mem::size_of::<MemoryCombineInformationEx>(), 3 * std::mem::size_of::<usize>());
+        assert_eq!(std::mem::offset_of!(MemoryCombineInformationEx, pages_combined), std::mem::size_of::<HANDLE>());
+        assert_eq!(std::mem::offset_of!(MemoryCombineInformationEx, flags), 2 * std::mem::size_of::<usize>());
+    }
+
+    #[test]
+    fn automatic_cleanup_avoids_disk_flush_and_full_standby() {
+        let items = automatic_memory_clean_items(&all_memory_clean_items());
+        assert_eq!(items, ["working_set", "file_cache", "low_pri_standby"]);
+        assert!(automatic_memory_clean_items(&["registry".to_string(), "modified".to_string(), "combined".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn working_set_cleanup_preserves_games_and_self() {
+        let games = std::collections::HashSet::from([42]);
+        assert!(!is_working_set_target(0, 10, &games));
+        assert!(!is_working_set_target(10, 10, &games));
+        assert!(!is_working_set_target(42, 10, &games));
+        assert!(is_working_set_target(20, 10, &games));
+        assert!(is_protected_process_name("SearchIndexer.EXE"));
+        assert!(is_protected_process_name("MsMpEng"));
+        assert!(!is_protected_process_name("notepad.exe"));
+    }
+
+    #[test]
+    fn invalid_items_are_rejected_before_cleanup() {
+        assert!(validate_memory_clean_items(&all_memory_clean_items()).is_ok());
+        assert!(validate_memory_clean_items(&["working_set".to_string(), "invalid".to_string()]).is_err());
+        assert!(validate_memory_clean_items(&[]).is_ok());
+    }
+
+    #[test]
+    fn unsupported_cleanup_does_not_report_success() {
+        let result = clean_items_inner(&["invalid".to_string()]);
+        assert!(!result.success);
+        assert!(result.message.contains("不支持的清理项"));
+    }
+
+    #[test]
+    fn empty_cleanup_does_not_report_success() {
+        let result = clean_items_inner(&[]);
+        assert!(!result.success);
+        assert!(result.message.contains("未选择任何清理项"));
+    }
+
+    #[tokio::test]
+    async fn detailed_memory_reports_system_commit() {
+        let info = get_detailed_memory_status().await.unwrap();
+        assert!(info.virtual_total > 0);
+        assert!(info.virtual_used <= info.virtual_total);
+        assert_eq!(info.virtual_available, info.virtual_total - info.virtual_used);
+    }
 }
 
 /// 进程名是否在受保护名单内（小写比较，不含 .exe）
 fn is_protected_process_name(name: &str) -> bool {
-    let name = name.trim_end_matches(".exe").trim().to_lowercase();
-    PROTECTED_SYSTEM_PROCESSES
-        .iter()
-        .any(|p| name == *p)
+    let name = name.trim().to_lowercase();
+    let name = name.trim_end_matches(".exe");
+    PROTECTED_SYSTEM_PROCESSES.iter().any(|p| name.eq_ignore_ascii_case(p))
+}
+
+fn is_working_set_target(pid: u32, self_pid: u32, game_pids: &std::collections::HashSet<u32>) -> bool {
+    pid != 0 && pid != self_pid && !game_pids.contains(&pid)
 }
 
 /// 原生遍历所有进程并 EmptyWorkingSet（收紧工作集），无需 PowerShell
@@ -1636,7 +1765,7 @@ pub(crate) fn trim_working_set_inner() -> u64 {
         // 预过滤：跳过 0 / 自身 / 游戏进程，只留待处理 pid
         let mut targets: Vec<u32> = Vec::with_capacity(count);
         for &pid in &pids[..count] {
-            if pid == 0 || pid == self_pid || game_pids.contains(&pid) {
+            if !is_working_set_target(pid, self_pid, &game_pids) {
                 continue;
             }
             targets.push(pid);
@@ -1680,17 +1809,23 @@ pub(crate) fn trim_working_set_inner() -> u64 {
                                 CloseHandle(handle);
                                 continue;
                             }
+                        } else {
+                            CloseHandle(handle);
+                            continue;
                         }
                         let mut pmc_before: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
                         if K32GetProcessMemoryInfo(handle, &mut pmc_before, pmc_size) == 0 {
                             CloseHandle(handle);
                             continue;
                         }
-                        EmptyWorkingSet(handle);
+                        if EmptyWorkingSet(handle) == 0 {
+                            CloseHandle(handle);
+                            continue;
+                        }
                         let mut pmc_after: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
-                        K32GetProcessMemoryInfo(handle, &mut pmc_after, pmc_size);
+                        let measured = K32GetProcessMemoryInfo(handle, &mut pmc_after, pmc_size) != 0;
                         CloseHandle(handle);
-                        if pmc_before.WorkingSetSize > pmc_after.WorkingSetSize {
+                        if measured && pmc_before.WorkingSetSize > pmc_after.WorkingSetSize {
                             local_freed += ((pmc_before.WorkingSetSize - pmc_after.WorkingSetSize)
                                 / 1024
                                 / 1024) as u64;
@@ -1711,17 +1846,9 @@ pub async fn clean_standby_memory() -> Result<MemoryCleanupResult, String> {
         return Err("此功能仅支持 Windows 系统".to_string());
     }
 
-    let freed = clean_standby_memory_inner();
-
-    Ok(MemoryCleanupResult {
-        success: true,
-        message: if freed > 0 {
-            format!("待机内存清理完成，释放 {} MB", freed)
-        } else {
-            "待机内存已清理".to_string()
-        },
-        freed_mb: freed,
-    })
+    tauri::async_runtime::spawn_blocking(clean_standby_memory_inner)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1730,17 +1857,9 @@ pub async fn trim_system_working_set() -> Result<MemoryCleanupResult, String> {
         return Err("此功能仅支持 Windows 系统".to_string());
     }
 
-    let freed = trim_working_set_inner();
-
-    Ok(MemoryCleanupResult {
-        success: true,
-        message: if freed > 0 {
-            format!("系统工作集已收紧，释放 {} MB", freed)
-        } else {
-            "系统工作集已收紧".to_string()
-        },
-        freed_mb: freed,
-    })
+    tauri::async_runtime::spawn_blocking(|| clean_items_inner(&["working_set".to_string()]))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// 按勾选项执行内存清理。items 支持：
@@ -1754,17 +1873,9 @@ pub async fn clean_memory_selected(items: Vec<String>) -> Result<MemoryCleanupRe
         return Err("未选择任何清理项".to_string());
     }
 
-    let freed = clean_items_inner(&items);
-
-    Ok(MemoryCleanupResult {
-        success: true,
-        message: if freed > 0 {
-            format!("内存清理完成，释放 {} MB", freed)
-        } else {
-            "内存已清理".to_string()
-        },
-        freed_mb: freed,
-    })
+    tauri::async_runtime::spawn_blocking(move || clean_items_inner(&items))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn auto_clean_loop(config: AutoCleanConfig, generation: u64) {
@@ -1787,23 +1898,15 @@ fn auto_clean_loop(config: AutoCleanConfig, generation: u64) {
         let mem_info = get_memory_info();
         let elapsed = last_clean_time.elapsed().as_secs();
         let interval_reached = elapsed >= config.interval_seconds;
-        let threshold_reached = mem_info.used >= config.threshold_mb;
+        let threshold_reached = mem_info.used >= config.threshold_mb && elapsed >= 30;
 
         if interval_reached || threshold_reached {
             match config.clean_type.as_str() {
                 "all" => {
-                    // 原生并行：待机缓存 + 工作集收紧
-                    thread::scope(|s| {
-                        s.spawn(|| {
-                            clean_standby_memory_inner();
-                        });
-                        s.spawn(|| {
-                            trim_working_set_inner();
-                        });
-                    });
+                    clean_items_inner(&automatic_memory_clean_items(&all_memory_clean_items()));
                 }
                 "standby" => {
-                    clean_standby_memory_inner();
+                    clean_items_inner(&["file_cache".to_string(), "low_pri_standby".to_string()]);
                 }
                 "working_set" => {
                     trim_working_set_inner();
@@ -1818,7 +1921,10 @@ fn auto_clean_loop(config: AutoCleanConfig, generation: u64) {
                             .map(|c| c.items.clone())
                             .unwrap_or_else(default_memory_clean_items)
                     };
-                    clean_items_inner(&items);
+                    let items = automatic_memory_clean_items(&items);
+                    if !items.is_empty() {
+                        clean_items_inner(&items);
+                    }
                 }
                 _ => {}
             }
@@ -1866,15 +1972,11 @@ pub struct MemoryCleanConfig {
 
 static MEMORY_CLEAN_CONFIG: Mutex<Option<MemoryCleanConfig>> = Mutex::new(None);
 
-/// 默认勾选项：待机列表 + 系统文件缓存 + 低优先级待机 + 进程工作集
-/// 工作集整理带白名单保护（跳过系统关键进程与游戏进程），可安全默认开启
 fn default_memory_clean_items() -> Vec<String> {
-    vec![
-        "standby".to_string(),
-        "file_cache".to_string(),
-        "low_pri_standby".to_string(),
-        "working_set".to_string(),
-    ]
+    ["working_set", "file_cache", "low_pri_standby"]
+        .into_iter()
+        .map(String::from)
+        .collect()
 }
 
 fn load_memory_clean_config(app: &tauri::AppHandle) -> MemoryCleanConfig {
@@ -1924,12 +2026,7 @@ pub async fn set_memory_clean_config(
     app: tauri::AppHandle,
     items: Vec<String>,
 ) -> Result<MemoryCleanConfig, String> {
-    // 空数组视为恢复默认
-    let items = if items.is_empty() {
-        default_memory_clean_items()
-    } else {
-        items
-    };
+    validate_memory_clean_items(&items)?;
     let config = MemoryCleanConfig { items };
     {
         let mut lock = MEMORY_CLEAN_CONFIG.lock().map_err(|e| e.to_string())?;
@@ -2022,8 +2119,13 @@ fn game_start_clean_loop(generation: u64) {
                     .map(|c| c.items.clone())
                     .unwrap_or_else(default_memory_clean_items)
             };
-            clean_items_inner(&items);
-            log::info!("[游戏启动清理] 检测到滤镜名单游戏启动，已按勾选项自动清理一次内存");
+            let items = automatic_memory_clean_items(&items);
+            if !items.is_empty() {
+                let result = clean_items_inner(&items);
+                if result.success {
+                    log::info!("[游戏启动清理] {}", result.message);
+                }
+            }
         }
         was_running = running;
     }

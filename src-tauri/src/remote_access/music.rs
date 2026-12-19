@@ -227,10 +227,6 @@ pub fn cache_app_lyrics(title: &str, artist: &str, lrc: Option<String>) {
         log::warn!("[RemoteLyrics] 软件内歌词推送解析为空（LRC 格式异常？）: {title}");
         return;
     }
-    log::info!(
-        "[RemoteLyrics] 软件内歌词已入缓存: {title} - {artist}，共 {} 行",
-        lines.len()
-    );
     let lyrics = RemoteLyrics {
         track_key: format!("app|{title}|{artist}"),
         title: title.to_string(),
@@ -238,6 +234,13 @@ pub fn cache_app_lyrics(title: &str, artist: &str, lrc: Option<String>) {
         lines,
     };
     if let Ok(mut cache) = APP_LYRICS_CACHE.lock() {
+        if cache.as_ref() == Some(&lyrics) {
+            return;
+        }
+        log::info!(
+            "[RemoteLyrics] 软件内歌词已入缓存: {title} - {artist}，共 {} 行",
+            lyrics.lines.len()
+        );
         *cache = Some(lyrics);
     }
 }
