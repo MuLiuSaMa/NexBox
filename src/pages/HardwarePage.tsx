@@ -173,6 +173,28 @@ interface GpuSensorData {
   voltage: number | null;
 }
 
+/**
+ * 模块级快照：页面卸载后保留最近一次传感器数据。
+ * 重新进入页面时用它初始化 state，首帧就能渲染真实数值与折线，
+ * 避免每次挂载都先闪一下 "--%" / 空折线再跳变。
+ */
+interface SensorSnapshot {
+  cpuLoad: number | null;
+  cpuTemp: number | null;
+  gpuSensors: GpuSensorData[];
+  activeGpuIndex: number;
+  memoryStatus: MemoryStatus | null;
+  diskStatus: DiskInfo | null;
+  cpuSparkline: number[];
+  gpuSparkline: number[];
+  memSparkline: number[];
+  storageSparkline: number[];
+}
+
+let sensorSnapshotCache: SensorSnapshot | null = null;
+/** 缓存 PawnIO 安装状态，避免每次进入页面顶部「安装驱动」按钮闪现 */
+let pawnioStatusCache: boolean | null = null;
+
 function Sparkline({ data, color }: { data: number[]; color: string }) {
   if (data.length < 2) return null;
 
@@ -394,7 +416,7 @@ export default function HardwarePage() {
   const adaptiveTitle = useAdaptiveTextColor();
   const { exportReport, isExporting } = useHardwareReportExport();
   const { isOpen: isPawnioModalOpen, onOpen: onPawnioModalOpen, onClose: onPawnioModalClose } = useDisclosure();
-  const [pawnioInstalled, setPawnioInstalled] = useState<boolean | null>(null);
+  const [pawnioInstalled, setPawnioInstalled] = useState<boolean | null>(() => pawnioStatusCache);
   const [isClearingHardwareData, setIsClearingHardwareData] = useState(false);
   const [isSharingScreenshot, setIsSharingScreenshot] = useState(false);
 
@@ -402,9 +424,12 @@ export default function HardwarePage() {
     if (IS_STORE_BUILD) return;
     try {
       const status = await invoke<{ installed: boolean }>("check_pawnio_status");
-      setPawnioInstalled(Boolean(status?.installed));
+      const installed = Boolean(status?.installed);
+      pawnioStatusCache = installed;
+      setPawnioInstalled(installed);
     } catch (error) {
       console.error("Failed to check PawnIO status:", error);
+      pawnioStatusCache = false;
       setPawnioInstalled(false);
     }
   }, []);
@@ -457,17 +482,44 @@ export default function HardwarePage() {
       }
     : {};
 
-  const [cpuLoad, setCpuLoad] = useState<number | null>(null);
-  const [cpuTemp, setCpuTemp] = useState<number | null>(null);
-  const [gpuSensors, setGpuSensors] = useState<GpuSensorData[]>([]);
-  const [activeGpuIndex, setActiveGpuIndex] = useState(0);
-  const [memoryStatus, setMemoryStatus] = useState<MemoryStatus | null>(null);
-  const [diskStatus, setDiskStatus] = useState<DiskInfo | null>(null);
+  const [cpuLoad, setCpuLoad] = useState<number | null>(() => sensorSnapshotCache?.cpuLoad ?? null);
+  const [cpuTemp, setCpuTemp] = useState<number | null>(() => sensorSnapshotCache?.cpuTemp ?? null);
+  const [gpuSensors, setGpuSensors] = useState<GpuSensorData[]>(() => sensorSnapshotCache?.gpuSensors ?? []);
+  const [activeGpuIndex, setActiveGpuIndex] = useState(() => sensorSnapshotCache?.activeGpuIndex ?? 0);
+  const [memoryStatus, setMemoryStatus] = useState<MemoryStatus | null>(() => sensorSnapshotCache?.memoryStatus ?? null);
+  const [diskStatus, setDiskStatus] = useState<DiskInfo | null>(() => sensorSnapshotCache?.diskStatus ?? null);
 
-  const [cpuSparkline, setCpuSparkline] = useState<number[]>(Array(20).fill(0));
-  const [gpuSparkline, setGpuSparkline] = useState<number[]>(Array(20).fill(0));
-  const [memSparkline, setMemSparkline] = useState<number[]>(Array(20).fill(0));
-  const [storageSparkline, setStorageSparkline] = useState<number[]>(Array(20).fill(0));
+  const [cpuSparkline, setCpuSparkline] = useState<number[]>(() => sensorSnapshotCache?.cpuSparkline ?? Array(20).fill(0));
+  const [gpuSparkline, setGpuSparkline] = useState<number[]>(() => sensorSnapshotCache?.gpuSparkline ?? Array(20).fill(0));
+  const [memSparkline, setMemSparkline] = useState<number[]>(() => sensorSnapshotCache?.memSparkline ?? Array(20).fill(0));
+  const [storageSparkline, setStorageSparkline] = useState<number[]>(() => sensorSnapshotCache?.storageSparkline ?? Array(20).fill(0));
+
+  // 每次数据变化同步写入模块级快照，供下次进入页面时首帧直接使用
+  useEffect(() => {
+    sensorSnapshotCache = {
+      cpuLoad,
+      cpuTemp,
+      gpuSensors,
+      activeGpuIndex,
+      memoryStatus,
+      diskStatus,
+      cpuSparkline,
+      gpuSparkline,
+      memSparkline,
+      storageSparkline,
+    };
+  }, [
+    cpuLoad,
+    cpuTemp,
+    gpuSensors,
+    activeGpuIndex,
+    memoryStatus,
+    diskStatus,
+    cpuSparkline,
+    gpuSparkline,
+    memSparkline,
+    storageSparkline,
+  ]);
 
   const [tabIndex, setTabIndex] = useState(0);
 
@@ -506,16 +558,27 @@ export default function HardwarePage() {
       if (!isMounted.current) return;
 
       try {
-        // 从悬窗缓存读取实时数据（后台线程每1秒更新，无需等待 PowerShell）
-        const overlay = await invoke<{
-          cpu_usage: number | null;
-          cpu_temp: number | null;
-          gpu_temp: number | null;
-          gpu_usage: number | null;
-          memory_usage: number | null;
-          gpu_sensors: GpuSensorData[];
-          active_gpu_index: number;
-        }>("get_overlay_hardware_data");
+        // 三个查询互相独立，并行发出；单项失败不影响其余数据刷新
+        const [overlay, memResult, diskResult] = await Promise.all([
+          // 从悬窗缓存读取实时数据（后台线程每1秒更新，无需等待 PowerShell）
+          invoke<{
+            cpu_usage: number | null;
+            cpu_temp: number | null;
+            gpu_temp: number | null;
+            gpu_usage: number | null;
+            memory_usage: number | null;
+            gpu_sensors: GpuSensorData[];
+            active_gpu_index: number;
+          }>("get_overlay_hardware_data"),
+          invoke<MemoryStatus>("get_memory_status").catch((e) => {
+            console.error("Failed to fetch memory status:", e);
+            return null;
+          }),
+          invoke<DiskInfo>("get_disk_status").catch((e) => {
+            console.error("Failed to fetch disk status:", e);
+            return null;
+          }),
+        ]);
         if (!isMounted.current) return;
 
         const cpuLoadVal = overlay.cpu_usage ?? null;
@@ -549,9 +612,7 @@ export default function HardwarePage() {
           }
         }
 
-        // 内存和磁盘的详情（非百分比信息）仍需单独查询
-        const memResult = await invoke<MemoryStatus>("get_memory_status");
-        if (!isMounted.current) return;
+        // 内存和磁盘的详情（非百分比信息）
         if (memResult) {
           setMemoryStatus(memResult);
           if (memPercent === null) {
@@ -561,8 +622,6 @@ export default function HardwarePage() {
           setMemoryStatus({ usage_percent: memPercent, used: 0, total: 0 } as MemoryStatus);
         }
 
-        const diskResult = await invoke<DiskInfo>("get_disk_status");
-        if (!isMounted.current) return;
         if (diskResult) {
           setDiskStatus(diskResult);
           setStorageSparkline((prev) => [...prev.slice(1), Math.round(diskResult.usage_percent)]);

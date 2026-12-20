@@ -4,16 +4,16 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
-import { captureNavigationContent, createNavigationLensRenderer, navigationBarOutline, navigationLensOutline } from "@/components/special/liquid-glass-svg-filter";
+import { captureNavigationContent, createNavigationLensRenderer, navigationLensOutline } from "@/components/special/liquid-glass-svg-filter";
 import { store } from "@/lib/store";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
 import deltaForceIconLight from "@/assets/deltaforce-light.webp";
 import deltaForceIconDark from "@/assets/deltaforce-dark.webp";
 import epicGamesIcon from "@/assets/epic-games.webp";
 import epicGamesIconDark from "@/assets/epic-games-dark.webp";
-import steamIconLight from "@/assets/tools/Steam-light.webp";
-import steamIconDark from "@/assets/tools/Steam-dark.webp";
-import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useId } from "react";
+import steamIconLight from "@/assets/tools/Steam-light-cropped.webp";
+import steamIconDark from "@/assets/tools/Steam-dark-cropped.webp";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 
 const HIDEABLE_NAV_PATHS = ["/hardware", "/tools", "/builtin-tools", "/optimization", "/system-optimizer", "/music", "/delta-force", "/steam", "/epic-free", "/custom"];
 const getNavStorageKey = (path: string) => `nexbox_nav_visible_${path.replace(/\//g, "").replace(/-/g, "_")}`;
@@ -42,6 +42,8 @@ const NAV_ORDER_KEY = "nexbox_nav_order";
 const NAV_DRAG_MOVE_ACTIVATE_PX = 6;
 const NAV_LENS_SIZE = 48;
 const NAV_LENS_PRESS_GROWTH = 0.4;
+const ACTIVE_FILL_LIGHT: [number, number, number, number] = [1, 1, 1, 0.7];
+const ACTIVE_FILL_DARK: [number, number, number, number] = [0, 0, 0, 0.45];
 
 interface NavPressState {
   path: string;
@@ -53,13 +55,12 @@ interface NavPressState {
   lastT: number;
 }
 
-function NavButton({ item, isActive, activeFillVisible, liquidGlassEnabled, activeBg, activeFillBg, plainStateBg, iconColor, showLabel, registerRef, onPointerDown, onNavClick }: {
+function NavButton({ item, isActive, activeFillVisible, liquidGlassEnabled, activeBg, plainStateBg, iconColor, showLabel, registerRef, onPointerDown, onNavClick }: {
   item: NavItem;
   isActive: boolean;
   activeFillVisible: boolean;
   liquidGlassEnabled: boolean;
   activeBg: string;
-  activeFillBg: string;
   plainStateBg: string;
   iconColor: string;
   showLabel: boolean;
@@ -77,9 +78,7 @@ function NavButton({ item, isActive, activeFillVisible, liquidGlassEnabled, acti
     ? (item.customIconDark || item.customIcon)
     : (item.customIcon || item.customIconDark);
 
-  const resolvedIconSize = (showText && item.alwaysShowLabel && item.customIconSize && item.customIconSize !== "22px")
-    ? "30px"
-    : (item.customIconSize || "22px");
+  const resolvedIconSize = item.customIconSize || "22px";
 
   const handlePointerEnterLocal = () => {
     hoveredRef.current = true;
@@ -179,18 +178,6 @@ function NavButton({ item, isActive, activeFillVisible, liquidGlassEnabled, acti
               opacity={!isActive && hovered ? 1 : 0}
               transition="opacity 0.16s ease"
             />
-            {liquidGlassEnabled && (
-              <ChakraBox
-                position="absolute"
-                inset={0}
-                borderRadius="none"
-                style={{ clipPath: `path("${navigationLensOutline(0, 0, NAV_LENS_SIZE, NAV_LENS_SIZE)}")` }}
-                pointerEvents="none"
-                bg={activeFillBg}
-                opacity={isActive && activeFillVisible ? 1 : 0}
-                transition="opacity 0.22s ease"
-              />
-            )}
             <ChakraBox
               data-nav-visual
               w="full"
@@ -204,7 +191,7 @@ function NavButton({ item, isActive, activeFillVisible, liquidGlassEnabled, acti
               zIndex={1}
               sx={{ transition: isActive ? "none" : "color 160ms ease" }}
             >
-              <ChakraBox display="flex" alignItems="center" justifyContent="center" lineHeight={0} overflow="visible" sx={item.alwaysShowLabel && showText ? { transform: "scale(1.4)", transformOrigin: "center" } : undefined}>
+              <ChakraBox display="flex" alignItems="center" justifyContent="center" lineHeight={0} overflow="visible">
                 {iconElement}
               </ChakraBox>
               <Text fontSize="2xs" fontWeight="medium" noOfLines={1} textAlign="center" lineHeight="1.1">
@@ -224,18 +211,6 @@ function NavButton({ item, isActive, activeFillVisible, liquidGlassEnabled, acti
               opacity={!isActive && hovered ? 1 : 0}
               transition="opacity 0.16s ease"
             />
-            {liquidGlassEnabled && (
-              <ChakraBox
-                position="absolute"
-                inset={0}
-                borderRadius="none"
-                style={{ clipPath: `path("${navigationLensOutline(0, 0, NAV_LENS_SIZE, NAV_LENS_SIZE)}")` }}
-                pointerEvents="none"
-                bg={activeFillBg}
-                opacity={isActive && activeFillVisible ? 1 : 0}
-                transition="opacity 0.22s ease"
-              />
-            )}
             <ChakraBox data-nav-visual position="relative" zIndex={1} display="flex" alignItems="center" justifyContent="center" w="full" h="full" sx={{ transition: isActive ? "none" : "color 160ms ease" }}>
               <IconButton
                 aria-label={item.ariaLabel}
@@ -426,11 +401,10 @@ export function Sidebar() {
   const defaultBgColor = useColorModeValue("rgba(255,255,255,1)", "rgba(17,17,17,1)");
   const glassBgColor = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
   const defaultBorderColor = useColorModeValue("rgba(200,200,200,0.3)", "rgba(51,51,51,0.5)");
-  const glowColor = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
   const iconColor = useColorModeValue("rgba(0,0,0,0.75)", "rgba(255,255,255,0.8)");
 
   const activeBg = getActiveColor();
-  const activeFillBg = useColorModeValue("rgba(255,255,255,0.7)", "rgba(0,0,0,0.45)");
+  const activeFill = useColorModeValue(ACTIVE_FILL_LIGHT, ACTIVE_FILL_DARK);
   const plainStateBg = useColorModeValue("#e8e8e8", "#333333");
 
   const navItems = useMemo<NavItem[]>(() => [
@@ -442,7 +416,7 @@ export function Sidebar() {
     { path: "/system-optimizer", icon: Settings2, ariaLabel: t("sidebar.systemOptimizer") },
     { path: "/music", icon: Music, ariaLabel: t("sidebar.music") },
     { path: "/delta-force", icon: null, customIcon: deltaForceIconLight, customIconDark: deltaForceIconDark, customIconSize: "20px", ariaLabel: t("sidebar.deltaForce") },
-    { path: "/steam", icon: null, customIcon: steamIconLight, customIconDark: steamIconDark, customIconSize: "44px", ariaLabel: t("sidebar.steam"), alwaysShowLabel: true },
+    { path: "/steam", icon: null, customIcon: steamIconLight, customIconDark: steamIconDark, customIconSize: "20px", ariaLabel: t("sidebar.steam"), alwaysShowLabel: true },
     { path: "/epic-free", icon: null, customIcon: epicGamesIcon, customIconDark: epicGamesIconDark, ariaLabel: t("sidebar.epicFree") },
     { path: "/custom", icon: LayoutGrid, ariaLabel: t("sidebar.custom") },
     { path: "/settings", icon: Settings, ariaLabel: t("sidebar.settings") },
@@ -493,10 +467,6 @@ export function Sidebar() {
   const lensContentRendererRef = useRef<ReturnType<typeof createNavigationLensRenderer>>(null);
   const navigationContentRef = useRef<HTMLCanvasElement | null>(null);
   const lensClipStateRef = useRef(new WeakMap<HTMLElement, boolean>());
-  const navigationBackgroundRef = useRef<HTMLDivElement | null>(null);
-  const navigationOutlineRef = useRef<SVGPathElement | null>(null);
-  const navigationOutlineSvgRef = useRef<SVGSVGElement | null>(null);
-  const navigationGradientId = useId().replace(/:/g, "");
   const lensSceneRef = useRef({
     dark: colorMode === "dark", blur: Math.max(backgroundBlur, liquidGlassBlur),
     brightness: backgroundBrightness, contrast: backgroundContrast,
@@ -556,7 +526,7 @@ export function Sidebar() {
       const r = hit.getBoundingClientRect();
       const width = r.width;
       const height = r.height;
-      const radius = Math.min(parseFloat(getComputedStyle(hit).borderTopLeftRadius) || 24, width / 2, height / 2);
+      const radius = Math.min(24, width / 2, height / 2);
       const x = r.x - contentRect.x;
       const y = r.y - contentRect.y;
       items.set(path, { x, y, w: width, h: height, radius, cx: x + width / 2, cy: y + height / 2, vx: r.x, vy: r.y });
@@ -620,17 +590,14 @@ export function Sidebar() {
         ? { x: activeItem.vx, y: activeItem.vy, width: activeItem.w, height: activeItem.h }
         : { x: 0, y: 0, width: 0, height: 0 },
       bar: { x: bar.x, y: bar.y, width: bar.width, height: bar.height, radius: Math.min(24, bar.width / 2, bar.height / 2) },
+      restFill: activeFillVisibleRef.current
+        ? activeFill
+        : ([activeFill[0], activeFill[1], activeFill[2], 0] as [number, number, number, number]),
       content: content ? { canvas: content, x: layout.content.x, y: layout.content.y,
         width: layout.content.width, height: layout.content.height } : undefined,
     };
     renderer.draw(frame);
     lensContentRendererRef.current?.draw({ ...frame, contentOnly: true });
-    const outline = navigationBarOutline(bar.width, bar.height,
-      frame.vertical ? rect.y + rect.height / 2 - bar.y : rect.x + rect.width / 2 - bar.x,
-      (frame.vertical ? rect.height : rect.width) * 0.9, frame.lift, frame.vertical);
-    if (navigationBackgroundRef.current) navigationBackgroundRef.current.style.clipPath = `path("${outline}")`;
-    navigationOutlineRef.current?.setAttribute("d", outline);
-    navigationOutlineSvgRef.current?.setAttribute("viewBox", `0 0 ${bar.width} ${bar.height}`);
     if (content && lensContentRendererRef.current) {
       const clipState = lensClipStateRef.current;
       const lensRight = rect.x + rect.width;
@@ -652,7 +619,7 @@ export function Sidebar() {
         clipState.set(visual.el, true);
       }
     }
-  }, [measureNavLayout]);
+  }, [measureNavLayout, activeFill]);
 
   const applyLensTransform = useCallback(() => {
     const el = lensElRef.current;
@@ -734,7 +701,6 @@ export function Sidebar() {
         }
       }
       lensClipStateRef.current = new WeakMap();
-      if (navigationBackgroundRef.current) navigationBackgroundRef.current.style.clipPath = "";
     };
   }, [liquidGlassEnabled, liquidGlassBlur, drawLensSurface, applyLensTransform]);
 
@@ -937,6 +903,20 @@ export function Sidebar() {
     }
     return callback;
   }, []);
+
+  useEffect(() => {
+    const current = sweepTintRef.current;
+    if (!current) return;
+    if (liquidGlassEnabled) {
+      current.style.color = "";
+      current.style.transition = "";
+      sweepTintRef.current = null;
+      sweepTintColorRef.current = "";
+    } else if (sweepTintColorRef.current !== activeBg) {
+      current.style.color = activeBg;
+      sweepTintColorRef.current = activeBg;
+    }
+  }, [activeBg, liquidGlassEnabled]);
 
   useEffect(() => () => {
     if (lensRafRef.current !== null) {
@@ -1154,7 +1134,6 @@ export function Sidebar() {
           activeFillVisible={activeFillVisible}
           liquidGlassEnabled={liquidGlassEnabled}
           activeBg={activeBg}
-          activeFillBg={activeFillBg}
           plainStateBg={plainStateBg}
           iconColor={iconColor}
           showLabel={showLabel}
@@ -1254,7 +1233,6 @@ export function Sidebar() {
       }}
     >
       <ChakraBox
-        ref={navigationBackgroundRef}
         aria-hidden
         pointerEvents="none"
         position="absolute"
@@ -1268,21 +1246,6 @@ export function Sidebar() {
         sx={{ WebkitBackdropFilter: backdropFilter }}
       />
       {sidebarContent}
-      <svg ref={navigationOutlineSvgRef} aria-hidden focusable="false"
-        style={{ position: "absolute", inset: 0, width: "100%", height: "100%", overflow: "visible",
-          pointerEvents: "none", opacity: liquidGlassEnabled ? 1 : 0 }}>
-        <defs>
-          <linearGradient id={`navigation-rim-${navigationGradientId}`} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor={glowColor} />
-            <stop offset="35%" stopColor={glowColor} stopOpacity="0.2" />
-            <stop offset="50%" stopColor={glowColor} stopOpacity="0" />
-            <stop offset="65%" stopColor={glowColor} stopOpacity="0.2" />
-            <stop offset="100%" stopColor={glowColor} />
-          </linearGradient>
-        </defs>
-        <path ref={navigationOutlineRef} fill="none" stroke={`url(#navigation-rim-${navigationGradientId})`}
-          strokeWidth="1.5" />
-      </svg>
     </ChakraBox>
   );
 }

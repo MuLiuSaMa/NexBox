@@ -253,7 +253,10 @@ export default function GameTunnelPage() {
   const role = state?.role ?? "none";
   const ready = state?.componentReady ?? false;
   const active = stage === "working" || stage === "ready";
-  const downloading = state?.downloadPercent != null && state.downloadPercent < 100;
+  const downloading =
+    (stage === "idle" || stage === "working") &&
+    state?.downloadPercent != null &&
+    state.downloadPercent < 100;
 
   const handlePrepare = async () => {
     if (preparing) return;

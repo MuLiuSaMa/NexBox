@@ -89,6 +89,16 @@ mod imp {
     const WINDOWS_TICK_PER_MILLISECOND: i64 = 10_000;
     const WINDOWS_EPOCH_OFFSET_TICKS: i64 = 116_444_736_000_000_000;
 
+    fn build_lyrics_client() -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }
+
+    static LYRICS_CLIENT: crate::utils::http_client::ProxyAwareClient<Client> =
+        crate::utils::http_client::ProxyAwareClient::new(build_lyrics_client);
+
     #[derive(Clone)]
     struct LyricLine {
         time_ms: i64,
@@ -130,7 +140,6 @@ mod imp {
     struct NeteaseLyricsCollector {
         session_manager: GlobalSystemMediaTransportControlsSessionManager,
         automation: IUIAutomation,
-        http_client: Client,
         cached_track: Option<CachedTrackLyrics>,
         
         // Track local timer to avoid calling UIA continuously and for smooth interpolation
@@ -155,15 +164,9 @@ mod imp {
                     .map_err(|error| error.to_string())?
             };
 
-            let http_client = Client::builder()
-                .timeout(Duration::from_secs(8))
-                .build()
-                .map_err(|error| error.to_string())?;
-
             Ok(Self {
                 session_manager,
                 automation,
-                http_client,
                 cached_track: None,
                 last_uia_progress_ms: -1,
                 last_uia_update_ticks: 0,
@@ -379,15 +382,15 @@ mod imp {
         }
 
         fn fetch_track_lyrics(&self, song_title: &str, song_artist: &str) -> Result<Vec<LyricLine>, String> {
-            fetch_track_lyrics_with(&self.http_client, song_title, song_artist)
+            fetch_track_lyrics_with(&LYRICS_CLIENT.get(), song_title, song_artist)
         }
 
         fn search_best_match(&self, keyword: &str, song_title: &str, song_artist: &str) -> Result<String, String> {
-            search_best_match_with(&self.http_client, keyword, song_title, song_artist)
+            search_best_match_with(&LYRICS_CLIENT.get(), keyword, song_title, song_artist)
         }
 
         fn post_eapi(&self, url: &str, api_path: &str, payload: Map<String, Value>) -> Result<Value, String> {
-            post_eapi_with(&self.http_client, url, api_path, payload)
+            post_eapi_with(&LYRICS_CLIENT.get(), url, api_path, payload)
         }
     }
 
@@ -573,10 +576,7 @@ mod imp {
     /// 调用方必须放在 spawn_blocking 里；无匹配/无歌词返回 None。
     /// 歌名先试原始名，再试去尾部括号注记的变体（版本后缀是匹配失败的大头）。
     pub fn fetch_meta_lyrics(song_title: &str, song_artist: &str) -> Option<RemoteLyrics> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(8))
-            .build()
-            .ok()?;
+        let client = LYRICS_CLIENT.get();
 
         let trimmed = song_title.trim();
         let mut candidates: Vec<String> = vec![trimmed.to_string()];

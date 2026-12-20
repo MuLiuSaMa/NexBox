@@ -20,6 +20,7 @@ mod external_player;
 mod spectrum;
 mod display_cache;
 mod display_filter;
+mod display_overview;
 mod downloader;
 mod download_accelerator;
 mod smtc;
@@ -53,6 +54,7 @@ mod nvapi;
 mod nvidia_driver_download;
 mod nvidia_recording;
 mod runtime_repair;
+mod dotnet_completion;
 mod optimization;
 mod overlay_panel;
 mod performance;
@@ -1046,6 +1048,7 @@ pub fn run() {
         context_menu::restore_drive,
         display_filter::get_displays,
         display_filter::get_screen_modes,
+        display_overview::get_display_overview,
         display_filter::set_active_display,
         display_filter::check_gamma_support,
         display_filter::get_filter_settings,
@@ -1333,6 +1336,10 @@ pub fn run() {
         // === 运行库补全/修复 ===
         runtime_repair::get_runtime_statuses,
         runtime_repair::repair_runtime,
+        // === .NET 环境补全 ===
+        dotnet_completion::dotnet_completion_scan,
+        dotnet_completion::dotnet_completion_install,
+        dotnet_completion::dotnet_completion_download_only,
         // === VT-X 虚拟化修复 ===
         vtx_virtualization::check_vtx_virtualization_status,
         vtx_virtualization::fix_vtx_virtualization_popup,

@@ -393,7 +393,7 @@ async fn download_package(
 }
 
 #[cfg(target_os = "windows")]
-fn verify_microsoft_signature(path: &Path) -> Result<(), String> {
+pub(crate) fn verify_microsoft_signature(path: &Path) -> Result<(), String> {
     // Extra arguments following PowerShell's -Command are parsed as command text
     // on Windows PowerShell 5.1. Embed the escaped path in the script instead.
     let escaped_path = path.to_string_lossy().replace('\'', "''");
@@ -414,7 +414,7 @@ fn verify_microsoft_signature(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn verify_microsoft_signature(_path: &Path) -> Result<(), String> {
+pub(crate) fn verify_microsoft_signature(_path: &Path) -> Result<(), String> {
     Err("运行库修复仅支持 Windows 系统".to_string())
 }
 

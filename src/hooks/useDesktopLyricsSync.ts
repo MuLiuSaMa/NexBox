@@ -130,6 +130,7 @@ export function useDesktopLyricsSync() {
           audioTimeRef.current = e.payload.currentTime;
           lastSyncRef.current = performance.now();
           isPlayingRef.current = e.payload.isPlaying;
+          setIsPlaying(e.payload.isPlaying);
           if (!e.payload.isPlaying) {
             setEstimatedTime(e.payload.currentTime);
           }

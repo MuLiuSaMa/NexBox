@@ -14,6 +14,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
+use crate::utils::http_client::ProxyAwareClient;
+
 const WINDOW_LABEL: &str = "df-stats-login";
 
 fn now_ms() -> u64 {
@@ -438,7 +440,7 @@ pub async fn check_df_stats_login() -> Option<DfLoginState> {
                 clear_login_state();
                 return None;
             }
-            let client = df_client().lock().unwrap().clone();
+            let client = df_client();
             match try_renew_session(&client).await {
                 Ok(true) => {
                     // 续期成功：返回最新登录态（login_time 已刷新）
@@ -559,7 +561,7 @@ pub fn get_df_stats_cached_data(kind: String) -> Option<serde_json::Value> {
 /// 重新采集一次（纯 Rust 直连 Dfm API，复用当前登录态 cookie；前端各 tab 刷新按钮调用）
 #[tauri::command]
 pub fn refresh_df_stats_collect(app: AppHandle) {
-    let client = df_client().lock().unwrap().clone();
+    let client = df_client();
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         // account_type 从持久化登录态读取（QQ=1 / 微信=2），缺省 1
@@ -611,17 +613,17 @@ fn df_jar() -> std::sync::Arc<reqwest::cookie::Jar> {
         .clone()
 }
 
-static DF_CLIENT: OnceLock<Mutex<reqwest::Client>> = OnceLock::new();
-fn df_client() -> &'static Mutex<reqwest::Client> {
-    DF_CLIENT.get_or_init(|| {
-        Mutex::new(
-            reqwest::Client::builder()
-                .cookie_provider(df_jar())
-                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36")
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
-        )
-    })
+fn build_df_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .cookie_provider(df_jar())
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+static DF_CLIENT: ProxyAwareClient<reqwest::Client> = ProxyAwareClient::new(build_df_client);
+fn df_client() -> reqwest::Client {
+    DF_CLIENT.get()
 }
 
 // ── 微信登录独立 cookie jar/client ──
@@ -634,17 +636,17 @@ fn wx_jar() -> std::sync::Arc<reqwest::cookie::Jar> {
         .get_or_init(|| std::sync::Arc::new(reqwest::cookie::Jar::default()))
         .clone()
 }
-static WX_CLIENT: OnceLock<Mutex<reqwest::Client>> = OnceLock::new();
-fn wx_client() -> &'static Mutex<reqwest::Client> {
-    WX_CLIENT.get_or_init(|| {
-        Mutex::new(
-            reqwest::Client::builder()
-                .cookie_provider(wx_jar())
-                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36")
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
-        )
-    })
+fn build_wx_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .cookie_provider(wx_jar())
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+static WX_CLIENT: ProxyAwareClient<reqwest::Client> = ProxyAwareClient::new(build_wx_client);
+fn wx_client() -> reqwest::Client {
+    WX_CLIENT.get()
 }
 
 /// 向共享 jar 注入一条 cookie（Domain 限定 .wegame.com.cn）
@@ -716,7 +718,7 @@ pub fn restore_cookies_from_disk() {
 /// 生成 QQ 登录二维码：调用 ptqrshow 获取二维码图片 + qrsig cookie
 #[tauri::command]
 pub async fn df_stats_qr_gen() -> Result<serde_json::Value, String> {
-    let client = df_client().lock().unwrap().clone().clone();
+    let client = df_client();
     let ts = now_ms();
     let url = format!(
         "https://ssl.ptlogin2.qq.com/ptqrshow?appid={QQ_APPID}&e=2&l=M&s=3&d=72&v=4&t={ts}&daid={QQ_DAID}&pt_3rd_aid=0&u1={QQ_U1}&pt_estags=2"
@@ -758,7 +760,7 @@ pub async fn df_stats_qr_gen() -> Result<serde_json::Value, String> {
 /// 生成微信登录二维码：open.weixin.qq.com qrconnect → uuid → /connect/qrcode/<uuid>
 #[tauri::command]
 pub async fn df_stats_qr_wx_gen() -> Result<serde_json::Value, String> {
-    let client = wx_client().lock().unwrap().clone();
+    let client = wx_client();
     let redir = urlencoding(WX_REDIRECT);
     let login_url = format!(
         "https://open.weixin.qq.com/connect/qrconnect?appid={WX_APPID}&redirect_uri={redir}&response_type=code&scope=snsapi_login&state=dfstats#wechat_redirect"
@@ -810,7 +812,7 @@ pub async fn df_stats_qr_poll(
     qrsig: String,
     ptqrtoken: String,
 ) -> Result<serde_json::Value, String> {
-    let client = df_client().lock().unwrap().clone();
+    let client = df_client();
     let ts = now_ms();
     let url = format!(
         "https://ssl.ptlogin2.qq.com/ptqrlogin?u1={QQ_U1}&ptqrtoken={ptqrtoken}&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-{ts}&js_ver=22072012&js_type=1&login_sig=&pt_uistyle=40&aid={QQ_APPID}&daid={QQ_DAID}&o1v=3&pt_3rd_aid=0&verify_ignore=&pt_estags=2"
@@ -990,7 +992,7 @@ pub async fn df_stats_qr_wx_poll(
     app: AppHandle,
     uuid: String,
 ) -> Result<serde_json::Value, String> {
-    let client = wx_client().lock().unwrap().clone();
+    let client = wx_client();
     let url = format!("https://lp.open.weixin.qq.com/connect/l/qrconnect?uuid={uuid}");
     // 微信 qrconnect 长轮询端点：请求可能长挂不返回（>30s）。
     // 给单次请求 12s 硬超时 + connect 3s，避免后端协程堆积；超时/网络抖动时
@@ -1070,9 +1072,9 @@ pub async fn df_stats_finish_login(
     let method_l = method.to_lowercase();
     // 微信方法必须用微信独立 client（带 qrconnect 会话 cookie）；QQ 用共享 df_client
     let client = if method_l == "wx" || method_l == "wechat" {
-        wx_client().lock().unwrap().clone()
+        wx_client()
     } else {
-        df_client().lock().unwrap().clone()
+        df_client()
     };
     let mut info = serde_json::Map::new();
     let (login_info, api) = if method_l == "wx" || method_l == "wechat" {
@@ -1554,7 +1556,7 @@ async fn fetch_season_list(client: &reqwest::Client) -> serde_json::Value {
 /// 按赛季拉取战报（sid：""=总览，1~11=对应赛季），返回 season.stats
 #[tauri::command]
 pub async fn df_stats_battle_report_season(sid: String, queue: String) -> Result<serde_json::Value, String> {
-    let client = df_client().lock().unwrap().clone();
+    let client = df_client();
     // 先尝试用持久化凭据续期短期会话（tgp_ticket）；失败则视为登录态过期
     let renewed = try_renew_session(&client).await.unwrap_or(false);
     if !renewed {
@@ -1643,7 +1645,7 @@ pub async fn df_stats_battle_detail(
     start_time: String,
     queue: String,
 ) -> Result<serde_json::Value, String> {
-    let client = df_client().lock().unwrap().clone();
+    let client = df_client();
     // 先尝试用持久化凭据续期短期会话（tgp_ticket）；失败则视为登录态过期
     let renewed = try_renew_session(&client).await.unwrap_or(false);
     if !renewed {
@@ -1749,7 +1751,7 @@ fn urlencoding(s: &str) -> String {
 /// 返回 { ok, maps: [{ mapid, total, win, total_value, total_item, kill, assist, death, score, gametime }] }
 #[tauri::command]
 pub async fn df_stats_map_stats(sid: String, queue: String) -> Result<serde_json::Value, String> {
-    let client = df_client().lock().unwrap().clone();
+    let client = df_client();
     // 先尝试用持久化凭据续期短期会话（tgp_ticket）；失败则视为登录态过期
     let renewed = try_renew_session(&client).await.unwrap_or(false);
     if !renewed {

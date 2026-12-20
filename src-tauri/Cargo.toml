@@ -1,6 +1,6 @@
 [package]
 name = "nexbox"
-version = "11.1.0"
+version = "11.2.5"
 description = "NexBox - 为现代玩家打造的游戏工具箱"
 authors = ["MuLiu_SaMa"]
 license = "GPL-3.0"
@@ -64,7 +64,10 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 wmi = "0.14"
 thiserror = "2"
-reqwest = { version = "0.11", features = ["stream", "json", "blocking", "cookies"] }
+# __internal_proxy_sys_no_cache：reqwest 0.11 默认在进程内永久缓存系统代理（SYS_PROXIES），
+# 启动时开着代理、之后关闭代理仍会连向已失效的本地代理端口（连接被拒绝）；
+# 开启该特性后每次新建 Client 重新读取系统代理设置
+reqwest = { version = "0.11", features = ["stream", "json", "blocking", "cookies", "__internal_proxy_sys_no_cache"] }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.24"
 tokio-stream = { version = "0.1", features = ["sync"] }
@@ -211,4 +214,7 @@ windows = { version = "0.58", features = [
     "Win32_Media_MediaFoundation",
     "Win32_Media_Multimedia",
     "Win32_System_Power",
+    # 显示概览：WinRT DisplayMonitor（EDID / 三原色 / 亮度 / 连接器）与 Graphics::DisplayAdapterId
+    "Devices_Display",
+    "Graphics",
 ] }

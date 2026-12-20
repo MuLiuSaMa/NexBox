@@ -148,6 +148,7 @@ export interface NavigationLensFrame {
   selectedContentColor: string;
   activeItem: { x: number; y: number; width: number; height: number };
   switchTrack?: { x: number; y: number; width: number; height: number; restSize: number; color: [number, number, number] };
+  restFill?: [number, number, number, number];
 }
 
 export async function captureNavigationContent(container: HTMLElement, baseColor?: string) {
@@ -282,6 +283,7 @@ uniform float uSwitch;
 uniform vec4 uSwitchTrack;
 uniform vec3 uSwitchColor;
 uniform float uSwitchRestSize;
+uniform vec4 uRestFill;
 
 vec3 backdrop(vec2 point) {
   vec3 ground = mix(vec3(0.98), vec3(0.04), uDark);
@@ -405,7 +407,7 @@ void main() {
   float shine = (0.12 + 0.2 * uLift) * facing * facing
     * (1.0 - smoothstep(0.0, 1.1, inset));
   color = mix(color, vec3(1.0), shine);
-  color = mix(color, mix(vec3(0.95), vec3(0.18), uDark), 0.16 * (1.0 - uLift));
+  color = mix(color, uRestFill.rgb, uRestFill.a * (1.0 - uLift));
   gl_FragColor = vec4(clamp(color, 0.0, 1.0) * coverage, coverage);
 }`;
 
@@ -474,7 +476,7 @@ export function createNavigationLensRenderer(canvas: HTMLCanvasElement) {
   const uniforms = Object.fromEntries(
     ["uTexture", "uContent", "uBox", "uRadius", "uBar", "uBarRadius", "uContentRect", "uHasContent", "uContentOnly",
       "uContentColor", "uSelectedContentColor", "uActiveItem", "uSourceRect", "uTextureSize", "uAdjust", "uHasSource", "uLift", "uVertical", "uDark", "uBlur", "uAntialias",
-      "uSwitch", "uSwitchTrack", "uSwitchColor", "uSwitchRestSize"]
+      "uSwitch", "uSwitchTrack", "uSwitchColor", "uSwitchRestSize", "uRestFill"]
       .map((name) => [name, gl.getUniformLocation(program, name)])
   );
   gl.uniform1i(uniforms.uTexture, 0);
@@ -562,6 +564,8 @@ export function createNavigationLensRenderer(canvas: HTMLCanvasElement) {
       gl.uniform1f(uniforms.uBlur, frame.blur);
       gl.uniform1f(uniforms.uAntialias, Math.max(frame.width, frame.height) / canvas.width);
       gl.uniform1f(uniforms.uSwitch, frame.switchTrack ? 1 : 0);
+      const restFill = frame.restFill ?? [0, 0, 0, 0];
+      gl.uniform4f(uniforms.uRestFill, restFill[0], restFill[1], restFill[2], restFill[3]);
       if (frame.switchTrack) {
         gl.uniform4f(uniforms.uSwitchTrack, frame.switchTrack.x, frame.switchTrack.y,
           frame.switchTrack.width, frame.switchTrack.height);

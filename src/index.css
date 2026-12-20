@@ -467,3 +467,14 @@ html[data-liquid-glass] .chakra-slider__thumb[data-active] {
   backdrop-filter: blur(2px) saturate(1.2) !important;
   -webkit-backdrop-filter: blur(2px) saturate(1.2) !important;
 }
+
+/* ============================================================
+   列表鼠标拖拽滚动中（useDragScroll）
+   全局切换为抓手光标并禁止选中文本，避免拖拽时选中歌名/图片
+   ============================================================ */
+html.drag-scroll-active,
+html.drag-scroll-active * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}

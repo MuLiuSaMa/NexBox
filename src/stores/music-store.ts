@@ -619,15 +619,29 @@ let resumeRefreshInFlight = false;
 let playSongInFlight = false;
 // 无版权/无法播放时的延迟自动跳过定时器：新一次 playSong 必须让它失效，否则会把新歌再跳掉
 let autoSkipTimer: ReturnType<typeof setTimeout> | null = null;
+/** 推送播放/暂停态到桌面歌词窗口；暂停时附带精确停顿位置，停止副窗口的插值漂移 */
+function emitDesktopLyricsPlayback(isPlaying: boolean) {
+  const s = useMusicStore.getState();
+  if (!s.desktopLyricsVisible) return;
+  if (!isPlaying) {
+    emit("desktop-lyrics:time", {
+      currentTime: s.audioRef?.currentTime ?? 0,
+      isPlaying: false,
+    });
+  }
+  emit("desktop-lyrics:state", { isPlaying, playMode: s.playMode, volume: s.volume });
+}
 function onSmtcPlay() {
   pausedAtMs = 0;
   useMusicStore.setState({ isPlaying: true });
   pushSmtc(true);
+  emitDesktopLyricsPlayback(true);
 }
 function onSmtcPause() {
   pausedAtMs = Date.now();
   useMusicStore.setState({ isPlaying: false });
   pushSmtc(true);
+  emitDesktopLyricsPlayback(false);
 }
 function onSmtcLoadedMetadata() {
   pushSmtc(true);
@@ -2308,6 +2322,8 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       // 乐观翻转图标；若引擎其实已经停了不会回发 pause 事件，也不会把界面卡在「播放中」
       set({ isPlaying: false });
       pushSmtc(true);
+      // 引擎可能已停而不回发 pause 事件：直接同步一次桌面歌词，避免副窗口停留在播放态
+      emitDesktopLyricsPlayback(false);
       await invoke("music_pause").catch(() => {});
       return;
     }

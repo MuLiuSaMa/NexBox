@@ -22,11 +22,13 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { useColorValue } from "@/hooks/use-color-value";
 import { useBackground } from "@/contexts/background-context";
+import { useDragScroll } from "@/hooks/use-drag-scroll";
 import { getBorderGlowStyle } from "@/hooks/use-glow-effect";
 
 interface Registration {
@@ -157,12 +159,15 @@ const islandContainerProps = {
   gap: 2,
   w: "max-content",
   maxW: "100%",
+  minW: 0,
   py: 2,
   px: 2,
   borderRadius: "3xl",
   boxShadow: "none",
   border: "1px solid",
+  flexWrap: "nowrap" as const,
   overflowX: "auto" as const,
+  overscrollBehaviorX: "contain" as const,
   sx: hideScrollbar,
 };
 
@@ -186,15 +191,33 @@ export function IslandTabs(props: TabsProps) {
   return <Tabs variant="unstyled" {...props} />;
 }
 
+/** wrap 模式：页签超出时换行成多行，而不是横向滚动 */
+const wrapContainerProps = {
+  w: "100%",
+  maxW: "100%",
+  flexWrap: "wrap" as const,
+  overflowX: "visible" as const,
+};
+
 export function IslandTabList({
   children,
   framed = true,
+  wrap = false,
   ...props
-}: TabListProps & { framed?: boolean }) {
+}: TabListProps & { framed?: boolean; wrap?: boolean }) {
   const styles = useIslandStyle();
   const { register, measure, pill, version } = useIslandBar();
   const { selectedIndex } = useTabsContext();
   const containerRef = useRef<HTMLDivElement>(null);
+  // 页签超出容器宽度时（wrap=false）：滚轮 / 触控板横向滑动 + 按住拖拽滚动（触摸屏走原生滑动）
+  const dragScroll = useDragScroll<HTMLDivElement>(containerRef, !wrap, 6, "x");
+  // Chakra 页签「聚焦即选中」：可滚动时阻止按下默认聚焦，避免按住拖拽页签条时顺带切换页签；
+  // 普通点击仍会正常派发 click 并选中页签。
+  const handleMouseDown = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    if (wrap) return;
+    const el = containerRef.current;
+    if (el && el.scrollWidth > el.clientWidth + 1) e.preventDefault();
+  }, [wrap]);
   const ctx = useMemo(() => ({ register }), [register]);
 
   useLayoutEffect(() => {
@@ -208,6 +231,9 @@ export function IslandTabList({
       <TabList
         ref={containerRef}
         {...islandContainerProps}
+        {...(wrap ? wrapContainerProps : null)}
+        {...dragScroll}
+        onMouseDown={handleMouseDown}
         {...(framed
           ? {
               bg: styles.islandBg,

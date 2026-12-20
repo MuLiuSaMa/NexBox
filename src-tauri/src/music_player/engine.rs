@@ -139,15 +139,31 @@ impl Engine {
 
     fn run(&mut self, rx: Receiver<Cmd>) {
         log::info!("[music-player] 播放线程启动");
+        // 缓冲分片填充期间不睡等命令：还有空间待填就立刻进入下一轮继续填充
+        let mut backfilling = false;
         loop {
-            match rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(cmd) => self.handle(cmd),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+            let mut handled = false;
+            // 先把已排队的控制命令全部消化：耗时操作（建流/网络读取填缓冲）不能推迟暂停/切歌
+            while let Ok(cmd) = rx.try_recv() {
+                self.handle(cmd);
+                handled = true;
+            }
+            if !handled && !backfilling {
+                match rx.recv_timeout(Duration::from_millis(20)) {
+                    Ok(cmd) => {
+                        self.handle(cmd);
+                        while let Ok(cmd) = rx.try_recv() {
+                            self.handle(cmd);
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
             }
 
+            backfilling = false;
             if self.playing && !self.eof {
-                self.pump();
+                backfilling = self.pump();
             }
             if self.playing {
                 self.detect_end();
@@ -377,8 +393,8 @@ impl Engine {
         self.base_ms = from_ms;
         self.last_frames = 0;
         self.idle_ticks = 0;
-        // 先把缓冲填起来，避免输出流刚启动时先吐一小段静音
-        self.pump();
+        // 缓冲填充交给主循环的 pump 分片进行：建流后先返回，让可能已排队的
+        // 暂停/切歌命令先执行，再开始填缓冲，避免暂停后声音仍继续播放
         log::info!("[music-player] 输出就绪，用时 {}ms", t0.elapsed().as_millis());
         Ok(())
     }
@@ -449,14 +465,18 @@ impl Engine {
         }
     }
 
-    /// 解码并尽量填满环形缓冲（低水位 0.25 秒，避免频繁唤醒）
-    fn pump(&mut self) {
+    /// 解码并尽量填满环形缓冲（低水位 0.25 秒，避免频繁唤醒）。
+    /// 每次调用最多补约 0.25 秒音频（分片填充），返回是否仍有空间待填：
+    /// 播放线程每填一小片就回到循环顶处理命令，避免一次填满 2 秒缓冲时
+    /// 暂停/切歌指令被网络读取阻塞，出现「已暂停但声音还在放」。
+    fn pump(&mut self) -> bool {
         if self.producer.is_none() || self.decoder.is_none() || self.converter.is_none() {
-            return;
+            return false;
         }
         let rate = self.out_rate as usize;
         let ch = self.out_channels.max(1);
         let low_water = rate * ch / 4;
+        let mut budget = (rate / 4).max(1);
 
         loop {
             // 先把上一轮没塞进环形缓冲的余量补进去（此前只追加不消费：一旦发生部分写入，
@@ -466,6 +486,7 @@ impl Engine {
                 let n = prod.push_slice(&self.pending);
                 if n > 0 {
                     self.pending.drain(..n);
+                    budget = budget.saturating_sub((n / ch).max(1));
                 }
                 if !self.pending.is_empty() {
                     break;
@@ -478,7 +499,7 @@ impl Engine {
                 }
             }
 
-            if self.eof {
+            if self.eof || budget == 0 {
                 break;
             }
 
@@ -517,6 +538,7 @@ impl Engine {
             if !out.is_empty() {
                 // 频谱取样：直接用即将送去输出的 PCM，与听到的声音一致
                 self.tap.push(&out, ch);
+                budget = budget.saturating_sub((out.len() / ch).max(1));
                 let prod = self.producer.as_mut().unwrap();
                 let n = prod.push_slice(&out);
                 if n < out.len() {
@@ -528,6 +550,14 @@ impl Engine {
                 break;
             }
         }
+
+        if self.eof {
+            return false;
+        }
+        self.producer
+            .as_ref()
+            .map(|prod| ring::free_samples(prod) > low_water)
+            .unwrap_or(false)
     }
 
     /// 播完判定：已 EOF、缓冲空了、帧计数两个 tick 没再前进

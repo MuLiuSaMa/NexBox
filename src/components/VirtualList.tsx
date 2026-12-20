@@ -19,6 +19,7 @@
 
 import { useRef, useState, useLayoutEffect, useEffect, useCallback, memo, type ReactNode } from "react";
 import { Box, VStack, Spinner, Text } from "@chakra-ui/react";
+import { useDragScroll } from "@/hooks/use-drag-scroll";
 
 interface VirtualListProps<T> {
   items: T[];
@@ -47,6 +48,10 @@ interface VirtualListProps<T> {
   hasMore?: boolean;
   /** 距底部多少 px 触发 onEndReached */
   endReachedThreshold?: number;
+  /** 是否允许鼠标按住拖拽滚动（默认开启；含拖拽排序的列表应关闭） */
+  dragScroll?: boolean;
+  /** 主动定位请求：nonce 变化时把 index 滚动到视口中间（「定位当前播放」按钮用） */
+  locateRequest?: { index: number; nonce: number };
 }
 
 const FOOTER_HEIGHT = 44;
@@ -67,12 +72,16 @@ function VirtualListInner<T>({
   onEndReached,
   hasMore = false,
   endReachedThreshold = 400,
+  dragScroll = true,
+  locateRequest,
 }: VirtualListProps<T>) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const dragHandlers = useDragScroll(scrollRef, dragScroll);
   const [scrollTop, setScrollTop] = useState(0);
   const [measuredHeight, setMeasuredHeight] = useState(height ?? 0);
   const lastLoadLenRef = useRef(0);
   const prevResetKeyRef = useRef(resetKey);
+  const lastLocateNonceRef = useRef(locateRequest?.nonce ?? null);
   const rafIdRef = useRef<number | null>(null);
 
   const total = items.length;
@@ -114,6 +123,20 @@ function VirtualListInner<T>({
     // 仅挂载时定位一次，避免打断用户手动滚动
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 主动定位：nonce 变化时把目标项滚动到视口中间（仅由按钮触发，不随 index 变化自动抢滚动）
+  useEffect(() => {
+    const req = locateRequest;
+    if (!req || req.nonce === lastLocateNonceRef.current) return;
+    const el = scrollRef.current;
+    if (!el || req.index < 0 || req.index >= total) return;
+    if (viewportHeight === 0) return; // 等待容器高度测量完成，依赖变化后会重跑
+    lastLocateNonceRef.current = req.nonce;
+    const centered = req.index * itemHeight - viewportHeight / 2 + itemHeight / 2;
+    const target = Math.max(0, Math.min(centered, Math.max(0, totalHeight - viewportHeight)));
+    el.scrollTop = target;
+    setScrollTop(target);
+  }, [locateRequest, total, itemHeight, viewportHeight, totalHeight]);
 
   // 滚动处理：rAF 节流 + 仅在可见区间跨越项边界时才重渲染
   // 播放时主线程更繁忙，减少无效重渲染是滚动保持流畅的关键
@@ -160,13 +183,16 @@ function VirtualListInner<T>({
       overflowX="hidden"
       position="relative"
       onScroll={handleScroll}
+      onPointerDown={dragHandlers.onPointerDown}
+      onClickCapture={dragHandlers.onClickCapture}
       sx={{
         ...scrollbarSx,
         // 列表外层是带 backdrop-filter 的液态玻璃卡片：不提升成独立合成层的话，
         // 每次滚动重绘都会连带重跑背景模糊，表现为滚动掉帧。
         // contain 把布局/绘制影响范围限制在滚动容器内，避免冒泡到玻璃层。
-        willChange: "transform",
+        willChange: "transform, scroll-position",
         contain: "layout paint",
+        overscrollBehavior: "contain",
         WebkitOverflowScrolling: "touch",
       }}
       {...sizeProps}

@@ -1889,6 +1889,9 @@ pub async fn concept_playlist_tracks(
             break;
         }
     }
+    // 与标准版一致：酷狗歌单接口返回的是旧→新顺序，展示时反转为新→旧，
+    // 否则最新添加的歌曲会沉到列表最底部，歌多时要滚很久才能看到。
+    all.reverse();
     let meta = Playlist {
         provider: PROVIDER.into(),
         id: listid,
@@ -1922,20 +1925,10 @@ pub async fn concept_playlist_tracks_paged(
     if listid.is_empty() {
         return Ok(Vec::new());
     }
-    let pagesize = count.clamp(10, 50) as u32;
-    let page_no = (start / pagesize as usize) as u32 + 1;
-    match concept_tracks_raw(&session, &listid, page_no, pagesize).await {
-        Ok((raw, _)) if !raw.is_empty() => Ok(map_concept_tracks(&raw)),
-        Ok(_) | Err(_) => {
-            let mut rank = kugou::get_rank_songs(&session.cookie, &listid, 100)
-                .await
-                .unwrap_or_default();
-            for s in rank.iter_mut() {
-                s.provider = PROVIDER.into();
-            }
-            Ok(rank.into_iter().skip(start).take(count).collect())
-        }
-    }
+    // 分页区间必须基于「反转后的全量顺序」切取：各页单独反转会得到错误的先后关系。
+    // concept_playlist_tracks 本身已含排行榜回退与顺序反转，这里直接复用其结果。
+    let (_meta, songs) = concept_playlist_tracks(app, playlist_id).await?;
+    Ok(songs.into_iter().skip(start).take(count).collect())
 }
 
 fn pick_concept_favorite_list(lists: &[Value]) -> Option<Value> {

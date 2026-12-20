@@ -30,6 +30,7 @@ const PAGE_PARENT: Record<string, string> = {
   "/autoclicker": "/builtin-tools",
   "/speedtest": "/builtin-tools",
   "/runtime-repair": "/builtin-tools",
+  "/dotnet-completion": "/builtin-tools",
   "/vtx-virtualization": "/builtin-tools",
   "/hidden-features": "/builtin-tools",
   "/context-menu": "/builtin-tools",

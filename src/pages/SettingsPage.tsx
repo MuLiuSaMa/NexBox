@@ -41,6 +41,7 @@ import {
   LuRotateCcw,
   LuSlidersHorizontal,
   LuGithub,
+  LuHistory,
 } from "react-icons/lu";
 import { RiBilibiliFill, RiTiktokFill, RiGithubFill } from "react-icons/ri";
 import { useState, useRef, useEffect, useMemo, useCallback, memo, type ReactNode } from "react";
@@ -53,7 +54,7 @@ import { useFont } from "@/contexts/font-context";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
 import { PRESET_COLORS, hexToRgba } from "@/lib/color-utils";
 import { CustomColorPicker } from "@/components/special/custom-color-picker";
-import { fetchReleaseByTag, type ReleaseInfo } from "@/lib/update-checker";
+import { AllChangelogModal } from "@/components/ui/all-changelog-modal";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
 import { LiquidGlassMenuItem } from "@/components/special/liquid-glass-menu-item";
@@ -3191,13 +3192,10 @@ function AboutSettings() {
   const graphicLogoSrc = cm("/logo/NBB.webp", "/logo/NBW.webp");
   const textLogoSrc = cm("/logo/CNBB.webp", "/logo/CNBW.webp");
   const teamLogoSrc = "/logo/team.png";
-  const changelogScrollColor = getActiveColor();
   // 卡片图标底色（浅色/深色适配）
   const iconBg = cm("#f1f2f4", "#262626");
 
-  const currentVersion = "11.1.0";
-  const [currentRelease, setCurrentRelease] = useState<ReleaseInfo | null>(null);
-  const [isLoadingChangelog, setIsLoadingChangelog] = useState(true);
+  const currentVersion = "11.2.5";
 
   // 特别鸣谢（后端从 gitee thanks.json 实时获取，含内置兜底）
   const [thanksItems, setThanksItems] = useState<ThanksItem[]>([]);
@@ -3225,6 +3223,12 @@ function AboutSettings() {
 
   // QQ 群弹窗：卡片点击弹出完整群列表（与主页一致）
   const { isOpen: isQqModalOpen, onOpen: onQqModalOpen, onClose: onQqModalClose } = useDisclosure();
+  // 所有版本更新日志弹窗
+  const {
+    isOpen: isChangelogModalOpen,
+    onOpen: onChangelogModalOpen,
+    onClose: onChangelogModalClose,
+  } = useDisclosure();
   // 官方 QQ 群（卡片副标题展示第一个群，弹窗内部自行拉取全量）
   const { groups: qqGroups } = useQQGroups();
 
@@ -3237,28 +3241,6 @@ function AboutSettings() {
     handleCheckUpdate,
     openModal,
   } = useUpdate();
-
-  useEffect(() => {
-    const fetchCurrentRelease = async () => {
-      try {
-        setIsLoadingChangelog(true);
-        const release = await fetchReleaseByTag(`v${currentVersion}`);
-        if (release) {
-          setCurrentRelease(release);
-        } else {
-          // 尝试不带 v 前缀
-          const releaseWithoutV = await fetchReleaseByTag(currentVersion);
-          setCurrentRelease(releaseWithoutV);
-        }
-      } catch (error) {
-        console.error("Failed to fetch current release:", error);
-      } finally {
-        setIsLoadingChangelog(false);
-      }
-    };
-
-    fetchCurrentRelease();
-  }, []);
 
   const handleOpenLink = async (url: string) => {
     console.log("[AboutSettings] handleOpenLink:", url);
@@ -3671,39 +3653,53 @@ function AboutSettings() {
 
       <QqGroupModal isOpen={isQqModalOpen} onClose={onQqModalClose} />
 
-      <LiquidGlassCard p={6} boxShadow="sm" mb={6}>
-        <Text fontSize="lg" fontWeight="bold" mb={4} color={titleColor}>
-          {t("settings.aboutSettings.changelogTitle")}
-        </Text>
-        {isLoadingChangelog ? (
-          <Box p={4} textAlign="center">
-            <Text color={subLabelColor}>{t("settings.aboutSettings.loadingChangelog")}</Text>
-          </Box>
-        ) : currentRelease && currentRelease.body ? (
+      {/* 所有版本更新日志：点击打开弹窗 */}
+      <LiquidGlassCard
+        className="no-bounce"
+        role="group"
+        p={5}
+        mb={6}
+        cursor="pointer"
+        onClick={onChangelogModalOpen}
+        tabIndex={0}
+        transition="border-color 0.2s"
+        _hover={{ borderColor: getActiveColor() }}
+        _focusVisible={{
+          boxShadow: `0 0 0 2px ${getActiveColor()}`,
+          outline: "none",
+        }}
+      >
+        <HStack spacing={4}>
           <Box
-            maxH="300px"
-            overflowY="auto"
-            sx={{
-              scrollbarGutter: "stable",
-              "&::-webkit-scrollbar": { width: "4px" },
-              "&::-webkit-scrollbar-track": { background: "transparent" },
-              "&::-webkit-scrollbar-thumb": {
-                background: `${changelogScrollColor}88`,
-                borderRadius: "2px",
-              },
-              "&::-webkit-scrollbar-thumb:hover": { background: changelogScrollColor },
-            }}
+            w="42px"
+            h="42px"
+            borderRadius="lg"
+            bg={iconBg}
+            display="flex"
+            alignItems="center"
+            justifyContent="center"
+            flexShrink={0}
           >
-            <Text color={labelColor} fontSize="sm" whiteSpace="pre-wrap">
-              {currentRelease.body}
+            <LuHistory size={20} color={cm("#1a202c", "#ffffff")} />
+          </Box>
+          <VStack spacing={1} align="start" flex={1}>
+            <Text fontSize="md" fontWeight="bold" color={labelColor} noOfLines={1}>
+              {t("settings.aboutSettings.allChangelogTitle")}
             </Text>
+            <Text fontSize="sm" color={subLabelColor} noOfLines={1}>
+              {t("settings.aboutSettings.allChangelogSubtitle")}
+            </Text>
+          </VStack>
+          <Box color={cm("gray.400", "#6b7280")} _groupHover={{ color: getActiveColor() }}>
+            <Text fontSize="xl" lineHeight="1">›</Text>
           </Box>
-        ) : (
-          <Box p={4} textAlign="center">
-            <Text color={subLabelColor}>{t("settings.aboutSettings.noChangelog")}</Text>
-          </Box>
-        )}
+        </HStack>
       </LiquidGlassCard>
+
+      <AllChangelogModal
+        isOpen={isChangelogModalOpen}
+        onClose={onChangelogModalClose}
+      />
 
       {/* 特别鸣谢（远程 gitee thanks.json 实时获取，含内置兜底）
           商店版隐藏：这些第三方工具/开源项目卡片指向站外获取软件，触发 Store 10.1.5 Software Distribution */}

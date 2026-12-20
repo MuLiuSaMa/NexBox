@@ -53,6 +53,7 @@ import {
   Image as ImageIcon,
   AlertCircle,
   History,
+  LocateFixed,
 } from "lucide-react";
 import { PageBackButton } from "@/components/special/page-back-button";
 import { useMusicStore, coverProxyUrl, stopTimeSync } from "@/stores/music-store";
@@ -79,6 +80,7 @@ import { isOverlayOpen } from "@/hooks/use-esc-back";
 import { motion, AnimatePresence, type Variants } from "framer-motion";
 
 import { useColorValue } from "@/hooks/use-color-value";
+import { useDragScroll } from "@/hooks/use-drag-scroll";
 
 const EXPAND_ENTER_TRANSITION = "260ms cubic-bezier(0.22, 1, 0.36, 1)";
 const EXPAND_EXIT_TRANSITION = "180ms cubic-bezier(0.4, 0, 1, 1)";
@@ -2530,6 +2532,8 @@ const SongRow = memo(function SongRow({
         src={coverProxyUrl(song.cover, proxyPort)}
         alt=""
         loading="lazy"
+        decoding="async"
+        draggable={false}
         w="40px"
         h="40px"
         borderRadius="md"
@@ -2834,6 +2838,8 @@ const HistorySongRow = memo(function HistorySongRow({
         src={coverProxyUrl(song.cover, proxyPort)}
         alt=""
         loading="lazy"
+        decoding="async"
+        draggable={false}
         w="40px"
         h="40px"
         borderRadius="md"
@@ -3148,6 +3154,7 @@ const PlayQueueDrawer = memo(function PlayQueueDrawer({
                 scrollbarSx={scrollbarSx}
                 emptyText="播放队列为空，点击歌曲或「播放全部」添加"
                 renderItem={renderQueueRow}
+                dragScroll={false}
               />
             </SortableContext>
           </DndContext>
@@ -3795,6 +3802,9 @@ export default function MusicPage() {
   const storeActions = storeActionsRef.current;
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  // 左侧「我的歌单」列表支持鼠标按住拖拽滚动
+  const playlistsScrollRef = useRef<HTMLDivElement | null>(null);
+  const playlistsDragHandlers = useDragScroll(playlistsScrollRef);
   const [viewMode, setViewMode] = useState<"main" | "unifiedSearch" | "fullArtistList" | "artistDetail">("main");
   const [searchInput, setSearchInput] = useState("");
   const [searchTab, setSearchTab] = useState<"songs" | "playlists" | "artists">("songs");
@@ -3803,6 +3813,9 @@ export default function MusicPage() {
   const [rightPanelView, setRightPanelView] = useState<"recommendations" | "tracks" | "daily">("recommendations");
   // 左侧「我的歌单」曲目视图的歌单内搜索关键词（空 = 不筛选）
   const [playlistKeyword, setPlaylistKeyword] = useState("");
+  // 「定位当前播放」点击计数：每次点击 +1，驱动 VirtualList 滚动到当前曲目
+  const [leftLocateNonce, setLeftLocateNonce] = useState(0);
+  const [rightLocateNonce, setRightLocateNonce] = useState(0);
   const [expandedPlayer, setExpandedPlayer] = useState(false);
   const [artistTab, setArtistTab] = useState<"songs" | "albums" | "mvs" | "info">("songs");
   const [expandedAlbum, setExpandedAlbum] = useState<Album | null>(null);
@@ -4399,9 +4412,11 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
   }, []);
 
   // ── 渲染歌曲行 ──
-  // queue 可选：传入时点击该行会把整个列表作为播放队列（整体进队，而不是只播单曲）；
-  // 不传则走默认单曲播放（onPlay）
-  const renderSongRow = useCallback((song: Song, index: number, queue?: Song[]) => (
+  // onPlayRow 可选：传入稳定引用时点击该行会把整个列表作为播放队列（整体进队，而不是只播单曲）；
+  // 不传则走默认单曲播放（onPlay）。
+  // 注意：不要在 renderSongRow 里现场创建箭头函数，否则滚动时每行拿到新 onPlay，
+  // SongRow 的 memo 全部失效，整屏重渲染会导致滚动明显掉帧。
+  const renderSongRow = useCallback((song: Song, index: number, onPlayRow?: (song: Song) => void) => (
     <SongRow
       key={`${song.provider}-${song.id}-${index}`}
       song={song}
@@ -4418,7 +4433,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
       textColor={textColor}
       subTextColor={subTextColor}
       liquidGlassEnabled={liquidGlassEnabled}
-      onPlay={queue ? (s) => { void useMusicStore.getState().playSong(s, queue); } : onPlay}
+      onPlay={onPlayRow ?? onPlay}
       onAddToQueue={onAddToQueue}
       onTogglePlay={onTogglePlay}
       onToggleLike={onToggleLike}
@@ -4426,15 +4441,23 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
     />
   ), [currentSong, isPlaying, likedSongIds, loginInfo, proxyPort, activeColor, hoverBg, itemHoverBg, itemActiveBg, textColor, subTextColor, liquidGlassEnabled, onPlay, onAddToQueue, onTogglePlay, onToggleLike, handleArtistClick]);
 
+  // 列表整表播放回调：稳定引用，保证滚动时行组件 memo 生效
+  const playFromArtistSongs = useCallback((s: Song) => {
+    void useMusicStore.getState().playSong(s, artistSongs);
+  }, [artistSongs]);
+  const playFromAlbumDetail = useCallback((s: Song) => {
+    void useMusicStore.getState().playSong(s, albumDetailSongs);
+  }, [albumDetailSongs]);
+
   // VirtualList renderItem 回调（useCallback 稳定引用，避免 VirtualList memo 失效）
   // 点某一首时把整张列表作为播放队列
   const renderArtistSongItem = useCallback(
-    (song: Song, i: number) => renderSongRow(song, i, artistSongs),
-    [renderSongRow, artistSongs]
+    (song: Song, i: number) => renderSongRow(song, i, playFromArtistSongs),
+    [renderSongRow, playFromArtistSongs]
   );
   const renderAlbumSongItem = useCallback(
-    (song: Song, i: number) => renderSongRow(song, i, albumDetailSongs),
-    [renderSongRow, albumDetailSongs]
+    (song: Song, i: number) => renderSongRow(song, i, playFromAlbumDetail),
+    [renderSongRow, playFromAlbumDetail]
   );
 
   // 左侧「我的歌单」曲目：歌单内搜索。输入关键词时先把歌单全部曲目拉齐，再按歌名/歌手筛选（忽略大小写）
@@ -4445,6 +4468,38 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
       (s) => s.name.toLowerCase().includes(kw) || (s.artist || "").toLowerCase().includes(kw)
     );
   }, [playlistKeyword, leftPlaylistTracks]);
+
+  // 「定位当前播放」：当前播放歌曲在歌单内时才显示按钮；按 id 匹配，与行内正在播放高亮保持一致
+  const leftCurrentIndex = useMemo(() => {
+    if (!currentSong) return -1;
+    return displayedLeftTracks.findIndex((s) => s.id === currentSong.id);
+  }, [currentSong, displayedLeftTracks]);
+  const rightCurrentIndex = useMemo(() => {
+    if (!currentSong) return -1;
+    return rightPlaylistTracks.findIndex((s) => s.id === currentSong.id);
+  }, [currentSong, rightPlaylistTracks]);
+  const leftLocateRequest = useMemo(
+    () => ({ index: leftCurrentIndex, nonce: leftLocateNonce }),
+    [leftCurrentIndex, leftLocateNonce]
+  );
+  const rightLocateRequest = useMemo(
+    () => ({ index: rightCurrentIndex, nonce: rightLocateNonce }),
+    [rightCurrentIndex, rightLocateNonce]
+  );
+
+  // 其余列表的整表播放回调（稳定引用，保证滚动时行组件 memo 生效）
+  const playFromDisplayedLeft = useCallback((s: Song) => {
+    void useMusicStore.getState().playSong(s, displayedLeftTracks);
+  }, [displayedLeftTracks]);
+  const playFromRightPlaylist = useCallback((s: Song) => {
+    void useMusicStore.getState().playSong(s, rightPlaylistTracks);
+  }, [rightPlaylistTracks]);
+  const playFromRecommendSongs = useCallback((s: Song) => {
+    void useMusicStore.getState().playSong(s, recommendSongs);
+  }, [recommendSongs]);
+  const playFromSearchExpanded = useCallback((s: Song) => {
+    void useMusicStore.getState().playSong(s, searchExpandedTracks);
+  }, [searchExpandedTracks]);
 
   // 歌单内搜索框输入：更新关键词；若非空且歌单未加载完，则触发一次性加载全部剩余曲目
   const handlePlaylistSearchChange = useCallback((value: string) => {
@@ -4460,23 +4515,23 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
   }, [storeActions]);
 
   const renderFilteredLeftTrackItem = useCallback(
-    (song: Song, i: number) => renderSongRow(song, i, displayedLeftTracks),
-    [renderSongRow, displayedLeftTracks]
+    (song: Song, i: number) => renderSongRow(song, i, playFromDisplayedLeft),
+    [renderSongRow, playFromDisplayedLeft]
   );
 
   const searchingPlaylist = playlistKeyword.trim() !== "";
   // 左侧歌单点击单曲：把当前歌单（含筛选结果）整体作为播放队列
   const renderLeftTrackItem = useCallback(
-    (song: Song, i: number) => renderSongRow(song, i, displayedLeftTracks),
-    [renderSongRow, displayedLeftTracks]
+    (song: Song, i: number) => renderSongRow(song, i, playFromDisplayedLeft),
+    [renderSongRow, playFromDisplayedLeft]
   );
   const renderRightTrackItem = useCallback(
-    (song: Song, i: number) => renderSongRow(song, i, rightPlaylistTracks),
-    [renderSongRow, rightPlaylistTracks]
+    (song: Song, i: number) => renderSongRow(song, i, playFromRightPlaylist),
+    [renderSongRow, playFromRightPlaylist]
   );
   const renderDailyTrackItem = useCallback(
-    (song: Song, i: number) => renderSongRow(song, i, recommendSongs),
-    [renderSongRow, recommendSongs]
+    (song: Song, i: number) => renderSongRow(song, i, playFromRecommendSongs),
+    [renderSongRow, playFromRecommendSongs]
   );
 
   // 本地导入歌曲行渲染
@@ -5308,7 +5363,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
             ) : searchExpandedTracks.length > 0 ? (
               <Box flex={1} overflowY="scroll" sx={memoScrollbarSx}>
                 <VStack spacing={1} align="stretch">
-                  {searchExpandedTracks.map((song, i) => renderSongRow(song, i, searchExpandedTracks))}
+                  {searchExpandedTracks.map((song, i) => renderSongRow(song, i, playFromSearchExpanded))}
                 </VStack>
               </Box>
             ) : (
@@ -5770,6 +5825,19 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
                   ({displayedLeftTracks.length} 首)
                 </Text>
                 <Box flex={1} />
+                {leftCurrentIndex >= 0 && (
+                  <Tooltip label="定位当前播放">
+                    <IconButton
+                      aria-label="定位当前播放"
+                      icon={<LocateFixed size={15} />}
+                      size="sm"
+                      data-corner="round"
+                      variant="ghost"
+                      onClick={() => setLeftLocateNonce((n) => n + 1)}
+                      sx={{ color: activeColor, _hover: { bg: hoverBg } }}
+                    />
+                  </Tooltip>
+                )}
                 <Button
                   size="xs"
                   data-corner="round"
@@ -5836,6 +5904,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
                 scrollbarSx={memoScrollbarSx}
                 onEndReached={searchingPlaylist ? () => {} : () => storeActions.loadMoreLeftPlaylistTracks()}
                 hasMore={searchingPlaylist ? false : (leftPlaylistMeta?.track_count ?? 0) > leftPlaylistTracks.length}
+                locateRequest={leftLocateRequest}
               />
             </>
           ) : leftPanelView === "local" ? (
@@ -6150,7 +6219,13 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
                   <Text fontSize="sm" fontWeight="bold" color={textColor} mb={2} flexShrink={0}>
                     我的歌单
                   </Text>
-                  <Box flex={1} overflowY="auto" sx={memoScrollbarSx}>
+                  <Box
+                    ref={playlistsScrollRef}
+                    flex={1}
+                    overflowY="auto"
+                    sx={memoScrollbarSx}
+                    {...playlistsDragHandlers}
+                  >
                     {loadingPlaylists ? (
                       <VStack py={6}><Spinner size="sm" sx={{ color: activeColor }} /></VStack>
                     ) : userPlaylists.length > 0 ? (
@@ -6275,6 +6350,19 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
                     ({rightPlaylistTracks.length} 首)
                   </Text>
                   <Box flex={1} />
+                  {rightCurrentIndex >= 0 && (
+                    <Tooltip label="定位当前播放">
+                      <IconButton
+                        aria-label="定位当前播放"
+                        icon={<LocateFixed size={15} />}
+                        size="sm"
+                        data-corner="round"
+                        variant="ghost"
+                        onClick={() => setRightLocateNonce((n) => n + 1)}
+                        sx={{ color: activeColor, _hover: { bg: hoverBg } }}
+                      />
+                    </Tooltip>
+                  )}
                   <Button
                     size="xs"
                     data-corner="round"
@@ -6302,6 +6390,7 @@ const chartIsGrid = playbackSource === "kugou" || playbackSource === "kugou_conc
                   scrollbarSx={memoScrollbarSx}
                   onEndReached={() => storeActions.loadMoreRightPlaylistTracks()}
                   hasMore={(rightPlaylistMeta?.track_count ?? 0) > rightPlaylistTracks.length}
+                  locateRequest={rightLocateRequest}
                 />
               </>
             ) : playbackSource === "qishui" ? (

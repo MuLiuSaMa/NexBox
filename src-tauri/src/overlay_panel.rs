@@ -817,6 +817,7 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
 
                 // 主板温度 (SuperIO 芯片上报，少数主板直接挂在 Motherboard 节点；跳过未接探头的 0 值)
                 // 具名传感器优先；LHML 未识别出温度来源时统一命名为 Temperature #N，此时取 #1
+                // 不使用 ACPI 热区：其语义因机型而异（可能是进风口/环境热区），不能当主板温度
                 let motherboard_temp = extract_sensor(
                     &response.sensors,
                     "Temperature",
@@ -833,16 +834,6 @@ let fps_01low = crate::game_fps::get_cached_01low_fps();
                                 && s.name == "Temperature #1"
                                 && s.value > 0.0
                         }).map(|s| (s.value, s.name.clone()))
-                    })
-                    .or_else(|| {
-                        extract_sensor(
-                            &response.sensors,
-                            "Temperature",
-                            "Motherboard",
-                            Some("ACPI Thermal Zone"),
-                            &["Thermal Zone Temperature"],
-                            true,
-                        )
                     })
                     .map(|(v, _)| v);
 

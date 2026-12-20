@@ -51,6 +51,7 @@ import {
 } from "lucide-react";
 import type { ComponentType } from "react";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
+import { DotnetLogo } from "@/components/dotnet-logo";
 
 export type SearchCategory = "page" | "builtin-tool" | "optimization" | "thirdparty-tool";
 
@@ -401,6 +402,14 @@ export const searchIndex: SearchItem[] = [
     icon: Braces,
     category: "builtin-tool",
     keywords: ["运行库", "运行库修复", "运行库补全", "vc++", "vc", "redist", "visual c++", "directx", "dx", ".net", "net framework", "runtime", "修复", "缺失", "库"],
+  },
+  {
+    id: "dotnet-completion",
+    nameKey: "sidebar.dotnetCompletion",
+    path: "/dotnet-completion",
+    icon: DotnetLogo,
+    category: "builtin-tool",
+    keywords: [".net", "dotnet", "dotnet runtime", ".net runtime", ".net sdk", "sdk", "asp.net", "aspnetcore", "windows desktop runtime", "net framework", "运行时", "环境补全", "补全", "安装", "runtime", "framework", "缺失"],
   },
   {
     id: "vtx-virtualization",

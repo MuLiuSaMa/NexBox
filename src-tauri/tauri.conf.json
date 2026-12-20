@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "新境盒",
   "mainBinaryName": "nexbox",
-  "version": "11.1.0",
+  "version": "11.2.5",
   "identifier": "NexBox",
   "build": {
     "frontendDist": "../dist",

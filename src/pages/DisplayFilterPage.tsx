@@ -497,6 +497,8 @@ export default function DisplayFilterPage() {
   const [inputVersion, setInputVersion] = useState(0);
   /** 拖动滑块时递增，用于触发实时预览重算（editValuesRef 是 ref，不会自己触发渲染） */
   const [liveVersion, setLiveVersion] = useState(0);
+  /** 拖动滑块时按帧合并预览更新：高回报率指针一帧内触发多次 onChange 也只渲染一次 */
+  const bumpLive = useMemo(() => rafThrottle(() => setLiveVersion((x) => x + 1)), []);
   const [manualPresetChange, setManualPresetChange] = useState(false);
   const [iccPresets, setIccPresets] = useState<IccPresetInfo[]>([]);
   const [activeIccId, setActiveIccId] = useState<string | null>(null);
@@ -531,6 +533,11 @@ export default function DisplayFilterPage() {
   const [splitPosition, setSplitPosition] = useState(50);
   const previewContainerRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
+  // 分割条拖动时直接改这三个元素的样式，避免每帧整页重渲染
+  const filteredLayerRef = useRef<HTMLDivElement>(null);
+  const dividerRef = useRef<HTMLDivElement>(null);
+  const splitHandleRef = useRef<HTMLDivElement>(null);
+  const splitPctRef = useRef(50);
   
   // 预览图片切换
   const previewImages = ["/icc-preview.jpg", "/lhdbsn.webp", "/BKSSW.jpg", "/htjdsn.webp"];
@@ -1228,25 +1235,28 @@ export default function DisplayFilterPage() {
     setInputVersion((v) => v + 1);
     setLiveVersion((v) => v + 1);
     setHasChanges(true);
-    // 屏幕一并恢复默认效果（不只是数值）：开关开启时立即用默认参数落屏
-    applyCustomLive();
+    // 屏幕一并恢复默认效果（不只是数值）：开关开启时立即用默认参数落屏并落盘
+    void applyCustomLive(true);
   };
 
   /** 自定义调节实时落屏（不落盘）：开关开启时，拖动滑块过程中直接写屏（同「拇指调试」）。
    *  latest-wins 串行化：同一时刻至多一个 invoke 在飞，期间产生的最新值在完成后补发；
-   *  值未变化时跳过；松手时兜底调用一次，保证最终值一定落屏。 */
+   *  值未变化时跳过；松手时以 persist=true 兜底调用一次，保证最终值落盘。
+   *  拖动过程 persist=false 跳过磁盘写入（save_all_filter_states 每次都要重读写整个设置文件，是卡顿主因）。 */
   const isActiveRef = useRef(settings.is_active);
   isActiveRef.current = settings.is_active;
   const liveApplyBusyRef = useRef(false);
   const liveApplyPendingRef = useRef(false);
+  const liveApplyPendingPersistRef = useRef(false);
   const liveApplyLastKeyRef = useRef("");
-  const applyCustomLive = async () => {
+  const applyCustomLive = async (persist = false) => {
     if (!isActiveRef.current) return; // 滤镜未开启时不写屏（仅前端预览，同参考实现）
     const e = editValuesRef.current;
     const key = `${e.temperature}|${e.brightness}|${e.contrast}|${e.saturation}|${e.r_gamma}|${e.g_gamma}|${e.b_gamma}|${e.shadow ?? 0}`;
-    if (key === liveApplyLastKeyRef.current) return; // 值没变，无需重复写屏
+    if (!persist && key === liveApplyLastKeyRef.current) return; // 值没变，无需重复写屏
     if (liveApplyBusyRef.current) {
       liveApplyPendingRef.current = true; // 上一次还在飞：标记待补发，取最新值
+      if (persist) liveApplyPendingPersistRef.current = true;
       return;
     }
     liveApplyBusyRef.current = true;
@@ -1264,18 +1274,26 @@ export default function DisplayFilterPage() {
         gGamma: Math.max(0.5, Math.min(2.0, e.g_gamma)),
         bGamma: Math.max(0.5, Math.min(2.0, e.b_gamma)),
         shadow: Math.max(-100, Math.min(100, e.shadow ?? 0)),
+        persist,
       });
-      if (result?.settings) setSettings(result.settings as FilterSettings);
+      // 拖动过程中不写回 settings（会触发整页额外重渲染）；松手落盘时同步一次
+      if (persist && result?.settings) setSettings(result.settings as FilterSettings);
     } catch (error) {
       liveApplyLastKeyRef.current = ""; // 失败后允许重试
       console.error("Failed to apply custom live:", error);
     } finally {
       liveApplyBusyRef.current = false;
       if (liveApplyPendingRef.current) {
+        const nextPersist = liveApplyPendingPersistRef.current;
         liveApplyPendingRef.current = false;
-        void applyCustomLive(); // 补发拖动期间产生的最新值
+        liveApplyPendingPersistRef.current = false;
+        void applyCustomLive(nextPersist); // 补发拖动期间产生的最新值
       }
     }
+  };
+  /** 松手落盘：强制持久化一次（即便数值与最后一次实时写屏相同） */
+  const commitCustomLive = () => {
+    void applyCustomLive(true);
   };
 
   const saveCurrentAsPreset = async () => {
@@ -1746,6 +1764,14 @@ export default function DisplayFilterPage() {
     } as React.CSSProperties;
   }, [previewSettings]);
 
+  // 分割条位置：拖动中只改 DOM 样式（rAF 合并），松手再同步回 React 状态
+  const applySplitVisual = useCallback((pct: number) => {
+    splitPctRef.current = pct;
+    if (filteredLayerRef.current) filteredLayerRef.current.style.clipPath = `inset(0 0 0 ${pct}%)`;
+    if (dividerRef.current) dividerRef.current.style.left = `${pct}%`;
+    if (splitHandleRef.current) splitHandleRef.current.style.left = `${pct}%`;
+  }, []);
+
   // 拖拽分割线
   const handleSplitMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -1758,7 +1784,7 @@ export default function DisplayFilterPage() {
       const rect = previewContainerRef.current.getBoundingClientRect();
       const x = ev.clientX - rect.left;
       const pct = Math.max(5, Math.min(95, (x / rect.width) * 100));
-      setSplitPosition(pct);
+      applySplitVisual(pct);
     });
 
     const handleMouseUp = () => {
@@ -1766,36 +1792,39 @@ export default function DisplayFilterPage() {
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
       handleMouseMove.cancel();
+      setSplitPosition(splitPctRef.current);
       document.removeEventListener("mousemove", handleMouseMove);
       document.removeEventListener("mouseup", handleMouseUp);
     };
 
     document.addEventListener("mousemove", handleMouseMove);
     document.addEventListener("mouseup", handleMouseUp);
-  }, []);
+  }, [applySplitVisual]);
 
   // 触摸拖拽
   const handleSplitTouchStart = useCallback((e: React.TouchEvent) => {
     e.preventDefault();
     isDraggingRef.current = true;
 
-    const handleTouchMove = (ev: TouchEvent) => {
+    const handleTouchMove = rafThrottle((ev: TouchEvent) => {
       if (!isDraggingRef.current || !previewContainerRef.current) return;
       const rect = previewContainerRef.current.getBoundingClientRect();
       const x = ev.touches[0].clientX - rect.left;
       const pct = Math.max(5, Math.min(95, (x / rect.width) * 100));
-      setSplitPosition(pct);
-    };
+      applySplitVisual(pct);
+    });
 
     const handleTouchEnd = () => {
       isDraggingRef.current = false;
+      handleTouchMove.cancel();
+      setSplitPosition(splitPctRef.current);
       document.removeEventListener("touchmove", handleTouchMove);
       document.removeEventListener("touchend", handleTouchEnd);
     };
 
     document.addEventListener("touchmove", handleTouchMove, { passive: false });
     document.addEventListener("touchend", handleTouchEnd);
-  }, []);
+  }, [applySplitVisual]);
 
   const currentModeParams = modeParams[settings.mode] || modeParams[0];
 
@@ -2305,7 +2334,7 @@ export default function DisplayFilterPage() {
               step={step}
               value={value}
               focusThumbOnChange={false}
-              onChange={(v) => { onChange(v); onCommit?.(v); }}
+              onChange={(v) => onChange(v)}
               onChangeEnd={(v) => onCommit?.(v)}
             >
               <SliderTrack bg={sliderBg} h="4px" borderRadius="full" data-corner="round">
@@ -2801,40 +2830,40 @@ export default function DisplayFilterPage() {
                     value={editValuesRef.current.temperature}
                     min={1000} max={10000} step={100}
                     unit=" K"
-                    onChange={(v) => { editValuesRef.current.temperature = v; setHasChanges(true); setLiveVersion((x) => x + 1); }}
-                    onCommit={applyCustomLive}
+                    onChange={(v) => { editValuesRef.current.temperature = v; setHasChanges(true); bumpLive(); void applyCustomLive(); }}
+                    onCommit={commitCustomLive}
                   />
                   <PresetSlider
                     label={t("displayFilter.brightness")}
                     value={editValuesRef.current.brightness}
                     min={50} max={150} step={1}
                     unit="%"
-                    onChange={(v) => { editValuesRef.current.brightness = v; setHasChanges(true); setLiveVersion((x) => x + 1); }}
-                    onCommit={applyCustomLive}
+                    onChange={(v) => { editValuesRef.current.brightness = v; setHasChanges(true); bumpLive(); void applyCustomLive(); }}
+                    onCommit={commitCustomLive}
                   />
                   <PresetSlider
                     label={t("displayFilter.contrast")}
                     value={editValuesRef.current.contrast}
                     min={50} max={150} step={1}
                     unit="%"
-                    onChange={(v) => { editValuesRef.current.contrast = v; setHasChanges(true); setLiveVersion((x) => x + 1); }}
-                    onCommit={applyCustomLive}
+                    onChange={(v) => { editValuesRef.current.contrast = v; setHasChanges(true); bumpLive(); void applyCustomLive(); }}
+                    onCommit={commitCustomLive}
                   />
                   <PresetSlider
                     label={t("displayFilter.saturation")}
                     value={editValuesRef.current.saturation}
                     min={50} max={150} step={1}
                     unit="%"
-                    onChange={(v) => { editValuesRef.current.saturation = v; setHasChanges(true); setLiveVersion((x) => x + 1); }}
-                    onCommit={applyCustomLive}
+                    onChange={(v) => { editValuesRef.current.saturation = v; setHasChanges(true); bumpLive(); void applyCustomLive(); }}
+                    onCommit={commitCustomLive}
                   />
                   <PresetSlider
                     label={t("displayFilter.shadowBoost")}
                     value={editValuesRef.current.shadow ?? 0}
                     min={-100} max={100} step={1}
                     unit=""
-                    onChange={(v) => { editValuesRef.current.shadow = v; setHasChanges(true); setLiveVersion((x) => x + 1); }}
-                    onCommit={applyCustomLive}
+                    onChange={(v) => { editValuesRef.current.shadow = v; setHasChanges(true); bumpLive(); void applyCustomLive(); }}
+                    onCommit={commitCustomLive}
                   />
                 </VStack>
 
@@ -2847,24 +2876,24 @@ export default function DisplayFilterPage() {
                     value={editValuesRef.current.r_gamma}
                     min={0.5} max={2.0} step={0.01}
                     decimals={2}
-                    onChange={(v) => { editValuesRef.current.r_gamma = v; setHasChanges(true); setLiveVersion((x) => x + 1); }}
-                    onCommit={applyCustomLive}
+                    onChange={(v) => { editValuesRef.current.r_gamma = v; setHasChanges(true); bumpLive(); void applyCustomLive(); }}
+                    onCommit={commitCustomLive}
                   />
                   <PresetSlider
                     label={t("displayFilter.gGamma")}
                     value={editValuesRef.current.g_gamma}
                     min={0.5} max={2.0} step={0.01}
                     decimals={2}
-                    onChange={(v) => { editValuesRef.current.g_gamma = v; setHasChanges(true); setLiveVersion((x) => x + 1); }}
-                    onCommit={applyCustomLive}
+                    onChange={(v) => { editValuesRef.current.g_gamma = v; setHasChanges(true); bumpLive(); void applyCustomLive(); }}
+                    onCommit={commitCustomLive}
                   />
                   <PresetSlider
                     label={t("displayFilter.bGamma")}
                     value={editValuesRef.current.b_gamma}
                     min={0.5} max={2.0} step={0.01}
                     decimals={2}
-                    onChange={(v) => { editValuesRef.current.b_gamma = v; setHasChanges(true); setLiveVersion((x) => x + 1); }}
-                    onCommit={applyCustomLive}
+                    onChange={(v) => { editValuesRef.current.b_gamma = v; setHasChanges(true); bumpLive(); void applyCustomLive(); }}
+                    onCommit={commitCustomLive}
                   />
                 </VStack>
               </SimpleGrid>
@@ -3105,6 +3134,7 @@ export default function DisplayFilterPage() {
             
             {/* 滤镜图（从分割线开始向右裁剪） */}
             <Box
+              ref={filteredLayerRef}
               position="absolute"
               inset={0}
               style={{ clipPath: `inset(0 0 0 ${splitPosition}%)` }}
@@ -3154,6 +3184,7 @@ export default function DisplayFilterPage() {
             
             {/* 分割线 */}
             <Box
+              ref={dividerRef}
               position="absolute"
               top={0}
               bottom={0}
@@ -3168,6 +3199,7 @@ export default function DisplayFilterPage() {
             
             {/* 拖拽手柄 */}
             <Box
+              ref={splitHandleRef}
               position="absolute"
               top="50%"
               left={`${splitPosition}%`}

@@ -303,6 +303,9 @@ impl Manager {
             state.stage = "failed".to_string();
             state.error = Some(message.clone());
             state.warning = None;
+            // 失败时清掉下载进度，避免主页残留「下载中」进度条
+            state.download_percent = None;
+            state.download_text = None;
         });
     }
 
@@ -340,17 +343,21 @@ impl Manager {
             }),
         };
         let result = component::ensure_installed(&self.data_dir, &progress).await;
-        if result.is_ok() {
-            match run_id {
-                Some(run_id) => self.update(run_id, |state| {
-                    state.download_percent = Some(100);
-                    state.download_text = None;
-                }),
-                None => self.update_raw(|state| {
-                    state.download_percent = Some(100);
-                    state.download_text = None;
-                }),
-            }
+        // 无论成功还是失败都收尾下载状态：成功隐藏进度（100），失败直接清空避免残留进度条
+        let (pct, text) = if result.is_ok() {
+            (Some(100), None)
+        } else {
+            (None, None)
+        };
+        match run_id {
+            Some(run_id) => self.update(run_id, |state| {
+                state.download_percent = pct;
+                state.download_text = text.clone();
+            }),
+            None => self.update_raw(|state| {
+                state.download_percent = pct;
+                state.download_text = text.clone();
+            }),
         }
         result
     }

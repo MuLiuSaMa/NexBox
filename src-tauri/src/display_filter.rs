@@ -3026,10 +3026,13 @@ pub async fn set_filter_settings(
     mode: i32, is_active: bool,
     r_gamma: Option<f64>, g_gamma: Option<f64>, b_gamma: Option<f64>,
     shadow: Option<f64>,
+    // false = 拖动滑块过程中的实时写屏，跳过磁盘持久化（松手时再以 true 落盘）
+    persist: Option<bool>,
 ) -> Result<FilterResult, String> {
     #[cfg(target_os = "windows")]
     {
         ensure_not_shutting_down()?;
+        let persist = persist.unwrap_or(true);
         let idx = resolve_display_index(display_index);
         let temperature = temperature.clamp(1000, 10000);
         let brightness = brightness.clamp(50, 150);
@@ -3073,7 +3076,7 @@ pub async fn set_filter_settings(
                 Ok(RunResult::SkippedStale) => {
                     // 已被更新意图接管：如实返回，不得报“已更新”。
                     log::info!("set_filter_settings[{}]: 应用任务已过期，未执行写屏", idx);
-                    save_all_filter_states();
+                    if persist { save_all_filter_states(); }
                     return Ok(with_display_state(idx, |state| FilterResult {
                         success: true,
                         message: "操作已被更新的操作取代，未执行".to_string(),
@@ -3107,7 +3110,7 @@ pub async fn set_filter_settings(
             }
         }
 
-        save_all_filter_states();
+        if persist { save_all_filter_states(); }
 
         Ok(FilterResult {
             success: true, message: "滤镜设置已更新".to_string(),
@@ -3711,7 +3714,7 @@ pub async fn apply_preset(
     }
 
     // Fallback: generate ICC from parameters (legacy / custom behavior)
-    set_filter_settings(display_index, preset.temperature, preset.brightness, preset.contrast, preset.saturation, preset.mode, is_active, None, None, None, None).await
+    set_filter_settings(display_index, preset.temperature, preset.brightness, preset.contrast, preset.saturation, preset.mode, is_active, None, None, None, None, None).await
 }
 
 /// 应用多滤镜叠加组合。`preset_ids` 按点选顺序排列（首个作用在输入层，末个作用在输出层）。
@@ -4128,7 +4131,7 @@ pub async fn apply_user_filter_preset(
 
     set_filter_settings(
         display_index, preset.temperature, preset.brightness, preset.contrast, preset.saturation,
-        0, is_active, Some(preset.r_gamma), Some(preset.g_gamma), Some(preset.b_gamma), None,
+        0, is_active, Some(preset.r_gamma), Some(preset.g_gamma), Some(preset.b_gamma), None, None,
     ).await
 }
 

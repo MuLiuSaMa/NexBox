@@ -66,7 +66,8 @@
     "nvidiaRecording": "N卡錄製管理",
     "appManager": "應用程式管理",
     "timeSync": "時間校正",
-    "bsodLog": "藍螢幕日誌"
+    "bsodLog": "藍螢幕日誌",
+    "dotnetCompletion": ".NET 環境補全"
   },
   "customPage": {
     "title": "自訂頁面",
@@ -1361,6 +1362,7 @@
     "screenRecordDesc": "高效能螢幕錄製（硬體編碼）",
     "audioEqDesc": "系統級音訊等化器調音",
     "runtimeRepairDesc": "偵測並修復缺失的 VC++ / .NET / DirectX 執行庫",
+    "dotnetCompletionDesc": "偵測並補全 .NET Runtime / SDK / Framework，一鍵安裝缺少的元件",
     "downloadAcceleratorDesc": "多執行緒動態分段下載，充分跑滿頻寬",
     "nvidiaRecordingDesc": "自動掃描 N卡錄製影片，按時間管理、預覽與清理",
     "appManagerDesc": "檢視並移除本機已安裝的應用程式",
@@ -1861,6 +1863,25 @@
       "changelogTitle": "當前版本更新內容",
       "noChangelog": "暫無更新日誌",
       "loadingChangelog": "載入中...",
+      "allChangelogTitle": "所有版本更新日誌",
+      "allChangelogSubtitle": "查看每個版本的新增、修復、優化與修改",
+      "changelogModal": {
+        "title": "所有版本更新日誌",
+        "subtitle": "共 {{count}} 個版本",
+        "loading": "正在取得更新日誌...",
+        "error": "取得更新日誌失敗，請檢查網路後重試",
+        "retry": "重試",
+        "latest": "最新",
+        "publishedAt": "發佈於 {{date}}",
+        "noBody": "該版本暫無更新日誌",
+        "categories": {
+          "added": "新增",
+          "fixed": "修復",
+          "improved": "優化",
+          "changed": "修改",
+          "other": "其他"
+        }
+      },
       "islandDownloading": "新版本下載",
       "islandClickRestart": "點擊重啟",
       "autoUpdateDisabledHint": "已關閉，開啟後自動更新",
@@ -2252,7 +2273,8 @@
     "andMore": "等 {{n}} 個",
     "scanning": "正在掃描錄製影片..."
   },
-  "filterDisabledDegraded": "濾鏡已關閉（降級清除：未能恢復原有色彩校正）",
+  "filterDisabledDegraded": "濾鏡已關閉（降級清除：未能恢復原有色彩校正）"
+,
   "gameTunnel": {
     "title": "遊戲聯機助手",
     "settingsButton": "聯機設定",
@@ -2559,6 +2581,175 @@
         "guestEntryPoint": "多人遊戲 → 連線到位址",
         "note": "異星工廠使用 UDP 34197，跨版本或 Mod 不一致會無法加入。"
       }
+,
+              "ark-se": {
+          "name": "方舟：生存進化",
+          "tagline": "非專用主機開服或專用伺服器，連接埠 7777（UDP）",
+          "hostAction": "主選單 →「建立非專用主機遊戲」開好房間，或啟動專用伺服器",
+          "hostSteps": "進入遊戲選「建立非專用主機遊戲」，選好地圖與設定後開始（預設連接埠 7777）\n專用伺服器（ShooterGameServer.exe）的 GameUserSettings.ini 裡 Port 預設 7777\n把連接埠填進本頁",
+          "guestSteps": "主選單點「加入 ARK 遊戲」→ 底部「直接連線」或「新增伺服器」\n位址填 10.144.144.1:7777\nMod 與地圖需要和主機一致（缺失的 Mod 會自動下載）",
+          "guestEntryPoint": "加入 ARK 遊戲 → 直接連線",
+          "note": "ARK 走 UDP 7777；專用伺服器的查詢連接埠 27015 與 raw 連接埠 7778 不在本預設內，直連 IP:7777 不受影響。"
+        },
+        "ark-asa": {
+          "name": "方舟：生存飛升",
+          "tagline": "非專用工作階段或專用伺服器，連接埠 7777（UDP）",
+          "hostAction": "主選單 →「加入遊戲」→ 選擇地圖建立非專用工作階段，或啟動專用伺服器",
+          "hostSteps": "主選單點「加入遊戲」，選擇地圖與設定後開始非專用工作階段（預設連接埠 7777）\n專用伺服器（ArkAscendedServer.exe）在 GameUserSettings.ini 裡確認連接埠為 7777\n把連接埠填進本頁",
+          "guestSteps": "主選單點「加入遊戲」→ 在工作階段列表裡找主機的房間\n找不到時用「透過 IP 加入」（視版本）填 10.144.144.1:7777\n進入前確認遊戲版本與 Mod 一致",
+          "guestEntryPoint": "加入遊戲 → 工作階段列表 / 透過 IP 加入",
+          "note": "生存飛升走 UDP 7777；專用伺服器的 peer 連接埠 7778 與查詢連接埠 27015 不在本預設內，直連不受影響。"
+        },
+        "l4d2": {
+          "name": "求生之路2",
+          "tagline": "本機伺服器或專用伺服器，連接埠 27015（TCP + UDP）",
+          "hostAction": "主選單 →「戰役」→ 選地圖 → 模式選「本機伺服器」並開始",
+          "hostSteps": "主選單點「戰役」，選地圖與模式，進階裡把伺服器類型設為「本機伺服器」並開始\n本機伺服器預設連接埠 27015（專用服 srcds.exe 同樣 27015）\n把連接埠填進本頁",
+          "guestSteps": "主選單點「完成戰役」→「瀏覽本機伺服器」\n在「區域網路」頁籤裡應能看到主機；也可在主控台輸入 connect 10.144.144.1:27015\n沒出現時直接用主控台 connect",
+          "guestEntryPoint": "完成戰役 → 瀏覽本機伺服器 / 主控台 connect",
+          "note": "27015 同時走 TCP 與 UDP；第三方地圖與 Mod 需要雙方都有。"
+        },
+        "7dtd": {
+          "name": "七日殺",
+          "tagline": "開新遊戲或專用伺服器，連接埠 26900（TCP + UDP）",
+          "hostAction": "主選單 →「開始遊戲」→ 建立或繼續存檔，進入後開啟多人",
+          "hostSteps": "主選單點「開始遊戲」，選「新遊戲」或繼續存檔，進入世界後按 Esc 開啟多人\n專用伺服器的 ServerPort 預設 26900（TCP + UDP）\n把連接埠填進本頁",
+          "guestSteps": "主選單點「加入遊戲」→「透過 IP 連線」\n位址填 10.144.144.1:26900\n確認雙方遊戲版本一致",
+          "guestEntryPoint": "加入遊戲 → 透過 IP 連線",
+          "note": "26900 同時走 TCP 與 UDP（另有 26901-26903 輔助 UDP 連接埠）；跨版本無法加入。"
+        },
+        "unturned": {
+          "name": "未轉變者",
+          "tagline": "開服並開始遊戲，連接埠 27015（UDP）",
+          "hostAction": "主選單 →「開始遊戲」→ 選地圖（多人）→ 開服並開始",
+          "hostSteps": "主選單點「開始遊戲」，選擇地圖並勾選多人\n伺服器連接埠預設 27015\n把連接埠填進本頁",
+          "guestSteps": "主選單點「開始遊戲」→「連線」→「直接連線」\n位址填 10.144.144.1:27015\n沒出現時重新整理伺服器列表",
+          "guestEntryPoint": "開始遊戲 → 連線 → 直接連線",
+          "note": "27015 走 UDP（Steam 查詢連接埠 27016 / 8766 不在本預設內，直連不影響）；工作坊 Mod 需要雙方一致。"
+        },
+        "gmod": {
+          "name": "蓋瑞模組",
+          "tagline": "本機開服或專用伺服器，連接埠 27015（TCP + UDP）",
+          "hostAction": "主選單 →「開始遊戲」→ 選模式與地圖 → 本機伺服器開始",
+          "hostSteps": "主選單點「開始遊戲」，選模式與地圖，勾選「本機伺服器」開始\n預設連接埠 27015\n把連接埠填進本頁",
+          "guestSteps": "主選單點「開始遊戲」→「瀏覽」→ 區域網路裡應能看到主機\n沒出現時在主控台輸入 connect 10.144.144.1:27015\n工作坊內容會自動下載",
+          "guestEntryPoint": "開始遊戲 → 瀏覽 / 主控台 connect",
+          "note": "27015 同時走 TCP 與 UDP；地圖與外掛集合需要和主機一致。"
+        },
+        "pz": {
+          "name": "殭屍毀滅工程",
+          "tagline": "主持伺服器，連接埠 16261（UDP）",
+          "hostAction": "主選單 →「主持」→ 建立或載入存檔並開始伺服器",
+          "hostSteps": "主選單點「主持」，選擇或建立存檔後開始（預設連接埠 16261）\n專用伺服器的 DefaultPort 為 16261（第二連接埠 16262）\n把連接埠填進本頁",
+          "guestSteps": "主選單點「加入伺服器」\n選「直連」填 10.144.144.1:16261（連接埠與主機一致）\n沒看到伺服器時確認主機已經開始伺服器",
+          "guestEntryPoint": "加入伺服器 → 直連",
+          "note": "主力連接埠 16261（UDP，第二連接埠 16262）；Mod 需要雙方一致。"
+        },
+        "satisfactory": {
+          "name": "幸福工廠",
+          "tagline": "多人遊戲或專用伺服器，連接埠 7777（TCP + UDP）",
+          "hostAction": "主選單 →「多人遊戲」→ 載入或新建存檔並開始",
+          "hostSteps": "主選單點「多人遊戲」，選擇存檔開始，介面會顯示連接埠（預設 7777）\n專用伺服器（FactoryServer.exe）在 ServerGameSettings 裡確認 Port=7777\n把連接埠填進本頁",
+          "guestSteps": "主選單點「多人遊戲」→「加入遊戲」\n位址填 10.144.144.1:7777\n進不去時確認雙方遊戲版本一致、Mod 一致",
+          "guestEntryPoint": "多人遊戲 → 加入遊戲",
+          "note": "幸福工廠同時用 TCP 與 UDP 7777；1.1 版本起還需要額外 TCP 8888（可靠訊息，不在本預設內）；Mod（SML）需要兩邊一致。"
+        },
+        "enshrouded": {
+          "name": "霧鎖王國",
+          "tagline": "專用伺服器，連接埠預設 15636（UDP）",
+          "hostAction": "執行 enshrouded_server.exe 專用伺服器並啟動",
+          "hostSteps": "在專用伺服器目錄執行 enshrouded_server.exe\nenshrouded_server.json 裡 gamePort 預設 15636（queryPort 15637）\n把連接埠填進本頁",
+          "guestSteps": "主選單點「加入遊戲」→ 搜尋主機伺服器\n沒出現時用「直接連線」填 10.144.144.1:15636\n確認遊戲版本與主機一致",
+          "guestEntryPoint": "加入遊戲 → 搜尋 / 直接連線",
+          "note": "專用伺服器主連接埠 UDP 15636，查詢連接埠 15637 不在本預設內。"
+        },
+        "vrising": {
+          "name": "夜族崛起",
+          "tagline": "多人遊戲或專用伺服器，連接埠 9876（UDP）",
+          "hostAction": "主選單 →「遊玩」→ 新建或載入遊戲並開啟多人",
+          "hostSteps": "主選單點「遊玩」→ 新遊戲或載入存檔 → 開啟多人並進入\n專用伺服器的 ServerPort 預設 9876（9877 為查詢連接埠）\n把連接埠填進本頁",
+          "guestSteps": "主選單點「遊玩」→「加入遊戲」\n搜尋主機名稱，或用「直連」填 10.144.144.1:9876\n進不去時確認版本與密碼正確",
+          "guestEntryPoint": "遊玩 → 加入遊戲（搜尋 / 直連）",
+          "note": "主連接埠 UDP 9876（查詢連接埠 9877；RCON 可選 TCP 9876），查詢連接埠 9877 不在本預設內。"
+        },
+        "sotf": {
+          "name": "森林之子",
+          "tagline": "多人遊戲或專用伺服器，連接埠 8766（UDP）",
+          "hostAction": "主選單 →「多人遊戲」→ 建立或繼續世界並開啟多人",
+          "hostSteps": "主選單點「多人遊戲」→ 選擇存檔開啟多人（或執行 SonsOfTheForestDedicatedServer.exe）\n專用伺服器 GamePort 預設 8766（QueryPort 27016）\n把連接埠填進本頁",
+          "guestSteps": "主選單點「多人遊戲」→「加入遊戲」→ 從列表選擇或「直接連線」\n位址填 10.144.144.1:8766\n專用伺服器被列表發現還需要 query 連接埠 27016，直連不受影響",
+          "guestEntryPoint": "多人遊戲 → 加入遊戲（列表 / 直連）",
+          "note": "主連接埠 UDP 8766；需要出現在公共列表時還需 27016 / 9700（不在本預設內）。"
+        },
+        "corekeeper": {
+          "name": "地心護核者",
+          "tagline": "開服並開始遊戲，連接埠預設 27015（UDP）",
+          "hostAction": "主選單 → 進入世界 → 開啟多人（Host）",
+          "hostSteps": "進入世界後按 Esc 開啟「多人」（Host）\n專用伺服器預設連接埠 27015（查詢連接埠 27016）\n把連接埠填進本頁",
+          "guestSteps": "主選單點「加入遊戲」→「直接連線」\n位址填 10.144.144.1:27015\n也可以讓主機分享 Game ID 用搜尋加入",
+          "guestEntryPoint": "加入遊戲 → 直接連線",
+          "note": "主連接埠 UDP 27015；查詢連接埠 27016 不在本預設內。"
+        }
     }
+  },
+  "dotnetCompletion": {
+    "title": ".NET 環境補全",
+    "helpButton": "元件說明",
+    "refresh": "重新偵測",
+    "checking": "正在偵測 .NET 環境…",
+    "loadFailed": "偵測失敗",
+    "installDone": "安裝完成",
+    "installFailed": "安裝失敗",
+    "downloadOnlyDoneTitle": "下載完成",
+    "downloadOnlyDone": "已儲存至：{{path}}",
+    "downloadOnlyFailed": "下載失敗",
+    "openFailed": "無法開啟瀏覽器",
+    "filterAll": "全部",
+    "filterMissing": "僅未安裝",
+    "typeRuntime": "Runtime",
+    "typeSdk": "SDK",
+    "typeAspNetCore": "ASP.NET Core",
+    "typeDesktop": "Desktop",
+    "typeFramework": "Framework",
+    "statArch": "目前架構",
+    "statRuntime": "已裝 Runtime",
+    "statSdk": "已裝 SDK",
+    "statMissing": "可補全",
+    "fetchError": "無法取得微軟版本資訊（{{error}}），目前僅顯示本機已安裝的偵測結果",
+    "searchPlaceholder": "搜尋版本號…",
+    "emptyFiltered": "沒有符合的元件",
+    "emptyAllInstalled": "所有 .NET 元件皆已安裝",
+    "eolDate": "EOL: {{date}}",
+    "downloading": "下載中 {{progress}}%",
+    "queued": "準備下載",
+    "verifying": "驗證簽章中",
+    "installing": "安裝中",
+    "failed": "失敗",
+    "installed": "已安裝",
+    "notInstalled": "未安裝",
+    "installedVersion": "已裝 {{version}}",
+    "install": "安裝",
+    "retry": "重試",
+    "more": "更多",
+    "downloadOnly": "僅下載（手動安裝）",
+    "openInBrowser": "在瀏覽器中下載",
+    "footerHint": "版本資訊與安裝包皆來自微軟官方，安裝前會驗證 Microsoft 數位簽章；安裝過程可能跳出 UAC 管理員授權，部分元件完成後需要重新開機。",
+    "helpTitle": ".NET 元件說明",
+    "helpRuntimeTitle": "Runtime（執行階段）",
+    "helpRuntimeDesc": "應用程式執行所需的最小環境。只裝 Runtime 就能執行 .NET 程式，但不能用於開發。",
+    "helpSdkTitle": "SDK（軟體開發套件）",
+    "helpSdkDesc": "包含 Runtime、編譯器與 CLI 工具，開發 .NET 應用程式必須安裝。SDK 已包含對應版本的 Runtime，裝了 SDK 就不需要再單獨裝 Runtime。",
+    "helpAspNetTitle": "ASP.NET Core Runtime",
+    "helpAspNetDesc": "執行 ASP.NET Core Web 應用程式的專用 Runtime，相依於基礎 Runtime；只部署 Web 應用程式而不開發時比裝完整 SDK 更輕量。",
+    "helpDesktopTitle": "Windows Desktop Runtime",
+    "helpDesktopDesc": "包含 WPF / WinForms / WinUI 等 Windows 桌面 UI 框架的 Runtime，執行桌面應用程式必須安裝，相依於基礎 Runtime。",
+    "helpFrameworkTitle": ".NET Framework",
+    "helpFrameworkDesc": "Windows 內建的經典 .NET 執行階段（4.x 等），許多舊軟體相依於它，與 .NET 5+ 是不同的執行階段。",
+    "phaseActive": "活躍",
+    "phaseMaintenance": "維護",
+    "phaseLts": "LTS",
+    "phasePreview": "預覽",
+    "phaseGoLive": "Go-Live",
+    "phaseEol": "已過期"
   }
 }

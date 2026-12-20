@@ -5,7 +5,6 @@
 //! 文件缺失或校验失败会在下次联机时重新下载。
 
 use futures_util::future::join_all;
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use sha2::{Digest, Sha256};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -28,6 +27,17 @@ const PARALLEL_MIN_SIZE: u64 = 4 * 1024 * 1024;
 /// 单个下载源探测超时（并发探测，互不拖累）
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+/// 下载时单块等待上限：镜像限流或断流时及时失败并切换下一个源，避免进度条卡住
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// 读取下一块数据；超过 CHUNK_TIMEOUT 无数据则失败
+async fn next_chunk(resp: &mut reqwest::Response) -> Result<Option<bytes::Bytes>, String> {
+    match tokio::time::timeout(CHUNK_TIMEOUT, resp.chunk()).await {
+        Ok(Ok(chunk)) => Ok(chunk),
+        Ok(Err(e)) => Err(format!("下载联机组件中断: {e}")),
+        Err(_) => Err("下载超时（长时间无数据）".to_string()),
+    }
+}
 
 /// 官方发行包内三个文件的 SHA-256，顺序与 FILES 一致。
 fn expected_hashes(arch: &str) -> Option<[&'static str; 3]> {
@@ -83,25 +93,18 @@ pub fn runtime_dir(data_dir: &Path) -> PathBuf {
     easy_tier_root(data_dir).join("runtime")
 }
 
-/// 下载源：Gitee 官方镜像、GitHub 加速镜像（gh-proxy.org 多节点 / ghfast.top / gh-proxy.com），
-/// 最后才是 GitHub 直连。运行时并发探测并测速，取最快的源下载；全部失败时按速度依次回退。
-pub fn source_urls(arch: &str) -> Vec<String> {
+/// 下载源：默认主源 edgeone.gh-proxy.org（支持 Range，走 10 路分片并行高速下载）；
+/// 不可用时退回备用源 Gitee 官方镜像（不支持 Range，只能单连接）。
+pub fn source_candidates(arch: &str) -> Vec<(&'static str, String)> {
     let asset = asset_name(arch);
     let github = format!("https://github.com/EasyTier/EasyTier/releases/download/v{VERSION}/{asset}");
     vec![
-        format!("https://gitee.com/easytier/EasyTier/releases/download/v{VERSION}/{asset}"),
-        format!("https://edgeone.gh-proxy.org/{github}"),
-        format!("https://hk.gh-proxy.org/{github}"),
-        format!("https://v6.gh-proxy.org/{github}"),
-        format!("https://cdn.gh-proxy.org/{github}"),
-        format!("https://ghfast.top/{github}"),
-        format!("https://gh-proxy.com/{github}"),
-        github,
+        ("edgeone.gh-proxy.org", format!("https://edgeone.gh-proxy.org/{github}")),
+        (
+            "gitee.com",
+            format!("https://gitee.com/easytier/EasyTier/releases/download/v{VERSION}/{asset}"),
+        ),
     ]
-}
-
-fn source_label(url: &str) -> &str {
-    url.split('/').nth(2).unwrap_or(url)
 }
 
 static READY_CACHE: AtomicU8 = AtomicU8::new(0); // 0 = 未知，1 = 未就绪，2 = 就绪
@@ -183,16 +186,17 @@ struct SourceInfo {
     supports_range: bool,
 }
 
-async fn probe_source(client: &reqwest::Client, url: &str) -> Option<SourceInfo> {
+/// 探测失败原因（用于日志与错误提示）
+async fn probe_source(client: &reqwest::Client, url: &str) -> Result<SourceInfo, String> {
     let mut resp = client
         .get(url)
         .header(reqwest::header::RANGE, "bytes=0-4095")
         .send()
         .await
-        .ok()?;
+        .map_err(|e| format!("连接失败: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
-        return None;
+        return Err(format!("HTTP {status}"));
     }
     let supports_range = status == reqwest::StatusCode::PARTIAL_CONTENT;
     let total = if supports_range {
@@ -211,101 +215,26 @@ async fn probe_source(client: &reqwest::Client, url: &str) -> Option<SourceInfo>
     // 读到底会白等整包下载，还常常拖到探测超时从而误判 Gitee 不可用）
     let mut head: Vec<u8> = Vec::with_capacity(2);
     while head.len() < 2 {
-        match resp.chunk().await.ok()? {
-            Some(chunk) if !chunk.is_empty() => {
+        match resp.chunk().await {
+            Ok(Some(chunk)) if !chunk.is_empty() => {
                 let need = 2 - head.len();
                 head.extend_from_slice(&chunk[..need.min(chunk.len())]);
             }
-            _ => break,
+            Ok(_) => break,
+            Err(e) => {
+                drop(resp);
+                return Err(format!("读取响应失败: {e}"));
+            }
         }
     }
     drop(resp);
     if head.len() < 2 || head[0] != b'P' || head[1] != b'K' {
-        return None;
+        return Err("返回的不是 zip 文件".to_string());
     }
-    Some(SourceInfo {
+    Ok(SourceInfo {
         total,
         supports_range,
     })
-}
-
-/// 测速采样大小与超时：并发下载开头 256KB，估算各源吞吐
-const SPEED_SAMPLE_BYTES: u64 = 256 * 1024;
-const SPEED_TIMEOUT: Duration = Duration::from_secs(8);
-
-/// 采样一个源的开头 256KB 吞吐（字节/秒），失败返回 0。
-async fn sample_speed(client: &reqwest::Client, url: &str, supports_range: bool) -> f64 {
-    let started = Instant::now();
-    let mut request = client.get(url);
-    if supports_range {
-        request = request.header(
-            reqwest::header::RANGE,
-            format!("bytes=0-{}", SPEED_SAMPLE_BYTES - 1),
-        );
-    }
-    let Ok(mut resp) = request.send().await else {
-        return 0.0;
-    };
-    if !resp.status().is_success() {
-        return 0.0;
-    }
-    let mut got: u64 = 0;
-    while got < SPEED_SAMPLE_BYTES {
-        match resp.chunk().await {
-            Ok(Some(chunk)) => got += chunk.len() as u64,
-            _ => break,
-        }
-    }
-    drop(resp);
-    if got == 0 {
-        return 0.0;
-    }
-    got as f64 / started.elapsed().as_secs_f64().max(0.001)
-}
-
-/// 竞速选源：所有源同时探测并采样 256KB，**第一个采完的有效源直接胜出**（采样大小相同，
-/// 先完成即吞吐最高），其余源立刻取消，不再等慢源超时。排除已失败的源。
-async fn select_source(
-    client: &reqwest::Client,
-    arch: &str,
-    exclude: &[String],
-) -> Option<(String, SourceInfo)> {
-    let mut pending = FuturesUnordered::new();
-    for url in source_urls(arch) {
-        if exclude.iter().any(|tried| tried.eq_ignore_ascii_case(&url)) {
-            continue;
-        }
-        let client = client.clone();
-        pending.push(async move {
-            let info = tokio::time::timeout(PROBE_TIMEOUT, probe_source(&client, &url))
-                .await
-                .ok()??;
-            let speed = tokio::time::timeout(
-                SPEED_TIMEOUT,
-                sample_speed(&client, &url, info.supports_range),
-            )
-            .await
-            .ok()
-            .unwrap_or(0.0);
-            if speed <= 0.0 {
-                return None;
-            }
-            Some((url, info, speed))
-        });
-    }
-
-    while let Some(result) = pending.next().await {
-        if let Some((url, info, speed)) = result {
-            log::info!(
-                "[GameTunnel] 选择下载源 {}（采样 {:.1} MB/s，{}）",
-                source_label(&url),
-                speed / (1024.0 * 1024.0),
-                if info.supports_range { "分片并行" } else { "单连接" }
-            );
-            return Some((url, info));
-        }
-    }
-    None
 }
 
 /// 进度与速度上报（多线程安全；200ms 节流）
@@ -382,11 +311,7 @@ async fn download<P: Fn(i32, String) + Send + Sync>(
     let mut downloaded: u64 = 0;
     let mut last_pct = -2;
     let mut last_emit = Instant::now();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("下载联机组件中断: {e}"))?
-    {
+    while let Some(chunk) = next_chunk(&mut resp).await? {
         file.write_all(&chunk)
             .map_err(|e| format!("写入联机组件失败: {e}"))?;
         downloaded += chunk.len() as u64;
@@ -447,11 +372,7 @@ async fn download_range<P: Fn(i32, String) + Send + Sync>(
         .map_err(|e| format!("创建分片文件失败: {e}"))?;
     let expected = end - start + 1;
     let mut written: u64 = 0;
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("下载联机组件中断: {e}"))?
-    {
+    while let Some(chunk) = next_chunk(&mut resp).await? {
         file.write_all(&chunk)
             .await
             .map_err(|e| format!("写入联机组件失败: {e}"))?;
@@ -589,38 +510,55 @@ pub async fn ensure_installed<P: Fn(i32, String) + Send + Sync>(
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建组件目录失败: {e}"))?;
 
     let probe_client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(6))
+        // 两个源都是国内可直连的镜像：显式不走代理，避免代理未开启/规则异常时同时秒挂
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(8))
         .user_agent(format!("NexBox/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
     let download_client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(8))
         .user_agent(format!("NexBox/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
 
-    progress(0, "正在选择最快的联机组件下载源…".to_string());
+    progress(0, "正在连接联机组件下载源…".to_string());
     let zip_path = easy_tier_root(data_dir).join(format!("easytier-download-{arch}.zip.tmp"));
-    let mut tried: Vec<String> = Vec::new();
-    let mut last_error: Option<String> = None;
+    let mut errors: Vec<String> = Vec::new();
     let mut downloaded = false;
-    while let Some((url, info)) = select_source(&probe_client, arch, &tried).await {
-        tried.push(url.clone());
-        let label = source_label(&url);
+    for (label, url) in source_candidates(arch) {
         progress(0, format!("正在连接 {label} 下载联机组件…"));
-        let result = if info.supports_range && info.total >= PARALLEL_MIN_SIZE {
-            match download_parallel(&download_client, &url, &zip_path, info.total, progress).await {
-                Ok(()) => Ok(()),
-                Err(err) => {
-                    // 该源不支持 Range 或分片被中断时，退回单连接再试一次
-                    log::warn!("[GameTunnel] 分片下载失败，改用单连接重试（{url}）: {err}");
-                    let _ = std::fs::remove_file(&zip_path);
-                    progress(0, format!("正在从 {label} 下载联机组件…"));
-                    download(&download_client, &url, &zip_path, info.total, progress).await
+        // 探测失败重试一次，抵抗偶发网络抖动
+        let mut probed: Option<SourceInfo> = None;
+        let mut probe_error = String::new();
+        for attempt in 0..2 {
+            match tokio::time::timeout(PROBE_TIMEOUT, probe_source(&probe_client, &url)).await {
+                Ok(Ok(info)) => {
+                    probed = Some(info);
+                    break;
                 }
+                Ok(Err(err)) => probe_error = err,
+                Err(_) => probe_error = "连接超时".to_string(),
             }
+            log::warn!(
+                "[GameTunnel] 探测下载源失败（{label}，第 {} 次）: {probe_error}",
+                attempt + 1
+            );
+            if attempt == 0 {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        let Some(info) = probed else {
+            errors.push(format!("{label}：{probe_error}"));
+            continue;
+        };
+        let result = if info.supports_range && info.total >= PARALLEL_MIN_SIZE {
+            // 支持 Range 的源一律走多连接分片并行下载；分片失败直接换下一个源
+            download_parallel(&download_client, &url, &zip_path, info.total, progress).await
         } else {
+            // Gitee 忽略 Range 只能单连接（最后兜底）
             download(&download_client, &url, &zip_path, info.total, progress).await
         };
         match result {
@@ -631,13 +569,17 @@ pub async fn ensure_installed<P: Fn(i32, String) + Send + Sync>(
             Err(err) => {
                 log::warn!("[GameTunnel] 下载源失败（{url}）: {err}");
                 let _ = std::fs::remove_file(&zip_path);
-                last_error = Some(err);
+                errors.push(format!("{label}：{err}"));
             }
         }
     }
     if !downloaded {
-        return Err(last_error
-            .unwrap_or_else(|| "联机组件下载源都不可达，请检查网络或代理后重试。".to_string()));
+        let detail = if errors.is_empty() {
+            "下载源都不可达".to_string()
+        } else {
+            errors.join("；")
+        };
+        return Err(format!("联机组件下载失败（{detail}），请检查网络后重试"));
     }
 
     progress(-1, "正在解包联机组件…".to_string());
@@ -682,17 +624,13 @@ mod tests {
     }
 
     #[test]
-    fn source_urls_order() {
-        let urls = source_urls("x86_64");
-        assert!(urls[0].starts_with("https://gitee.com/easytier/EasyTier/releases/download/v2.6.4/"));
-        assert!(urls[1].starts_with("https://edgeone.gh-proxy.org/https://github.com/"));
-        assert!(urls[2].starts_with("https://hk.gh-proxy.org/https://github.com/"));
-        assert!(urls[3].starts_with("https://v6.gh-proxy.org/https://github.com/"));
-        assert!(urls[4].starts_with("https://cdn.gh-proxy.org/https://github.com/"));
-        assert!(urls.iter().any(|u| u.starts_with("https://ghfast.top/")));
-        assert!(urls.iter().any(|u| u.starts_with("https://gh-proxy.com/")));
-        assert!(urls.last().unwrap().starts_with("https://github.com/EasyTier/EasyTier/"));
-        assert_eq!(source_label(&urls[1]), "edgeone.gh-proxy.org");
-        assert_eq!(source_label(&urls[0]), "gitee.com");
+    fn source_candidates_default_and_backup() {
+        let list = source_candidates("x86_64");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].0, "edgeone.gh-proxy.org");
+        assert!(list[0].1.starts_with("https://edgeone.gh-proxy.org/https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/"));
+        assert_eq!(list[1].0, "gitee.com");
+        assert!(list[1].1.starts_with("https://gitee.com/easytier/EasyTier/releases/download/v2.6.4/"));
     }
 }
+

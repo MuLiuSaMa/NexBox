@@ -13,10 +13,29 @@ use serde::Deserialize;
 use std::sync::OnceLock;
 use tauri::AppHandle;
 
+use crate::utils::http_client::ProxyAwareClient;
+
 static PROXY_PORT: AtomicU16 = AtomicU16::new(0);
-static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-static STREAM_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .expect("Failed to build proxy client")
+}
+
+/// 流式传输专用 client —— 无整体超时，仅设连接超时
+/// 避免长曲目中途被 timeout 掐断
+fn build_stream_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .build()
+        .expect("Failed to build stream proxy client")
+}
+
+static HTTP_CLIENT: ProxyAwareClient<reqwest::Client> = ProxyAwareClient::new(build_http_client);
+static STREAM_CLIENT: ProxyAwareClient<reqwest::Client> = ProxyAwareClient::new(build_stream_client);
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -30,24 +49,12 @@ struct CoverQuery {
     url: String,
 }
 
-fn get_client() -> &'static reqwest::Client {
-    HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .expect("Failed to build proxy client")
-    })
+fn get_client() -> reqwest::Client {
+    HTTP_CLIENT.get()
 }
 
-/// 流式传输专用 client —— 无整体超时，仅设连接超时
-/// 避免长曲目中途被 timeout 掐断
-fn get_stream_client() -> &'static reqwest::Client {
-    STREAM_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .build()
-            .expect("Failed to build stream proxy client")
-    })
+fn get_stream_client() -> reqwest::Client {
+    STREAM_CLIENT.get()
 }
 
 fn referer_for(url: &str) -> &'static str {

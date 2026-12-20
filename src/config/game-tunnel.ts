@@ -7,6 +7,18 @@ import valheimLogo from "@/assets/game-tunnel/valheim.png";
 import palworldLogo from "@/assets/game-tunnel/palworld.png";
 import starboundLogo from "@/assets/game-tunnel/starbound.png";
 import factorioLogo from "@/assets/game-tunnel/factorio.png";
+import arkSeLogo from "@/assets/game-tunnel/ark-se.png";
+import arkAsaLogo from "@/assets/game-tunnel/ark-asa.png";
+import l4d2Logo from "@/assets/game-tunnel/l4d2.png";
+import sevenDaysLogo from "@/assets/game-tunnel/7dtd.png";
+import unturnedLogo from "@/assets/game-tunnel/unturned.png";
+import gmodLogo from "@/assets/game-tunnel/gmod.png";
+import pzLogo from "@/assets/game-tunnel/pz.png";
+import satisfactoryLogo from "@/assets/game-tunnel/satisfactory.png";
+import enshroudedLogo from "@/assets/game-tunnel/enshrouded.png";
+import vrisingLogo from "@/assets/game-tunnel/vrising.png";
+import sotfLogo from "@/assets/game-tunnel/sotf.png";
+import corekeeperLogo from "@/assets/game-tunnel/corekeeper.png";
 
 export type TunnelProtocol = "tcp" | "udp" | "both";
 
@@ -135,6 +147,18 @@ export const GAME_TUNNEL_PRESETS: GamePreset[] = [
   { id: "palworld", port: 8211, protocol: "udp", usesLanDiscovery: false, color: "#64B5F6", logo: palworldLogo, logoInk: "light" },
   { id: "starbound", port: 21025, protocol: "tcp", usesLanDiscovery: false, color: "#9575CD", logo: starboundLogo, logoInk: "light" },
   { id: "factorio", port: 34197, protocol: "udp", usesLanDiscovery: false, color: "#FF8A65", logo: factorioLogo, logoInk: "mixed" },
+  { id: "ark-se", port: 7777, protocol: "udp", usesLanDiscovery: false, color: "#3B82F6", logo: arkSeLogo, logoInk: "mixed" },
+  { id: "ark-asa", port: 7777, protocol: "udp", usesLanDiscovery: false, color: "#06B6D4", logo: arkAsaLogo, logoInk: "mixed" },
+  { id: "l4d2", port: 27015, protocol: "both", usesLanDiscovery: false, color: "#DC2626", logo: l4d2Logo, logoInk: "mixed" },
+  { id: "7dtd", port: 26900, protocol: "both", usesLanDiscovery: false, color: "#E11D48", logo: sevenDaysLogo, logoInk: "mixed" },
+  { id: "unturned", port: 27015, protocol: "udp", usesLanDiscovery: false, color: "#84CC16", logo: unturnedLogo, logoInk: "light" },
+  { id: "gmod", port: 27015, protocol: "both", usesLanDiscovery: false, color: "#60A5FA", logo: gmodLogo, logoInk: "light" },
+  { id: "pz", port: 16261, protocol: "udp", usesLanDiscovery: false, color: "#94A3B8", logo: pzLogo, logoInk: "light" },
+  { id: "satisfactory", port: 7777, protocol: "both", usesLanDiscovery: false, color: "#F59E0B", logo: satisfactoryLogo, logoInk: "mixed" },
+  { id: "enshrouded", port: 15636, protocol: "udp", usesLanDiscovery: false, color: "#38BDF8", logo: enshroudedLogo, logoInk: "light" },
+  { id: "vrising", port: 9876, protocol: "udp", usesLanDiscovery: false, color: "#818CF8", logo: vrisingLogo, logoInk: "light" },
+  { id: "sotf", port: 8766, protocol: "udp", usesLanDiscovery: false, color: "#F43F5E", logo: sotfLogo, logoInk: "mixed" },
+  { id: "corekeeper", port: 27015, protocol: "udp", usesLanDiscovery: false, color: "#22D3EE", logo: corekeeperLogo, logoInk: "mixed" },
 ];
 
 export function getPreset(id: string): GamePreset | undefined {

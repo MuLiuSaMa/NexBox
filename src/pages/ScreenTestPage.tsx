@@ -16,8 +16,9 @@ import {
 } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
-import { Blend, Contrast, Expand, Eye, Gauge, Grid3x3, LayoutGrid, Moon, RefreshCw, Ruler, Shrink, SquareStack, Type, Waves } from "lucide-react";
+import { Blend, Contrast, Expand, Eye, Gauge, Grid3x3, LayoutGrid, Monitor, Moon, RefreshCw, Ruler, Shrink, SquareStack, Type, Waves } from "lucide-react";
 import { PageHeader } from "@/components/special/page-header";
+import { DisplayOverview } from "@/components/special/display-overview";
 import { IslandTabs, IslandTabList, IslandTab } from "@/components/ui/island-tabs";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { useNavPosition } from "@/components/ui/main-layout";
@@ -848,18 +849,19 @@ export default function ScreenTestPage() {
   const [tabIndex, setTabIndex] = useState(0);
 
   const tabs = [
-    { key: "deadPixel", icon: Contrast, node: <DeadPixelTest active={tabIndex === 0} /> },
-    { key: "gradient", icon: Blend, node: <GradientTest active={tabIndex === 1} /> },
-    { key: "responseTime", icon: Gauge, node: <ResponseTimeTest active={tabIndex === 2} /> },
-    { key: "refreshRate", icon: RefreshCw, node: <RefreshRateTest active={tabIndex === 3} /> },
-    { key: "uniformity", icon: LayoutGrid, node: <UniformityTest active={tabIndex === 4} /> },
-    { key: "tearing", icon: Waves, node: <TearingTest active={tabIndex === 5} /> },
-    { key: "subpixel", icon: Grid3x3, node: <SubpixelTest active={tabIndex === 6} /> },
-    { key: "blackLevel", icon: Moon, node: <BlackLevelTest active={tabIndex === 7} /> },
-    { key: "contrastSteps", icon: SquareStack, node: <ContrastStepsTest active={tabIndex === 8} /> },
-    { key: "textClarity", icon: Type, node: <TextClarityTest active={tabIndex === 9} /> },
-    { key: "geometry", icon: Ruler, node: <GeometryTest active={tabIndex === 10} /> },
-    { key: "viewingAngle", icon: Eye, node: <ViewingAngleTest active={tabIndex === 11} /> },
+    { key: "overview", icon: Monitor, node: <DisplayOverview /> },
+    { key: "deadPixel", icon: Contrast, node: <DeadPixelTest active={tabIndex === 1} /> },
+    { key: "gradient", icon: Blend, node: <GradientTest active={tabIndex === 2} /> },
+    { key: "responseTime", icon: Gauge, node: <ResponseTimeTest active={tabIndex === 3} /> },
+    { key: "refreshRate", icon: RefreshCw, node: <RefreshRateTest active={tabIndex === 4} /> },
+    { key: "uniformity", icon: LayoutGrid, node: <UniformityTest active={tabIndex === 5} /> },
+    { key: "tearing", icon: Waves, node: <TearingTest active={tabIndex === 6} /> },
+    { key: "subpixel", icon: Grid3x3, node: <SubpixelTest active={tabIndex === 7} /> },
+    { key: "blackLevel", icon: Moon, node: <BlackLevelTest active={tabIndex === 8} /> },
+    { key: "contrastSteps", icon: SquareStack, node: <ContrastStepsTest active={tabIndex === 9} /> },
+    { key: "textClarity", icon: Type, node: <TextClarityTest active={tabIndex === 10} /> },
+    { key: "geometry", icon: Ruler, node: <GeometryTest active={tabIndex === 11} /> },
+    { key: "viewingAngle", icon: Eye, node: <ViewingAngleTest active={tabIndex === 12} /> },
   ];
 
   return (
@@ -874,7 +876,7 @@ export default function ScreenTestPage() {
         </Text>
 
         <IslandTabs index={tabIndex} onChange={setTabIndex} isLazy>
-          <IslandTabList mb={4}>
+          <IslandTabList mb={4} wrap>
             {tabs.map((tab) => {
               const Icon = tab.icon;
               return (

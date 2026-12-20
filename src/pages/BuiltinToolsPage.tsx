@@ -48,6 +48,7 @@ import { ViewGrid } from "@/components/special/view-grid";
 import { ViewList } from "@/components/special/view-list";
 import { LayoutToggle, LAYOUT_STORAGE_KEY, type LayoutMode } from "@/components/special/layout-toggle";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { DotnetLogo } from "@/components/dotnet-logo";
 import { store } from "@/lib/store";
 import { IS_STORE_BUILD } from "@/lib/build-flags";
 import type { ViewItem } from "@/components/special/view-types";
@@ -272,6 +273,14 @@ const defaultTools: ViewItem[] = [
     titleKey: "sidebar.gameTunnel",
     descriptionKey: "builtinTools.gameTunnelDesc",
     color: "#22C55E",
+  },
+  {
+    id: "dotnet-completion",
+    path: "/dotnet-completion",
+    icon: DotnetLogo,
+    titleKey: "sidebar.dotnetCompletion",
+    descriptionKey: "builtinTools.dotnetCompletionDesc",
+    color: "#512BD4",
   },
 ];
 

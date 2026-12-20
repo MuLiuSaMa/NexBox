@@ -66,7 +66,8 @@
     "nvidiaRecording": "Gestion des enregistrements NVIDIA",
     "appManager": "Gestion des applications",
     "timeSync": "Synchronisation de l'heure",
-    "bsodLog": "Journal BSOD"
+    "bsodLog": "Journal BSOD",
+    "dotnetCompletion": "Environnement .NET"
   },
   "customPage": {
     "title": "Page Personnalisée",
@@ -1376,6 +1377,7 @@
     "screenRecordDesc": "Enregistrement d'écran haute performance (encodage matériel)",
     "audioEqDesc": "Réglage d'égaliseur audio au niveau système",
     "runtimeRepairDesc": "Détecter et réparer les bibliothèques d'exécution VC++ / .NET / DirectX manquantes",
+    "dotnetCompletionDesc": "Détecter et compléter .NET Runtime / SDK / Framework en un clic",
     "downloadAcceleratorDesc": "Téléchargements segmentés multithreads pour saturer votre bande passante",
     "nvidiaRecordingDesc": "Analyse automatique des enregistrements NVIDIA, gestion, aperçu et suppression par date",
     "appManagerDesc": "Afficher et désinstaller les applications installées",
@@ -1876,6 +1878,25 @@
       "changelogTitle": "Mises à jour de la version actuelle",
       "noChangelog": "Aucun journal des modifications disponible",
       "loadingChangelog": "Chargement...",
+      "allChangelogTitle": "Historique de toutes les versions",
+      "allChangelogSubtitle": "Consultez les ajouts, corrections, optimisations et modifications de chaque version",
+      "changelogModal": {
+        "title": "Historique de toutes les versions",
+        "subtitle": "{{count}} versions",
+        "loading": "Chargement de l'historique...",
+        "error": "Échec du chargement de l'historique. Vérifiez votre connexion et réessayez.",
+        "retry": "Réessayer",
+        "latest": "Dernière",
+        "publishedAt": "Publiée le {{date}}",
+        "noBody": "Aucun journal pour cette version",
+        "categories": {
+          "added": "Ajouts",
+          "fixed": "Corrections",
+          "improved": "Optimisations",
+          "changed": "Modifications",
+          "other": "Autres"
+        }
+      },
       "islandDownloading": "Téléchargement de la nouvelle version",
       "islandClickRestart": "Cliquer pour redémarrer",
       "autoUpdateDisabledHint": "Désactivé. Activez la mise à jour automatique pour télécharger",
@@ -2267,7 +2288,8 @@
     "andMore": "et {{n}} autres",
     "scanning": "Analyse des enregistrements..."
   },
-  "filterDisabledDegraded": "Filtre désactivé (nettoyage dégradé : la calibration d'origine peut ne pas être restaurée)",
+  "filterDisabledDegraded": "Filtre désactivé (nettoyage dégradé : la calibration d'origine peut ne pas être restaurée)"
+,
   "gameTunnel": {
     "title": "Assistant multijoueur",
     "settingsButton": "Paramètres",
@@ -2574,6 +2596,175 @@
         "guestEntryPoint": "Multiplayer → Connect to address",
         "note": "Factorio uses UDP 34197; mismatched versions or Mods cannot join."
       }
+,
+              "ark-se": {
+          "name": "ARK: Survival Evolved",
+          "tagline": "Non-dedicated host or dedicated server, port 7777 (UDP)",
+          "hostAction": "Main menu → Create Non-Dedicated Game, or start a dedicated server",
+          "hostSteps": "Choose \"Create Non-Dedicated Game\", pick map & settings and start (default port 7777)\nDedicated server (ShooterGameServer.exe): Port in GameUserSettings.ini defaults to 7777\nEnter the port here",
+          "guestSteps": "Main menu: Join ARK Game → \"Direct Connect\" or \"Add Server\"\nEnter 10.144.144.1:7777\nMods and map must match the host (missing Mods download automatically)",
+          "guestEntryPoint": "Join ARK Game → Direct Connect",
+          "note": "ARK uses UDP 7777; the dedicated server query port 27015 and raw port 7778 are not in this preset — direct IP:7777 still works."
+        },
+        "ark-asa": {
+          "name": "ARK: Survival Ascended",
+          "tagline": "Non-dedicated session or dedicated server, port 7777 (UDP)",
+          "hostAction": "Main menu → Join Game → pick a map to host a non-dedicated session, or start a dedicated server",
+          "hostSteps": "Open \"Join Game\", pick map & settings and start a non-dedicated session (default port 7777)\nDedicated server (ArkAscendedServer.exe): check the port in GameUserSettings.ini (7777)\nEnter the port here",
+          "guestSteps": "Open \"Join Game\" and find the host's session in the list\nIf it's missing, use \"Join via IP\" (when available) with 10.144.144.1:7777\nMake sure the game version and Mods match",
+          "guestEntryPoint": "Join Game → Session list / Join via IP",
+          "note": "Survival Ascended uses UDP 7777; dedicated server peer port 7778 and query port 27015 are not in this preset — direct connect is unaffected."
+        },
+        "l4d2": {
+          "name": "Left 4 Dead 2",
+          "tagline": "Local server or dedicated server, port 27015 (TCP + UDP)",
+          "hostAction": "Main menu → Campaign → pick map → server type \"Local Server\" and start",
+          "hostSteps": "Open Campaign, pick map & mode, set server type to \"Local Server\" in Advanced, then start\nLocal server defaults to port 27015 (srcds.exe uses 27015 too)\nEnter the port here",
+          "guestSteps": "Open Campaign → Browse Local Servers\nThe \"LAN\" tab should list the host, or type connect 10.144.144.1:27015 in the console\nIf it doesn't appear, use the console connect command",
+          "guestEntryPoint": "Campaign → Browse Local Servers / console connect",
+          "note": "Port 27015 carries TCP + UDP; custom maps and Mods must be present on both sides."
+        },
+        "7dtd": {
+          "name": "7 Days to Die",
+          "tagline": "New game or dedicated server, port 26900 (TCP + UDP)",
+          "hostAction": "Main menu → Play → create/continue a save, then enable multiplayer",
+          "hostSteps": "Open Play, start a new game or continue a save, press Esc and enable multiplayer\nDedicated server ServerPort defaults to 26900 (TCP + UDP)\nEnter the port here",
+          "guestSteps": "Main menu: Join Game → \"Connect to IP\"\nEnter 10.144.144.1:26900\nMake sure both versions match",
+          "guestEntryPoint": "Join Game → Connect to IP",
+          "note": "Port 26900 carries TCP + UDP (plus auxiliary UDP ports 26901-26903); cross-version play is not possible."
+        },
+        "unturned": {
+          "name": "Unturned",
+          "tagline": "Host & play, port 27015 (UDP)",
+          "hostAction": "Main menu → Play → pick a map (multiplayer) → host & play",
+          "hostSteps": "Open Play, pick a map and enable multiplayer\nServer port defaults to 27015\nEnter the port here",
+          "guestSteps": "Main menu: Play → Connect → Direct Connect\nEnter 10.144.144.1:27015\nRefresh the server list if it doesn't show up",
+          "guestEntryPoint": "Play → Connect → Direct Connect",
+          "note": "Port 27015 uses UDP (Steam query ports 27016 / 8766 are not in this preset; direct connect is unaffected); Workshop Mods must match."
+        },
+        "gmod": {
+          "name": "Garry's Mod",
+          "tagline": "Local server or dedicated server, port 27015 (TCP + UDP)",
+          "hostAction": "Main menu → Start Game → pick mode & map → start local server",
+          "hostSteps": "Open Start Game, pick mode & map, tick \"Local Server\" and start\nDefault port is 27015\nEnter the port here",
+          "guestSteps": "Main menu: Start Game → Browse — the host should appear under LAN\nIf not, type connect 10.144.144.1:27015 in the console\nWorkshop content downloads automatically",
+          "guestEntryPoint": "Start Game → Browse / console connect",
+          "note": "Port 27015 carries TCP + UDP; the map and addon collection must match the host."
+        },
+        "pz": {
+          "name": "Project Zomboid",
+          "tagline": "Host a server, port 16261 (UDP)",
+          "hostAction": "Main menu → Host → create or load a save and start the server",
+          "hostSteps": "Open Host, choose or create a save and start (default port 16261)\nDedicated server DefaultPort is 16261 (second port 16262)\nEnter the port here",
+          "guestSteps": "Main menu: Join Server\nChoose \"Direct Connect\" and enter 10.144.144.1:16261 (match the host)\nIf the server isn't listed, make sure the host has started it",
+          "guestEntryPoint": "Join Server → Direct Connect",
+          "note": "Main port 16261 (UDP, second port 16262); Mods must match."
+        },
+        "satisfactory": {
+          "name": "Satisfactory",
+          "tagline": "Multiplayer or dedicated server, port 7777 (TCP + UDP)",
+          "hostAction": "Main menu → Multiplayer → load or create a save and start",
+          "hostSteps": "Open Multiplayer, choose a save and start — the port is shown on screen (default 7777)\nDedicated server (FactoryServer.exe): confirm Port=7777 in ServerGameSettings\nEnter the port here",
+          "guestSteps": "Main menu: Multiplayer → Join Game\nEnter 10.144.144.1:7777\nIf it fails, check the game version and Mods match",
+          "guestEntryPoint": "Multiplayer → Join Game",
+          "note": "Satisfactory uses TCP and UDP 7777; since 1.1 it also needs TCP 8888 (reliable messaging, not in this preset); Mods (SML) must match."
+        },
+        "enshrouded": {
+          "name": "Enshrouded",
+          "tagline": "Dedicated server, port 15636 (UDP)",
+          "hostAction": "Run enshrouded_server.exe (dedicated server)",
+          "hostSteps": "Run enshrouded_server.exe from the server folder\ngamePort in enshrouded_server.json defaults to 15636 (queryPort 15637)\nEnter the port here",
+          "guestSteps": "Main menu: Join Game → search for the host's server\nIf it's missing, use \"Direct Connect\" with 10.144.144.1:15636\nMake sure the game version matches",
+          "guestEntryPoint": "Join Game → Search / Direct Connect",
+          "note": "Main port UDP 15636; query port 15637 is not in this preset."
+        },
+        "vrising": {
+          "name": "V Rising",
+          "tagline": "Multiplayer or dedicated server, port 9876 (UDP)",
+          "hostAction": "Main menu → Play → new or load game and enable multiplayer",
+          "hostSteps": "Open Play → New Game or Load Game → enable multiplayer and enter\nDedicated server ServerPort defaults to 9876 (9877 is the query port)\nEnter the port here",
+          "guestSteps": "Main menu: Play → Join Game\nSearch for the host's name, or use \"Direct Connect\" with 10.144.144.1:9876\nIf it fails, check version and password",
+          "guestEntryPoint": "Play → Join Game (Search / Direct Connect)",
+          "note": "Main port is UDP 9876 (query port 9877; optional RCON uses TCP 9876); query port 9877 is not in this preset."
+        },
+        "sotf": {
+          "name": "Sons of the Forest",
+          "tagline": "Multiplayer or dedicated server, port 8766 (UDP)",
+          "hostAction": "Main menu → Multiplayer → create or continue a world and host",
+          "hostSteps": "Open Multiplayer, choose a save and enable multiplayer (or run SonsOfTheForestDedicatedServer.exe)\nDedicated server GamePort defaults to 8766 (QueryPort 27016)\nEnter the port here",
+          "guestSteps": "Main menu: Multiplayer → Join Game → pick from the list or use \"Direct Connect\"\nEnter 10.144.144.1:8766\nBeing listed publicly also needs query port 27016; direct connect doesn't",
+          "guestEntryPoint": "Multiplayer → Join Game (List / Direct Connect)",
+          "note": "Main port UDP 8766; public listing also needs 27016 / 9700 (not in this preset)."
+        },
+        "corekeeper": {
+          "name": "Core Keeper",
+          "tagline": "Host & play, default port 27015 (UDP)",
+          "hostAction": "Main menu → enter a world → enable multiplayer (Host)",
+          "hostSteps": "Enter a world and press Esc to start multiplayer (Host)\nDedicated server defaults to 27015 (query port 27016)\nEnter the port here",
+          "guestSteps": "Main menu: Join Game → Direct Connect\nEnter 10.144.144.1:27015\nThe host can also share the Game ID to join via search",
+          "guestEntryPoint": "Join Game → Direct Connect",
+          "note": "Main port UDP 27015; query port 27016 is not in this preset."
+        }
     }
+  },
+  "dotnetCompletion": {
+    "title": "Environnement .NET",
+    "helpButton": "Guide des composants",
+    "refresh": "Revérifier",
+    "checking": "Détection de l'environnement .NET…",
+    "loadFailed": "Échec de la détection",
+    "installDone": "Installation terminée",
+    "installFailed": "Échec de l'installation",
+    "downloadOnlyDoneTitle": "Téléchargement terminé",
+    "downloadOnlyDone": "Enregistré dans : {{path}}",
+    "downloadOnlyFailed": "Échec du téléchargement",
+    "openFailed": "Impossible d'ouvrir le navigateur",
+    "filterAll": "Tous",
+    "filterMissing": "Manquants uniquement",
+    "typeRuntime": "Runtime",
+    "typeSdk": "SDK",
+    "typeAspNetCore": "ASP.NET Core",
+    "typeDesktop": "Desktop",
+    "typeFramework": "Framework",
+    "statArch": "Architecture",
+    "statRuntime": "Runtimes installés",
+    "statSdk": "SDK installés",
+    "statMissing": "À compléter",
+    "fetchError": "Impossible de récupérer les versions Microsoft ({{error}}). Seuls les résultats locaux sont affichés.",
+    "searchPlaceholder": "Rechercher une version…",
+    "emptyFiltered": "Aucun composant correspondant",
+    "emptyAllInstalled": "Tous les composants .NET sont installés",
+    "eolDate": "Fin de vie : {{date}}",
+    "downloading": "Téléchargement {{progress}} %",
+    "queued": "Préparation",
+    "verifying": "Vérification de la signature",
+    "installing": "Installation",
+    "failed": "Échec",
+    "installed": "Installé",
+    "notInstalled": "Non installé",
+    "installedVersion": "Installé {{version}}",
+    "install": "Installer",
+    "retry": "Réessayer",
+    "more": "Plus",
+    "downloadOnly": "Télécharger uniquement (installation manuelle)",
+    "openInBrowser": "Ouvrir la page de téléchargement",
+    "footerHint": "Les versions et les programmes d'installation proviennent des serveurs officiels Microsoft et leur signature Authenticode est vérifiée avant l'installation. Une invite UAC peut apparaître et certains composants nécessitent un redémarrage.",
+    "helpTitle": "Guide des composants .NET",
+    "helpRuntimeTitle": "Runtime (environnement d'exécution)",
+    "helpRuntimeDesc": "Environnement minimal pour exécuter une application .NET. Le Runtime suffit pour utiliser une application, mais pas pour développer.",
+    "helpSdkTitle": "SDK (kit de développement)",
+    "helpSdkDesc": "Inclut le Runtime, le compilateur et les outils CLI. Requis pour développer en .NET ; contient déjà le Runtime correspondant.",
+    "helpAspNetTitle": "ASP.NET Core Runtime",
+    "helpAspNetDesc": "Runtime dédié aux applications web ASP.NET Core. Dépend du Runtime de base ; plus léger que le SDK complet pour un serveur d'hébergement.",
+    "helpDesktopTitle": "Windows Desktop Runtime",
+    "helpDesktopDesc": "Runtime incluant les frameworks d'interface Windows (WPF / WinForms / WinUI). Requis pour exécuter les applications de bureau ; dépend du Runtime de base.",
+    "helpFrameworkTitle": ".NET Framework",
+    "helpFrameworkDesc": "L'ancien runtime .NET fourni avec Windows (4.x, etc.). De nombreux logiciels anciens en dépendent ; il est distinct de .NET 5+.",
+    "phaseActive": "Actif",
+    "phaseMaintenance": "Maintenance",
+    "phaseLts": "LTS",
+    "phasePreview": "Aperçu",
+    "phaseGoLive": "Go-Live",
+    "phaseEol": "Fin de support"
   }
 }

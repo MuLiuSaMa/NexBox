@@ -48,6 +48,7 @@ import DynamicIslandWindowPage from "./pages/DynamicIslandWindowPage";
 import VerticalOverlayPage from "./pages/VerticalOverlayPage";
 import SensorMonitorPage from "./pages/SensorMonitorPage";
 import RuntimeRepairPage from "./pages/RuntimeRepairPage";
+import DotnetCompletionPage from "./pages/DotnetCompletionPage";
 import AppManagerPage from "./pages/AppManagerPage";
 import VtxVirtualizationPage from "./pages/VtxVirtualizationPage";
 import HiddenFeaturesPage from "./pages/HiddenFeaturesPage";
@@ -492,6 +493,12 @@ function App() {
                     path="/runtime-repair"
                     element={
                       <RuntimeRepairPage />
+                    }
+                  />
+                  <Route
+                    path="/dotnet-completion"
+                    element={
+                      <DotnetCompletionPage />
                     }
                   />
                   <Route
