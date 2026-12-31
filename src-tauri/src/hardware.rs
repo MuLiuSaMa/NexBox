@@ -1251,12 +1251,19 @@ fn merge_wmi_fields(dynamic: Vec<GpuInfo>, wmi: &[GpuStaticInfo]) -> Vec<GpuStat
         .collect()
 }
 
-/// 归一化 GPU 名称，用于多数据源按名称匹配
+/// 归一化 GPU 名称，用于多数据源按名称匹配。
+///
+/// 除空白与小写外，还要去掉厂商商标标记：WMI（`Win32_VideoController.Name`）常返回
+/// `Intel(R) UHD Graphics 630`、`AMD Radeon(TM) Graphics` 这类带 `(R)` / `(TM)` 的名称，
+/// 而 NVML / LHML 返回的名称不带；不处理会让 `intel(r)uhdgraphics630` 与
+/// `inteluhdgraphics630` 互相匹配不上，导致动态读数与 WMI 静态字段对不上号。
 fn normalize_gpu_name(name: &str) -> String {
-    name.chars()
-        .filter(|c| !c.is_whitespace())
+    let lowered: String = name
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '®' | '™'))
         .flat_map(|c| c.to_lowercase())
-        .collect()
+        .collect();
+    lowered.replace("(r)", "").replace("(tm)", "")
 }
 
 /// 根据显卡名称判断是否为核显（仅用于显存兜底策略，不展示给用户）
@@ -2926,7 +2933,10 @@ pub fn cleanup_hardware_cache() {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_sysinfo_cpu_counts, clean_smbios_text};
+    use super::{
+        apply_sysinfo_cpu_counts, clean_smbios_text, merge_wmi_fields, normalize_gpu_name, GpuInfo,
+        GpuStaticInfo, GpuVendor,
+    };
 
     #[test]
     fn sysinfo_cpu_counts_override_vm_wmi_values() {
@@ -2984,5 +2994,104 @@ mod tests {
             clean_smbios_text("GM6PQ7X").as_deref(),
             Some("GM6PQ7X")
         );
+    }
+
+    fn sample_dynamic_gpu(name: &str) -> GpuInfo {
+        GpuInfo {
+            name: name.to_string(),
+            vendor: GpuVendor::Unknown,
+            memory_gb: Some(8.0),
+            driver_version: String::new(),
+            temperature: None,
+            usage: None,
+            video_processor: String::new(),
+            adapter_compatibility: String::new(),
+            driver_date: String::new(),
+            installed_drivers: String::new(),
+            video_mode: String::new(),
+            resolution_width: None,
+            resolution_height: None,
+            refresh_rate: None,
+            device_id: String::new(),
+            pnp_device_id: String::new(),
+            status: String::new(),
+            inf_filename: String::new(),
+            video_architecture: None,
+            video_memory_type: None,
+        }
+    }
+
+    fn sample_wmi_gpu(name: &str) -> GpuStaticInfo {
+        GpuStaticInfo {
+            name: name.to_string(),
+            vendor: GpuVendor::Unknown,
+            memory_gb: None,
+            driver_version: "31.0.101.5333".to_string(),
+            video_processor: "Intel(R) UHD Graphics Family".to_string(),
+            adapter_compatibility: "Intel Corporation".to_string(),
+            driver_date: "2024-01-01".to_string(),
+            installed_drivers: String::new(),
+            video_mode: "1920 x 1080 x 60Hz".to_string(),
+            resolution_width: Some(1920),
+            resolution_height: Some(1080),
+            refresh_rate: Some(60),
+            device_id: "PCI\\VEN_8086&DEV_3E92".to_string(),
+            pnp_device_id: "PCI\\VEN_8086&DEV_3E92&SUBSYS_00000000&REV_00\\3&11583659&0&10"
+                .to_string(),
+            status: "OK".to_string(),
+            inf_filename: "oem12.inf".to_string(),
+            video_architecture: Some("Intel".to_string()),
+            video_memory_type: Some("GDDR6".to_string()),
+        }
+    }
+
+    #[test]
+    fn gpu_name_normalization_strips_vendor_trademarks() {
+        assert_eq!(
+            normalize_gpu_name("Intel(R) UHD Graphics 630"),
+            "inteluhdgraphics630"
+        );
+        assert_eq!(
+            normalize_gpu_name("Intel(R) UHD Graphics 630"),
+            normalize_gpu_name("Intel UHD Graphics 630")
+        );
+        assert_eq!(
+            normalize_gpu_name("AMD Radeon(TM) Graphics"),
+            normalize_gpu_name("AMD Radeon Graphics")
+        );
+        assert_eq!(
+            normalize_gpu_name("NVIDIA GeForce RTX™ 4060"),
+            normalize_gpu_name("NVIDIA GeForce RTX 4060")
+        );
+        assert_eq!(
+            normalize_gpu_name("Radeon® RX 7900 XTX"),
+            normalize_gpu_name("Radeon RX 7900 XTX")
+        );
+    }
+
+    #[test]
+    fn wmi_static_fields_merge_for_trademarked_gpu_names() {
+        let merged = merge_wmi_fields(
+            vec![sample_dynamic_gpu("Intel UHD Graphics 630")],
+            &[sample_wmi_gpu("Intel(R) UHD Graphics 630")],
+        );
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].driver_version, "31.0.101.5333");
+        assert_eq!(merged[0].resolution_width, Some(1920));
+        assert_eq!(merged[0].device_id, "PCI\\VEN_8086&DEV_3E92");
+        // 动态来源的名称与显存仍保留
+        assert_eq!(merged[0].name, "Intel UHD Graphics 630");
+        assert_eq!(merged[0].memory_gb, Some(8.0));
+    }
+
+    #[test]
+    fn wmi_merge_does_not_pair_different_models() {
+        let merged = merge_wmi_fields(
+            vec![sample_dynamic_gpu("Intel UHD Graphics 630")],
+            &[sample_wmi_gpu("Intel(R) UHD Graphics 620")],
+        );
+        assert_eq!(merged.len(), 1);
+        assert!(merged[0].driver_version.is_empty());
+        assert_eq!(merged[0].resolution_width, None);
     }
 }
