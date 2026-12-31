@@ -1598,6 +1598,131 @@ fn chassis_type_name(codes: &Option<Vec<u16>>) -> String {
     }
 }
 
+/// 存储接口（MSFT_PhysicalDisk）返回的单块物理盘介质信息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PhysicalDiskMedia {
+    device_id: Option<u32>,
+    friendly_name: String,
+    is_ssd: bool,
+}
+
+/// MSFT_PhysicalDisk.MediaType 枚举值 → 是否固态。
+/// 3=HDD，4=SSD，5=SCM（存储级内存，非机械盘）；0=Unspecified 及未知值返回 None。
+fn physical_disk_media_type_is_ssd(media_type: Option<u16>) -> Option<bool> {
+    match media_type {
+        Some(3) => Some(false),
+        Some(4) | Some(5) => Some(true),
+        _ => None,
+    }
+}
+
+/// 将一行 MSFT_PhysicalDisk 的字段解析为 PhysicalDiskMedia；MediaType 不可判定时返回 None。
+fn physical_disk_media_from_row(
+    device_id: Option<&str>,
+    friendly_name: Option<&str>,
+    media_type: Option<u16>,
+) -> Option<PhysicalDiskMedia> {
+    let is_ssd = physical_disk_media_type_is_ssd(media_type)?;
+    Some(PhysicalDiskMedia {
+        device_id: device_id.and_then(|s| s.trim().parse::<u32>().ok()),
+        friendly_name: friendly_name.unwrap_or_default().trim().to_string(),
+        is_ssd,
+    })
+}
+
+/// 查询 Windows 存储接口（root\Microsoft\Windows\Storage 的 MSFT_PhysicalDisk），
+/// 获取每块物理盘的权威介质类型（MediaType）。查询失败或无有效行时返回空列表，调用方回退 WMI 判定。
+fn query_physical_disk_media_types() -> Vec<PhysicalDiskMedia> {
+    let rows = match wmi_query::wmi_query_ns(
+        "ROOT\\Microsoft\\Windows\\Storage",
+        "SELECT DeviceId, FriendlyName, MediaType FROM MSFT_PhysicalDisk",
+    ) {
+        Ok(rows) => rows,
+        Err(e) => {
+            log::warn!("查询 MSFT_PhysicalDisk 失败，硬盘类型回退 WMI 判定: {}", e);
+            return Vec::new();
+        }
+    };
+    rows.iter()
+        .filter_map(|row| {
+            physical_disk_media_from_row(
+                row.get("DeviceId").and_then(wmi_query::v_str).as_deref(),
+                row.get("FriendlyName")
+                    .and_then(wmi_query::v_str)
+                    .as_deref(),
+                row.get("MediaType").and_then(wmi_query::v_u16),
+            )
+        })
+        .collect()
+}
+
+/// 按 Win32_DiskDrive 的盘号与型号在存储接口结果中匹配权威介质类型。
+/// 优先“盘号 + 型号”同时匹配（避免 RAID/VMD 下 DeviceId 与 Index 错位）；盘号对不上时，
+/// 若型号全局唯一匹配也采用；无法可靠匹配返回 None，由调用方回退 WMI 判定。
+fn disk_is_ssd_from_storage(
+    storage: &[PhysicalDiskMedia],
+    index: u32,
+    model: &str,
+) -> Option<bool> {
+    let model_norm = model.trim().to_lowercase();
+    if let Some(disk) = storage.iter().find(|d| {
+        let name = d.friendly_name.to_lowercase();
+        d.device_id == Some(index)
+            && (name.is_empty() || model_norm.is_empty() || name == model_norm)
+    }) {
+        return Some(disk.is_ssd);
+    }
+    if !model_norm.is_empty() {
+        let mut matched = storage
+            .iter()
+            .filter(|d| d.friendly_name.to_lowercase() == model_norm);
+        if let Some(first) = matched.next() {
+            if matched.next().is_none() {
+                return Some(first.is_ssd);
+            }
+        }
+    }
+    None
+}
+
+/// WMI 回退判定（原逻辑 + 与磁盘健康页一致的 NVMe 启发式）：
+/// 部分 SATA SSD 的 MediaType 含 SSD/Solid State；NVMe 盘 MediaType 常为空或 Fixed hard disk media，
+/// 但其 PNP/接口/型号通常含 NVMe。
+fn disk_is_ssd_from_wmi(media_type: &str, pnp: &str, interface_type: &str, model: &str) -> bool {
+    let lower = media_type.to_lowercase();
+    if lower.contains("ssd") || lower.contains("solid state") {
+        return true;
+    }
+    [pnp, interface_type, model]
+        .iter()
+        .any(|s| s.to_lowercase().contains("nvme"))
+}
+
+/// 判定硬盘的介质类型，返回 (是否 SSD, 展示用介质类型)。
+/// 优先采用存储接口（MSFT_PhysicalDisk）的权威结果，命中时展示类型统一为 "SSD"/"HDD"，
+/// 避免前端直接把 WMI 原串（如 "Fixed hard disk media"）当作类型显示；
+/// 无法匹配时保持旧逻辑：回退 WMI 字段判定，展示类型保留原值。
+fn resolve_disk_media(
+    storage: &[PhysicalDiskMedia],
+    index: u32,
+    model: &str,
+    raw_media_type: &str,
+    pnp: &str,
+    interface_type: &str,
+) -> (bool, String) {
+    if let Some(is_ssd) = disk_is_ssd_from_storage(storage, index, model) {
+        let label = if is_ssd { "SSD" } else { "HDD" };
+        return (is_ssd, label.to_string());
+    }
+    let is_ssd = disk_is_ssd_from_wmi(raw_media_type, pnp, interface_type, model);
+    let media_type = if raw_media_type.is_empty() {
+        "未知".to_string()
+    } else {
+        raw_media_type.to_string()
+    };
+    (is_ssd, media_type)
+}
+
 fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
     // Fast path: 先检查缓存，不加初始化锁
     {
@@ -1845,6 +1970,8 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
 
     let errors_disk = errors.clone();
     let disk_handle = thread::spawn(move || {
+        // 存储接口（MSFT_PhysicalDisk）的权威介质类型；查询失败返回空列表，后续回退 WMI 判定
+        let storage_disks = query_physical_disk_media_types();
         match wmi_query::wmi_query("SELECT Model, Size, InterfaceType, SerialNumber, FirmwareRevision, MediaType, BytesPerSector, Partitions, Status, PNPDeviceID, Index FROM Win32_DiskDrive") {
             Ok(results) => {
                 log::info!("获取到{}个硬盘信息", results.len());
@@ -1858,15 +1985,25 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
                         row.get("Size").and_then(wmi_query::v_u64).unwrap_or(0),
                         partition_total_gb,
                     );
-                    let media_type = row.get("MediaType").and_then(wmi_query::v_str).unwrap_or_default();
-                    let is_ssd = media_type.to_lowercase().contains("ssd") || media_type.to_lowercase().contains("solid state");
+                    let model = row.get("Model").and_then(wmi_query::v_str).unwrap_or_else(|| "未知".to_string());
+                    let interface_type = row.get("InterfaceType").and_then(wmi_query::v_str).unwrap_or_else(|| "未知".to_string());
+                    let raw_media_type = row.get("MediaType").and_then(wmi_query::v_str).unwrap_or_default();
+                    let pnp = row.get("PNPDeviceID").and_then(wmi_query::v_str).unwrap_or_default();
+                    let (is_ssd, media_type) = resolve_disk_media(
+                        &storage_disks,
+                        index,
+                        &model,
+                        &raw_media_type,
+                        &pnp,
+                        &interface_type,
+                    );
                     DiskDetailInfo {
-                        model: row.get("Model").and_then(wmi_query::v_str).unwrap_or_else(|| "未知".to_string()),
+                        model,
                         size_gb,
-                        interface_type: row.get("InterfaceType").and_then(wmi_query::v_str).unwrap_or_else(|| "未知".to_string()),
+                        interface_type,
                         serial_number: row.get("SerialNumber").and_then(wmi_query::v_str).unwrap_or_else(|| "未知".to_string()),
                         firmware_revision: row.get("FirmwareRevision").and_then(wmi_query::v_str).unwrap_or_else(|| "未知".to_string()),
-                        media_type: if media_type.is_empty() { "未知".to_string() } else { media_type },
+                        media_type,
                         bytes_per_sector: row.get("BytesPerSector").and_then(wmi_query::v_u32),
                         partitions: row.get("Partitions").and_then(wmi_query::v_u32).unwrap_or(0),
                         status: row.get("Status").and_then(wmi_query::v_str).unwrap_or_else(|| "未知".to_string()),
@@ -2926,7 +3063,11 @@ pub fn cleanup_hardware_cache() {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_sysinfo_cpu_counts, clean_smbios_text};
+    use super::{
+        apply_sysinfo_cpu_counts, clean_smbios_text, disk_is_ssd_from_storage,
+        physical_disk_media_from_row, physical_disk_media_type_is_ssd, resolve_disk_media,
+        PhysicalDiskMedia,
+    };
 
     #[test]
     fn sysinfo_cpu_counts_override_vm_wmi_values() {
@@ -2984,5 +3125,177 @@ mod tests {
             clean_smbios_text("GM6PQ7X").as_deref(),
             Some("GM6PQ7X")
         );
+    }
+
+    #[test]
+    fn physical_disk_media_type_maps_ssd_hdd_scm_and_ignores_unknown() {
+        assert_eq!(physical_disk_media_type_is_ssd(Some(3)), Some(false));
+        assert_eq!(physical_disk_media_type_is_ssd(Some(4)), Some(true));
+        assert_eq!(physical_disk_media_type_is_ssd(Some(5)), Some(true));
+        assert_eq!(physical_disk_media_type_is_ssd(Some(0)), None);
+        assert_eq!(physical_disk_media_type_is_ssd(Some(2)), None);
+        assert_eq!(physical_disk_media_type_is_ssd(None), None);
+    }
+
+    #[test]
+    fn physical_disk_media_row_parses_device_id_name_and_media_type() {
+        assert_eq!(
+            physical_disk_media_from_row(Some("2"), Some("ZL600-256GB"), Some(4)),
+            Some(PhysicalDiskMedia {
+                device_id: Some(2),
+                friendly_name: "ZL600-256GB".to_string(),
+                is_ssd: true,
+            })
+        );
+        assert_eq!(
+            physical_disk_media_from_row(Some("0"), Some(" ST3500418AS "), Some(3)),
+            Some(PhysicalDiskMedia {
+                device_id: Some(0),
+                friendly_name: "ST3500418AS".to_string(),
+                is_ssd: false,
+            })
+        );
+        // DeviceId 不是纯数字（如存储池/RAID 场景）时仍保留条目，供型号唯一匹配使用
+        assert_eq!(
+            physical_disk_media_from_row(Some("{abc-def}"), Some("SomeDisk"), Some(4)),
+            Some(PhysicalDiskMedia {
+                device_id: None,
+                friendly_name: "SomeDisk".to_string(),
+                is_ssd: true,
+            })
+        );
+        // MediaType 无法判定（0=Unspecified）时整行忽略
+        assert_eq!(
+            physical_disk_media_from_row(Some("1"), Some("USB Flash"), Some(0)),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_disk_media_prefers_storage_api_over_legacy_wmi_media_type() {
+        // 实机快照：Win32_DiskDrive 三块盘 MediaType 均为 "Fixed hard disk media"、InterfaceType 为 IDE，
+        // 而 MSFT_PhysicalDisk 显示 2 号盘 ZL600-256GB 为 SSD（SATA）。
+        let storage = vec![
+            PhysicalDiskMedia {
+                device_id: Some(0),
+                friendly_name: "ST3500418AS".to_string(),
+                is_ssd: false,
+            },
+            PhysicalDiskMedia {
+                device_id: Some(2),
+                friendly_name: "ZL600-256GB".to_string(),
+                is_ssd: true,
+            },
+            PhysicalDiskMedia {
+                device_id: Some(1),
+                friendly_name: "Hitachi HDS721050CLA362".to_string(),
+                is_ssd: false,
+            },
+        ];
+        let (is_ssd, media_type) = resolve_disk_media(
+            &storage,
+            2,
+            "ZL600-256GB",
+            "Fixed hard disk media",
+            "SCSI\\DISK&VEN_&PROD_ZL600-256GB\\4&25CFADEF&0&050000",
+            "IDE",
+        );
+        assert!(is_ssd);
+        assert_eq!(media_type, "SSD");
+
+        let (is_ssd, media_type) = resolve_disk_media(
+            &storage,
+            0,
+            "ST3500418AS",
+            "Fixed hard disk media",
+            "SCSI\\DISK&VEN_&PROD_ST3500418AS\\4&25CFADEF&0&010000",
+            "IDE",
+        );
+        assert!(!is_ssd);
+        assert_eq!(media_type, "HDD");
+    }
+
+    #[test]
+    fn resolve_disk_media_rejects_mismatched_device_id_and_falls_back() {
+        // 盘号相同但型号不同（RAID/VMD 下 Index 与 DeviceId 错位）：不能把别的盘结论套过来
+        let storage = vec![PhysicalDiskMedia {
+            device_id: Some(1),
+            friendly_name: "OtherDisk".to_string(),
+            is_ssd: true,
+        }];
+        assert_eq!(disk_is_ssd_from_storage(&storage, 1, "ST3500418AS"), None);
+        let (is_ssd, media_type) = resolve_disk_media(
+            &storage,
+            1,
+            "ST3500418AS",
+            "Fixed hard disk media",
+            "SCSI\\DISK&VEN_&PROD_ST3500418AS\\4&25CFADEF&0&010000",
+            "IDE",
+        );
+        assert!(!is_ssd);
+        assert_eq!(media_type, "Fixed hard disk media");
+
+        // 盘号对不上但型号全局唯一：按型号匹配
+        let storage = vec![PhysicalDiskMedia {
+            device_id: Some(7),
+            friendly_name: "ZL600-256GB".to_string(),
+            is_ssd: true,
+        }];
+        assert_eq!(
+            disk_is_ssd_from_storage(&storage, 2, "ZL600-256GB"),
+            Some(true)
+        );
+
+        // 同名多块盘且盘号对不上：不猜测
+        let storage = vec![
+            PhysicalDiskMedia {
+                device_id: None,
+                friendly_name: "SameDisk".to_string(),
+                is_ssd: true,
+            },
+            PhysicalDiskMedia {
+                device_id: None,
+                friendly_name: "SameDisk".to_string(),
+                is_ssd: false,
+            },
+        ];
+        assert_eq!(disk_is_ssd_from_storage(&storage, 0, "SameDisk"), None);
+    }
+
+    #[test]
+    fn resolve_disk_media_falls_back_to_wmi_nvme_and_legacy_strings() {
+        // 存储接口不可用：NVMe 盘通过 PNP/型号启发式识别为 SSD（旧逻辑只看 MediaType 会漏判）
+        let (is_ssd, _) = resolve_disk_media(
+            &[],
+            0,
+            "Samsung SSD 980 PRO 1TB",
+            "",
+            "SCSI\\DISK&VEN_NVME&PROD_SAMSUNG_MZVLW512HBJQ\\5&1",
+            "SCSI",
+        );
+        assert!(is_ssd);
+
+        // 旧逻辑保留：MediaType 字符串含 SSD / Solid State 仍识别为 SSD
+        let (is_ssd, media_type) =
+            resolve_disk_media(&[], 0, "SATA SSD", "SSD", "SCSI\\DISK", "IDE");
+        assert!(is_ssd);
+        assert_eq!(media_type, "SSD");
+
+        // 无法判定：保持旧展示（原样保留 WMI 值），不误标为 SSD
+        let (is_ssd, media_type) = resolve_disk_media(
+            &[],
+            0,
+            "ST3500418AS",
+            "Fixed hard disk media",
+            "SCSI\\DISK&VEN_&PROD_ST3500418AS\\4&25CFADEF&0&010000",
+            "IDE",
+        );
+        assert!(!is_ssd);
+        assert_eq!(media_type, "Fixed hard disk media");
+
+        // MediaType 为空且无法判定：展示为“未知”
+        let (is_ssd, media_type) = resolve_disk_media(&[], 0, "MysteryDisk", "", "", "SCSI");
+        assert!(!is_ssd);
+        assert_eq!(media_type, "未知");
     }
 }
