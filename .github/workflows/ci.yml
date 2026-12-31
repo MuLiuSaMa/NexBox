@@ -6,19 +6,7 @@ on:
   pull_request:
 
 jobs:
-  web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-
-  tauri:
-    needs: web
+  rune:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +15,11 @@ jobs:
           node-version: "22"
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
       - run: npm ci
-      - run: npm run build
-      - run: cargo check --manifest-path src-tauri/Cargo.toml
-      - run: cargo test --workspace --manifest-path src-tauri/Cargo.toml
+      - run: npm run build:monitor
+      - run: python scripts/check-rune-arch.py
+      - run: cargo check --workspace --manifest-path desktop/Cargo.toml
+      - run: cargo test --workspace --manifest-path desktop/Cargo.toml

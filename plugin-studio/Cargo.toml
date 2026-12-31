@@ -1,0 +1,68 @@
+[package]
+name = "nexbox-plugin-studio"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0"
+publish = false
+
+# Standalone workspace (intentionally isolated from src-tauri):
+# - Keeps `oxc_*` / `psychoscript` out of the main application's Cargo.lock and build graph.
+# - Uses the EXACT same `rune` git rev as src-tauri/rune-ui so behavior matches the app.
+
+[workspace]
+resolver = "2"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+    "text-full",
+    "css-grid",
+    "desktop-shell",
+    "native-file-dialog",
+    "embedded-fonts",
+    "gif",
+    "autohint",
+    "tt-hinting",
+    "text-edit",
+    "icons",
+    "svg",
+    "layer-effects",
+    "uber-shaders",
+    "wgsl-compiler",
+    "retained-paint",
+    "partial-damage",
+    "virtual-list",
+    "cpu-boot",
+    "png",
+    "jpeg",
+    "webp",
+    "ico",
+    "json",
+    "woff2",
+] }
+
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["watch"] }
+
+# Dev profile aligned with opencode's dev-fast philosophy:
+# - Local studio code at O0, no debug symbols, incremental on, lto off.
+# - External engine/compiler dependencies cached once at O2 (so JS compilation inside the
+#   running app is fast) with no debuginfo bloat.
+[profile.dev]
+opt-level = 0
+debug = 0
+lto = false
+incremental = true
+codegen-units = 64
+
+[profile.dev.build-override]
+opt-level = 0
+debug = false
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+codegen-units = 32
+
+[profile.dev.package.nexbox-plugin-studio]
+opt-level = 0
+debug = 0
+codegen-units = 64

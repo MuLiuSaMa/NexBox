@@ -6,7 +6,7 @@ node_modules/
 out/
 
 # Tauri / Rust
-src-tauri/target/
+desktop/target/
 installer/src-tauri/target/
 uninstaller/src-tauri/target/
 
@@ -53,13 +53,13 @@ query
 Output/
 # 忽略构建产物 exe，但保留 src-tauri 资源目录下随包分发的工具 exe
 *.exe
-!src-tauri/resources/binaries/icc-tools/*.exe
-!src-tauri/resources/binaries/*.exe
-!src-tauri/resources/binaries/fxvad/*.exe
+!desktop/resources/binaries/icc-tools/*.exe
+!desktop/resources/binaries/*.exe
+!desktop/resources/binaries/fxvad/*.exe
 *.zip
 
 # Tauri
-src-tauri/src-tauri.zip
+desktop/src-tauri.zip
 
 # Temporary directories
 Temp/
@@ -172,8 +172,8 @@ Steam520-main/
 NotoSerifSC-900.woff2
 
 # 临时调试测试文件
-src-tauri/reg_test.pdb
-src-tauri/reg_test.rs
+desktop/reg_test.pdb
+desktop/reg_test.rs
 
 # 社区工具插件独立仓库（单独推送到 gitcode.com/MuLiuSaMa/NexBox-Tools，不随主程序提交）
 NexBox-Tools/
@@ -196,9 +196,9 @@ NexBox-main/
 
 # 字节专有二进制（bdms.node / metasecml.dll）与汽水签名用 Node 运行时：
 # 禁止公开分发，仅本地打包进安装包，勿提交
-src-tauri/resources/qishui-auth/bdms.node
-src-tauri/resources/qishui-auth/metasecml.dll
-src-tauri/resources/qishui-auth/node.exe
+desktop/resources/qishui-auth/bdms.node
+desktop/resources/qishui-auth/metasecml.dll
+desktop/resources/qishui-auth/node.exe
 
 # 汽水专有二进制下载目录（bdms.node / metasecml.dll），禁止公开分发，勿提交
 汽水文件/
@@ -221,3 +221,12 @@ doralite_lite-main/
 # 重复锁文件/依赖副本（以 package-lock.json 与 monitor 的 NuGet 引用为准）
 bun.lock
 LibreHardwareMonitorLib.dll
+
+# Lane A JS 插件热预览开发工具（独立 workspace）的构建产物与本地锁文件
+plugin-studio/target/
+plugin-studio/Cargo.lock
+
+# 本地参考源码（不入库）
+opencode-dev/
+tubatools-master/
+.tmp-capture-music.ps1

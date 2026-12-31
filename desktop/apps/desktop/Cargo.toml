@@ -1,0 +1,137 @@
+[package]
+name = "nexbox-rune"
+version = "27.0.0"
+description = "NexBox pure-Rust Rune frontend (coexists with Tauri during migration)"
+edition = "2021"
+rust-version = "1.99.1"
+license = "GPL-3.0"
+
+[lib]
+name = "nexbox_rune_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "NexBox"
+path = "src/main.rs"
+
+[build-dependencies]
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["win-resources"] }
+
+[features]
+default = []
+store-build = ["nexbox_lib/store-build"]
+
+[dependencies]
+nexbox-rune-base = { path = "../../crates/nexbox-rune-base" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+    "text-full",
+    "css-grid",
+    "desktop-shell",
+    "native-file-dialog",
+    "gif",
+    "autohint",
+    "tt-hinting",
+    "text-system-core",
+    "text-edit",
+    "icons",
+    "svg",
+    "layer-effects",
+    "uber-shaders",
+    "wgsl-compiler",
+    "retained-paint",
+    "partial-damage",
+    "virtual-list",
+    "cpu-boot",
+    "png",
+    "jpeg",
+    "webp",
+    "ico",
+    "json",
+    "woff2",
+    "windows-media",
+    "windows-system-material",
+] }
+nexbox_lib = { package = "nexbox", path = "../..", default-features = false }
+rune-log = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+reqwest = { version = "0.11", features = ["stream", "json", "cookies", "__internal_proxy_sys_no_cache"] }
+qrcode = { version = "0.14", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
+base64 = "0.22"
+dirs = "5.0"
+log = "0.4"
+env_logger = "0.11"
+parking_lot = "0.12"
+chrono = "0.4"
+url = "2"
+rfd = "0.15"
+urlencoding = "2.1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+            "Win32_Devices_Display",
+            "Win32_Foundation",
+            "Win32_Globalization",
+            "Win32_Graphics_Gdi",
+            "Win32_Media_Audio",
+            "Win32_Media_Audio_Endpoints",
+            "Win32_NetworkManagement_IpHelper",
+            "Win32_Networking_WinSock",
+            "Win32_Security",
+            "Win32_Storage_FileSystem",
+            "Win32_System_Com",
+            "Win32_System_DataExchange",
+            "Win32_System_JobObjects",
+            "Win32_System_LibraryLoader",
+            "Win32_System_Memory",
+            "Win32_System_Ole",
+            "Win32_System_Power",
+            "Win32_System_ProcessStatus",
+            "Win32_System_Registry",
+            "Win32_System_Services",
+            "Win32_System_SystemInformation",
+            "Win32_System_SystemServices",
+            "Win32_System_Threading",
+            "Win32_System_Time",
+            "Win32_UI_HiDpi",
+            "Win32_UI_Input_KeyboardAndMouse",
+            "Win32_UI_Shell",
+            "Win32_UI_WindowsAndMessaging",
+        ] }
+windows-sys = { version = "0.59", features = [
+            "Win32_Devices_Display",
+            "Win32_Foundation",
+            "Win32_Globalization",
+            "Win32_Graphics_Gdi",
+            "Win32_Graphics_GdiPlus",
+            "Win32_Media_Multimedia",
+            "Win32_NetworkManagement_IpHelper",
+            "Win32_NetworkManagement_Ndis",
+            "Win32_Networking_WinSock",
+            "Win32_Security",
+            "Win32_Storage_FileSystem",
+            "Win32_System_DataExchange",
+            "Win32_System_Diagnostics_Etw",
+            "Win32_System_Diagnostics_ToolHelp",
+            "Win32_System_JobObjects",
+            "Win32_System_LibraryLoader",
+            "Win32_System_Memory",
+            "Win32_System_Power",
+            "Win32_System_ProcessStatus",
+            "Win32_System_Registry",
+            "Win32_System_Services",
+            "Win32_System_SystemInformation",
+            "Win32_System_SystemServices",
+            "Win32_System_Threading",
+            "Win32_System_Time",
+            "Win32_UI_Accessibility",
+            "Win32_UI_ColorSystem",
+            "Win32_UI_HiDpi",
+            "Win32_UI_Input_KeyboardAndMouse",
+            "Win32_UI_Shell",
+            "Win32_UI_WindowsAndMessaging",
+        ] }

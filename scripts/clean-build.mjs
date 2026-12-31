@@ -53,7 +53,7 @@ function remove(target) {
 }
 
 const debugTargets = [
-  "src-tauri/target/debug",
+  "desktop/target/debug",
   "installer/src-tauri/target/debug",
   "uninstaller/src-tauri/target/debug",
   "msix/staging",
@@ -61,7 +61,7 @@ const debugTargets = [
 ];
 
 const allTargets = [
-  "src-tauri/target",
+  "desktop/target",
   "installer/src-tauri/target",
   "uninstaller/src-tauri/target",
   "msix/staging",

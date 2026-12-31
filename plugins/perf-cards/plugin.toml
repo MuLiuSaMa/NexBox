@@ -1,0 +1,5 @@
+id = "perf-cards"
+name = "优化速查卡（多文件+虚拟列表）"
+version = "1.0.0"
+entry = "init.js"
+description = "演示 @self 多文件引用、ui.virtualList 虚拟列表与 view.Memo 局部缓存"

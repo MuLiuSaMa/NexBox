@@ -1,0 +1,73 @@
+# NexBox Additional Terms
+
+NexBox is licensed under the GNU General Public License, version 3 or later.
+The full license text is in the `LICENSE` file. This file records additional
+terms made under Section 7 of the GPL. They apply when you distribute a modified
+version of NexBox, and they do not replace the GPL or limit rights that the GPL
+grants, except as expressly stated in Section 3.
+
+By distributing a modified version, you accept these additional terms. If you do
+not accept them, you may not distribute the modified version.
+
+## 1. Different name
+
+You must use a software name other than "NexBox" for your modified
+distribution, including the application name, installer, package name, and the
+name shown on your website or distribution page. You must not present the
+modified version as the original NexBox product.
+
+## 2. Attribution and origin
+
+You must clearly state in your repository README, distribution page or post,
+support documentation, and the About page of the software that your program is
+based on NexBox, and include the URL of the original repository:
+
+    https://github.com/MuLiuSaMa/NexBox
+
+The notice must be at least as prominent as other third-party attributions in
+your distribution.
+
+## 3. Exception for preset service endpoints
+
+The name requirement in Section 1 does not apply if your modifications consist
+solely of adding preset service endpoints — including the startup
+statistics sender described in Section 4 — without modifying or deleting other
+functionality. In that case you may compile and distribute the software under
+its original name, provided you still comply with Section 2 and the GPL.
+
+## 4. Statistics data and version reporting
+
+The current statistics sender is implemented in:
+
+- File: `desktop/src/utils/sys_info.rs`
+- Function: `check_and_send_statistics()` (search for `nexbox.cn/api/statistics`);
+  called from Rune startup in `desktop/apps/desktop/src/app.rs`
+- Endpoint: `https://nexbox.cn/api/statistics` (POST, JSON)
+- Payload: `{"version":"box-<app version>","os":"<platform>"}` — no personal data
+- Local flag: `statistics-sent.json` under the app data directory
+  (default on Windows: `%APPDATA%\NexBox\statistics-sent.json`, written after the
+  single attempt finishes, whether it succeeds or fails)
+- Public counter: `https://nexbox.cn/api/count`
+
+Under the terms of use of the NexBox website, when you distribute a modified
+version, you are asked to change only the `version` prefix in this sender (or an
+equivalent statistics sender) from `box-` to a prefix of at least three
+letters. Do not hard-code a version number: keep the version supplied by your
+build (`env!("CARGO_PKG_VERSION")`). For example, a build version `1.7.0` with the
+prefix `ABC-` is reported as `ABC-1.7.0`. Send it to the same statistics endpoint,
+unless your modification qualifies for the exception in Section 3. This
+reporting request is a separate term of use for the project's statistics
+service and is not an additional term under GPLv3 Section 7.
+
+## 5. Relationship to the GPL
+
+These terms are additional terms permitted by GPLv3 Section 7 and are not a
+separate license. If a term is held unenforceable, the remaining terms and the
+GPL continue to apply. Nothing in this file limits rights that the GPL grants to
+recipients of unmodified copies or to uses other than distributing a modified
+version.
+
+## 6. Trademarks
+
+This file does not grant any right to use the NexBox name, logo, or other
+trademarks except as necessary for the attribution required by Section 2.

@@ -20,21 +20,30 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
       - name: Install dependencies
         run: npm ci
 
-      # tauri-cli 来自 devDependencies，必须走 npm 脚本；它会先执行
-      # beforeBuildCommand（npm run build）再编译，产物按 productName 命名为 NexBox.exe
-      - name: Build Tauri App
-        run: npm run tauri:build
+      - name: Build hardware monitor
+        run: npm run build:monitor
 
-      # 直接上传单独exe，对应SignPath <pe-file>
+      # 主 UI 已切 Rune：直接 cargo 编译 Rune NexBox.exe（无需 Vite/React dist）
+      - name: Build Rune App
+        run: npm run rune:build
+
+      # 上传薄壳 exe + 应用 dll 两个 PE 文件（平铺在 artifact 根目录），对应 SignPath <pe-file> 规则
       - name: Upload unsigned EXE artifact
         id: upload-unsigned-artifact
         uses: actions/upload-artifact@v4
         with:
           name: nexbox-build
-          path: src-tauri/target/release/nexbox.exe
+          path: |
+            desktop/target/dist-release/NexBox.exe
+            desktop/target/dist-release/NexBox.dll
           retention-days: 14
 
       - name: Submit Signing Request to SignPath

@@ -17,8 +17,9 @@
 
 | 工具                          | 版本要求                             |
 | ----------------------------- | ------------------------------------ |
-| **Node.js**                   | >= 18.x（建议 20+）                  |
-| **Rust**                      | >= 1.90                              |
+| **Node.js**                   | >= 18.x（建议 20+，仅用于 npm 脚本包装） |
+| **Rust**                      | >= 1.99.1（Rune UI crate 要求）      |
+| **.NET SDK**                  | 10.x（构建硬件监控器）               |
 | **Visual Studio Build Tools** | Windows 专用（C++ 桌面开发工作负载） |
 
 ```bash
@@ -26,26 +27,26 @@
 git clone https://github.com/MuLiuSaMa/NexBox.git
 cd NexBox
 
-# 2. 安装依赖
+# 2. 安装 npm 脚本包装
 npm install
 
-# 3. 启动开发模式（带热重载）
-npm run tauri:dev
+# 3. 构建硬件监控器
+npm run build:monitor
+
+# 4. 启动 Rune 开发模式（编译并拉起窗口）
+npm run dev
 ```
 
 项目结构、技术栈与架构说明详见 [README](README.md) 与 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 代码规范
 
-### 前端（React + TypeScript）
+### 界面与后端（Rust + Rune）
 
-- 提交前运行 `npm run format` 统一 Prettier 格式
-- `npm run build` 会执行 TypeScript 类型检查，类型错误会导致 CI 失败
-
-### 后端（Rust）
-
-- 新增 Tauri 命令后需在 `src-tauri/src/lib.rs` 中注册
-- 提交前运行 `cargo check` 确认编译通过，并运行 `cargo test --workspace --manifest-path src-tauri/Cargo.toml` 确认测试通过
+- 主界面与后端均为 Rust：Rune UI 在 `desktop/apps/desktop/` 与 `desktop/crates/nexbox-rune-base/`，服务层在 `desktop/src/`。
+- 共享基础层 `nexbox-rune-base` 不得反向依赖上层 UI 模块；提交前运行 `python scripts/check-rune-arch.py` 检查分层守卫。
+- 新增后端命令后，需在 `desktop/src/cmd_bridge.rs` 的 `match cmd` 中添加命令名分支并映射到对应 Rust 函数。
+- 提交前运行 `cargo check --workspace --manifest-path desktop/Cargo.toml` 确认编译通过，并运行 `cargo test --workspace --manifest-path desktop/Cargo.toml` 确认测试通过。
 
 ### 功能开发约定
 
@@ -72,7 +73,7 @@ docs: 更新 README 功能列表
 3. 推送分支：`git push origin feature/amazing-feature`
 4. 发起 Pull Request，清晰描述改动内容与动机
 
-CI 会自动执行前端构建与 Rust `cargo check` / `cargo test`，请确保全部通过。PR 尽量保持小而聚焦，一个 PR 只解决一件事。
+CI 会自动执行监控器构建、架构守卫与 Rust `cargo check --workspace` / `cargo test --workspace`，请确保全部通过。PR 尽量保持小而聚焦，一个 PR 只解决一件事。
 
 ## 许可证
 

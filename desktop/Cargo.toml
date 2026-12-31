@@ -1,0 +1,315 @@
+[package]
+name = "nexbox"
+version = "27.0.0"
+description = "NexBox - 为现代玩家打造的游戏工具箱"
+authors = ["MuLiu_SaMa"]
+license = "GPL-3.0"
+repository = ""
+edition = "2021"
+rust-version = "1.90"
+
+# 工作区：nx-dl-engine 为独立 crate（edition 2024，承载 FluxDown 搬运源码，
+# 隔离其 let-chains 等新语法对主工程 edition 的影响）
+[workspace]
+resolver = "2"
+members = ["crates/nx-dl-engine", "apps/desktop", "crates/nexbox-rune-base", "apps/desktop-library", "apps/desktop-thin"]
+default-members = ["."]
+
+# 新增的 Rune 子 crate 统一通过 `version.workspace = true` 继承根包版本，不增加手动维护版本号的点。
+[workspace.package]
+version = "27.0.0"
+
+# release 使用 opt-level=3 与 Thin LTO + 16 CGU（兼顾运行速度与链接耗时，避免 Fat LTO 占满内存）；
+# panic 保持默认 unwind（Rune recover_panics 依赖 unwind）；dev 仅保留轻量调试信息。
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = false
+strip = true
+incremental = false
+
+[profile.dev]
+debug = 1
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
+
+# === Rune 快速迭代 profile 矩阵（对齐 opencode packages/desktop 的 profile 设计） ===
+# 原则（opencode docs/fast-builds.md）：
+# 1. 工作区代码用 opt-level = 0（避开 rustc 1.99.1 -O1 误编译问题，同时省去 LLVM 优化大头；
+#    opencode 的 dev / dev-fast 对工作区代码均为 O0，外部依赖才用 O2 保证运行帧率）。
+# 2. 外部依赖首次编译后永久缓存：opt-level = 2, debug = false, codegen-units = 32（统一 host/target，
+#    避免 build.rs 与目标代码把同一依赖拆成两套 CGU 重复编译）。
+# 3. 工作区 codegen-units = 64 + debug = 0：CGU 更细利于增量命中与并行，不生成工作区调试符号加速链接。
+# 4. incremental = true 直接由 Cargo 管理，不再依赖外部 RUSTC_WORKSPACE_WRAPPER 强塞参数（wrapper 二进制
+#    变动会污染 Cargo fingerprint，导致全量乒乓重编）。
+# 5. proc-macro / build 脚本只在宿主编译期运行，-O2 编译极慢且收益极小，单独压到 -O0。
+
+[profile.dev-fast]
+inherits = "dev"
+opt-level = 0
+debug = 0
+lto = false
+incremental = true
+codegen-units = 64
+
+[profile.dev-fast.build-override]
+opt-level = 0
+debug = false
+
+[profile.dev-fast.package]
+"*" = { opt-level = 2, debug = false, codegen-units = 32 }
+nexbox-rune = { opt-level = 0, debug = 0, codegen-units = 64 }
+nexbox-rune-base = { opt-level = 0, debug = 0, codegen-units = 64 }
+syn = { opt-level = 0 }
+proc-macro2 = { opt-level = 0 }
+quote = { opt-level = 0 }
+unicode-ident = { opt-level = 0 }
+serde_derive = { opt-level = 0 }
+thiserror-impl = { opt-level = 0 }
+tokio-macros = { opt-level = 0 }
+async-trait = { opt-level = 0 }
+futures-macro = { opt-level = 0 }
+pin-project-lite = { opt-level = 0 }
+windows-implement = { opt-level = 0 }
+windows-interface = { opt-level = 0 }
+wasm-bindgen-macro = { opt-level = 0 }
+wasm-bindgen-macro-support = { opt-level = 0 }
+wasm-bindgen-shared = { opt-level = 0 }
+displaydoc = { opt-level = 0 }
+yoke-derive = { opt-level = 0 }
+zerofrom-derive = { opt-level = 0 }
+zerovec-derive = { opt-level = 0 }
+zerocopy-derive = { opt-level = 0 }
+synstructure = { opt-level = 0 }
+bumpalo = { opt-level = 0 }
+rustversion = { opt-level = 0 }
+version_check = { opt-level = 0 }
+autocfg = { opt-level = 0 }
+cc = { opt-level = 0 }
+find-msvc-tools = { opt-level = 0 }
+pkg-config = { opt-level = 0 }
+jobserver = { opt-level = 0 }
+shlex = { opt-level = 0 }
+vcpkg = { opt-level = 0 }
+
+# 兼容旧命令名（--profile rune-dev）：与 dev-fast 对齐，不再对 Rune 工作区代码跑 -O2。
+[profile.rune-dev]
+inherits = "dev"
+opt-level = 0
+debug = 0
+lto = false
+incremental = true
+codegen-units = 64
+
+[profile.rune-dev.build-override]
+opt-level = 0
+debug = false
+
+[profile.rune-dev.package]
+"*" = { opt-level = 2, debug = false, codegen-units = 32 }
+nexbox-rune = { opt-level = 0, debug = 0, codegen-units = 64 }
+nexbox-rune-base = { opt-level = 0, debug = 0, codegen-units = 64 }
+
+# 快速优化包档位（对齐 opencode release-quick / release-thin）：
+# 供需要运行速度但不想等 ThinLTO 低 CGU 长编译的验证场景使用；正式发版 release 不变。
+[profile.release-quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+
+[profile.release-thin]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "nexbox_lib"
+crate-type = ["rlib"]
+
+[features]
+default = []
+store-build = []
+
+[build-dependencies]
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["win-resources"] }
+
+[dependencies]
+nx-dl-engine = { path = "crates/nx-dl-engine" }
+tokio-util = { version = "0.7", features = ["io"] }
+filetime = "0.2"
+serde_json = { version = "1.0", features = ["preserve_order"] }
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+# WebView2 COM 接口（按需打开的辅助 Web 窗口，经 host::webview_service 原生 STA 服务管理）
+webview2-com = "0.39"
+windows_wv = { package = "windows", version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_Globalization", "Win32_UI_Input_KeyboardAndMouse"] }
+wmi = "0.14"
+thiserror = "2"
+# __internal_proxy_sys_no_cache：reqwest 0.11 默认在进程内永久缓存系统代理（SYS_PROXIES），
+# 启动时开着代理、之后关闭代理仍会连向已失效的本地代理端口（连接被拒绝）；
+# 开启该特性后每次新建 Client 重新读取系统代理设置
+reqwest = { version = "0.11", features = ["stream", "json", "blocking", "cookies", "__internal_proxy_sys_no_cache"] }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.24"
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = "0.3"
+dirs = "5.0"
+nvml-wrapper = "0.10"
+sysinfo = "0.30"
+chrono = "0.4"
+env_logger = "0.11"
+regex = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+rand = "0.8"
+rfd = "0.15"
+urlencoding = "2.1"
+url = "2"
+base64 = "0.22"
+flate2 = "1"
+bytes = "1"
+dashmap = "6"
+parking_lot = "0.12"
+axum = { version = "0.7", features = ["ws", "multipart"] }
+tower = "0.4"
+tower-http = { version = "0.5", features = ["fs", "cors", "trace"] }
+async-stream = "0.3"
+zip = "2"
+# 网站加速（本地反向代理 + 动态域名证书）：复用已存在的 hyper 1 / rustls 0.23 版本线
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+hyper = { version = "1", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+http = "1"
+http-body-util = "0.1"
+tokio-rustls = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+webpki-roots = "1"
+time = "0.3"
+jpeg-encoder = { version = "0.6", features = ["simd"] }
+btleplug = "0.12"
+libloading = "0.8"
+spin_sleep = "1.3"
+
+# 网易云 EAPI 加密
+md-5 = "0.10"
+aes = "0.8"
+cipher = "0.4"
+cbc = { version = "0.1", features = ["block-padding", "alloc"] }
+num-bigint = "0.4"
+num-traits = "0.2"
+hex = "0.4"
+
+# QQ 音乐搜索签名
+sha1 = "0.10"
+sha2 = "0.10"
+encoding_rs = "0.8"
+
+# 本地音频元数据解析（封面/标题/艺术家/时长）
+lofty = "0.21"
+# === 音乐播放内核（Rust 侧解码 / 输出 / 重采样 / 无锁环形缓冲）===
+cpal = "0.15"
+symphonia = { version = "0.5", features = ["all"] }
+rubato = "0.15"
+rustfft = "6"
+ringbuf = "0.4"
+
+# 存储清理/垃圾清理/大文件扫描
+walkdir = "2"
+jwalk = "0.8"
+glob = "0.3"
+
+# 启动项图标：从 exe 提取图标并编码为 PNG
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_UI_Accessibility",
+    "Win32_UI_ColorSystem",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Memory",
+    "Win32_System_DataExchange",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_System_Diagnostics_Etw",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Time",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_System_Services",
+    "Win32_System_Registry",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_Media_Multimedia",
+    "Win32_Devices_Display",
+] }
+winreg = "0.52"
+winapi = { version = "0.3", features = ["winuser", "windef", "shellapi", "handleapi", "processthreadsapi", "securitybaseapi", "winbase", "winnt", "sddl", "fileapi", "ioapiset", "errhandlingapi", "ntdef", "iphlpapi", "iptypes"] }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Com",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_Devices_Properties",
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Foundation",
+    "Foundation_Collections",
+    "Media",
+    "Media_Control",
+    "Storage",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_System_Services",
+    "Win32_Storage",
+    "Win32_Storage_FileSystem",
+    "UI_UIAutomation",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+    "ApplicationModel",
+    "implement",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_Multimedia",
+    "Win32_System_Power",
+    # 显示概览：WinRT DisplayMonitor（EDID / 三原色 / 亮度 / 连接器）与 Graphics::DisplayAdapterId
+    "Devices_Display",
+    "Graphics",
+] }

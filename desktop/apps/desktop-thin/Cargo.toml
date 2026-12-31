@@ -1,0 +1,14 @@
+[package]
+name = "nexbox-rune-thin"
+version.workspace = true
+description = "Tiny Windows launcher exe that loads the app DLL beside it (no third-party deps)"
+edition = "2021"
+license = "GPL-3.0"
+
+[[bin]]
+name = "nexbox-rune-thin"
+path = "src/main.rs"
+
+[build-dependencies]
+# Already present in the workspace Cargo.lock and src-tauri build-dependencies (zero new crates).
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["win-resources"] }

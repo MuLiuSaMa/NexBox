@@ -1,12 +1,22 @@
-param()
+param(
+    [string]$DistDir = ''
+)
 
 $ErrorActionPreference = "Stop"
 $InstallerProject = "D:\NexBox\installer"
 
 # Read version from main project's Cargo.toml
-$mainCargo = "D:\NexBox\src-tauri\Cargo.toml"
+$mainCargo = "D:\NexBox\desktop\Cargo.toml"
 $version = (Select-String -Path $mainCargo -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
 Write-Host "Main app version: $version" -ForegroundColor Cyan
+
+# Refresh the embedded payload from the current application and monitor build
+if ($DistDir) {
+    & "$PSScriptRoot\pack-payload.ps1" -DistDir $DistDir
+} else {
+    & "$PSScriptRoot\pack-payload.ps1"
+}
+if (-not $?) { throw "Payload build failed" }
 
 # Build installer
 Set-Location $InstallerProject

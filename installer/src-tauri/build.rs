@@ -1,6 +1,6 @@
 fn main() {
     // Read main app version from project root Cargo.toml
-    let main_cargo = std::path::Path::new("../../src-tauri/Cargo.toml");
+    let main_cargo = std::path::Path::new("../../desktop/Cargo.toml");
     if main_cargo.exists() {
         let content = std::fs::read_to_string(main_cargo).unwrap_or_default();
         for line in content.lines() {

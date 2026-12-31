@@ -1,0 +1,21 @@
+[package]
+name = "nexbox-rune-base"
+version.workspace = true
+description = "NexBox Rune shared base (Lane C): theme, glass, icons, fonts, i18n, api — stable and cacheable"
+edition = "2021"
+license = "GPL-3.0"
+
+[dependencies]
+# Inherits exact dependency features from rune-ui so Cargo unifies a single instance.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["text-full", "css-grid", "desktop-shell", "native-file-dialog", "gif", "autohint", "tt-hinting", "text-system-core", "text-edit", "icons", "svg", "layer-effects", "uber-shaders", "wgsl-compiler", "retained-paint", "partial-damage", "virtual-list", "cpu-boot", "png", "jpeg", "webp", "ico", "json", "woff2", "windows-media"] }
+nexbox_lib = { package = "nexbox", path = "../..", default-features = false }
+log = "0.4"
+reqwest = { version = "0.11", features = ["stream", "json", "cookies", "__internal_proxy_sys_no_cache"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+base64 = "0.22"
+
+[build-dependencies]
+# build.rs 从 desktop/locales/*.json 生成内嵌的 zh 表与外部 i18n/<lang>.txt。
+serde_json = "1.0"

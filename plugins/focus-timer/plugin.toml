@@ -1,0 +1,5 @@
+id = "focus-timer"
+name = "专注番茄钟（异步任务示例）"
+version = "1.0.0"
+entry = "init.js"
+description = "演示 task.spawn / await task.wait 后台定时与热重载无缝续跑"

@@ -1,0 +1,26 @@
+[package]
+name = "nexbox-rune-app-lib"
+version.workspace = true
+description = "NexBox Rune app as a cdylib DLL loaded by the thin exe (avoids Windows Defender large-exe pre-launch scan)"
+edition = "2021"
+license = "GPL-3.0"
+
+[lib]
+name = "NexBox"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+store-build = ["nexbox-rune/store-build"]
+
+# cdylib target must stay named `NexBox` so Cargo emits `NexBox.dll` for the thin launcher;
+# silence rustc's crate-name snake_case warning for that intentional file name.
+[lints.rust]
+non_snake_case = "allow"
+
+[dependencies]
+nexbox-rune = { path = "../desktop" }
+
+[build-dependencies]
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["win-resources"] }

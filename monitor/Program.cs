@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using LibreHardwareMonitor.Hardware;
 using System.Runtime.ExceptionServices;
 
@@ -9,12 +8,6 @@ class Program
 {
     private static Computer? _computer;
     private static readonly SensorVisitor _visitor = new(_ => { });
-
-    // JSON 兜底：允许 NaN / Infinity 序列化为字面量，避免整体序列化崩溃
-    private static readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
-    };
 
     static int Main(string[] args)
     {
@@ -51,6 +44,8 @@ class Program
                     _computer.Open();
                     SafeAccept(_computer);
                     Console.Error.WriteLine("[NexBoxMonitor] Computer.Open() 完成");
+                    // ASCII 就绪标记：Rust 端据此判断可以安全发送首次 read，避免固定等待
+                    Console.Error.WriteLine("[NexBoxMonitor] READY");
                 }
                 catch (Exception ex)
                 {
@@ -65,7 +60,9 @@ class Program
             }
 
             var input = Console.In;
-            var output = Console.Out;
+            Stream output = Console.OpenStandardOutput();
+            using var jsonWriter = new SensorJsonWriter();
+            var fallbackContext = new List<SensorReading>(16);
 
             while (true)
             {
@@ -82,7 +79,7 @@ class Program
                     var cmd = JsonSerializer.Deserialize<ReadCommand>(line);
                     if (cmd?.Cmd == "read")
                     {
-                        SafeUpdateAndCollect(output);
+                        SafeUpdateAndCollect(output, jsonWriter, fallbackContext);
                     }
                     else if (cmd?.Cmd == "exit")
                     {
@@ -98,7 +95,7 @@ class Program
         catch (Exception ex)
         {
             var error = JsonSerializer.Serialize(new { error = $"{ex.GetType().Name}: {ex.Message}" });
-            try { Console.WriteLine(error); Console.Out.Flush(); } catch { }
+            try { WriteJsonLine(Console.OpenStandardOutput(), error); } catch { }
             return 1;
         }
         finally
@@ -127,83 +124,155 @@ class Program
     /// <summary>
     /// 安全执行 Update + Collect，任何硬件崩溃都不会拖垮进程
     /// </summary>
-    static void SafeUpdateAndCollect(TextWriter output)
+    static void SafeUpdateAndCollect(
+        Stream output,
+        SensorJsonWriter jsonWriter,
+        List<SensorReading> fallbackContext)
     {
-        // 首次：暴力更新
         UpdateHardware(_computer!.Hardware);
 
-        // 第二次 Accept（有时 Accept 比 Update 更容易触发崩溃，改用 SafeAccept）
-        SafeAccept(_computer);
+        fallbackContext.Clear();
+        jsonWriter.BeginSensors();
+        SafeWriteLhmSensors(_computer.Hardware, jsonWriter, fallbackContext);
 
-        var sensors = new List<SensorReading>();
-        SafeCollectSensors(_computer.Hardware, sensors);
-        SafeAppendTemperatureFallbacks(sensors);
+        int fallbackStart = fallbackContext.Count;
+        SafeAppendTemperatureFallbacks(fallbackContext);
+        for (int i = fallbackStart; i < fallbackContext.Count; i++)
+            jsonWriter.WriteSensor(fallbackContext[i]);
 
-        var response = new SensorsResponse
-        {
-            UpdatedAt = DateTime.UtcNow.ToString("o"),
-            Sensors = sensors
-        };
+        DateTime updatedAt = DateTime.UtcNow;
+        jsonWriter.EndSensors();
+        jsonWriter.BuildResponse(updatedAt);
+        jsonWriter.WriteLine(output);
+    }
 
-        var json = JsonSerializer.Serialize(response, _jsonOptions);
-        output.WriteLine(json);
+    static void WriteJsonLine(Stream output, string json)
+    {
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(json);
+        output.Write(bytes, 0, bytes.Length);
+        output.WriteByte(13);
+        output.WriteByte(10);
         output.Flush();
     }
 
-    static void CollectSensors(IEnumerable<IHardware> hardwareList, List<SensorReading> sensors)
+    static void WriteLhmSensors(
+        IEnumerable<IHardware> hardwareList,
+        SensorJsonWriter jsonWriter,
+        List<SensorReading> fallbackContext)
     {
         foreach (var hw in hardwareList)
         {
-            if (hw.SubHardware.Length > 0)
-            {
-                CollectSensors(hw.SubHardware, sensors);
-            }
+            var subHardware = hw.SubHardware;
+            if (subHardware.Length > 0)
+                WriteLhmSensors(subHardware, jsonWriter, fallbackContext);
+
+            string? hardwareName = null;
+            string? hardwareType = null;
+            string? subHardwareName = null;
 
             foreach (var sensor in hw.Sensors)
             {
-                if (!sensor.Value.HasValue)
+                var sensorValue = sensor.Value;
+                if (!sensorValue.HasValue)
                     continue;
 
-                var value = sensor.Value.Value;
-                // 过滤 NaN / Infinity / -Infinity：
-                // 这些值无法被 JSON 表达（会导致 JsonSerializer 抛异常），且对前端展示无意义
-                // 注：net48 上没有 float.IsFinite，用 IsNaN/IsInfinity 组合判断
+                var value = sensorValue.Value;
                 if (float.IsNaN(value) || float.IsInfinity(value))
                     continue;
-                if (sensor.SensorType == SensorType.Temperature
+
+                var sensorType = sensor.SensorType;
+                if (sensorType == SensorType.Temperature
                     && !TemperatureFallback.IsPlausibleTemperature(value))
                     continue;
 
-                var reading = new SensorReading
+                if (hardwareName == null)
                 {
-                    Hardware = hw.Name,
-                    HardwareType = hw.HardwareType.ToString(),
-                    SubHardware = hw.SubHardware.Length > 0 ? hw.Name : null,
-                    Name = sensor.Name,
-                    SensorType = sensor.SensorType.ToString(),
-                    Value = value,
-                    Unit = GetUnit(sensor.SensorType)
-                };
+                    hardwareName = hw.Name;
+                    hardwareType = hw.HardwareType.ToString();
+                    subHardwareName = subHardware.Length > 0 ? hardwareName : null;
+                }
 
-                sensors.Add(reading);
+                string sensorName = sensor.Name;
+                (string sensorTypeName, string? unit) = GetSensorTypeInfo(sensorType);
+                jsonWriter.WriteSensor(
+                    hardwareName,
+                    hardwareType!,
+                    subHardwareName,
+                    sensorName,
+                    sensorTypeName,
+                    value,
+                    unit);
+                RememberFallbackContext(
+                    fallbackContext,
+                    hardwareName,
+                    hardwareType!,
+                    subHardwareName,
+                    sensorName,
+                    sensorType,
+                    sensorTypeName,
+                    value,
+                    unit);
             }
         }
     }
 
-    /// <summary>
-    /// 安全遍历传感器：将 CollectSensors 整体包在 try/catch 中，
-    /// 防止某个传感器枚举时触发 AccessViolationException 导致进程退出
-    /// </summary>
-    static void SafeCollectSensors(IEnumerable<IHardware> hardwareList, List<SensorReading> sensors)
+    static void SafeWriteLhmSensors(
+        IEnumerable<IHardware> hardwareList,
+        SensorJsonWriter jsonWriter,
+        List<SensorReading> fallbackContext)
     {
         try
         {
-            CollectSensors(hardwareList, sensors);
+            WriteLhmSensors(hardwareList, jsonWriter, fallbackContext);
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[NexBoxMonitor] CollectSensors 异常: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    static void RememberFallbackContext(
+        List<SensorReading> fallbackContext,
+        string hardware,
+        string hardwareType,
+        string? subHardware,
+        string name,
+        SensorType sensorType,
+        string sensorTypeName,
+        float value,
+        string? unit)
+    {
+        bool needsContext = sensorType == SensorType.Temperature
+            || (hardwareType.StartsWith("Gpu", StringComparison.OrdinalIgnoreCase)
+                && !ContainsGpuGroup(fallbackContext, hardware, hardwareType));
+        if (!needsContext)
+            return;
+
+        fallbackContext.Add(new SensorReading
+        {
+            Hardware = hardware,
+            HardwareType = hardwareType,
+            SubHardware = subHardware,
+            Name = name,
+            SensorType = sensorTypeName,
+            Value = value,
+            Unit = unit
+        });
+    }
+
+    static bool ContainsGpuGroup(List<SensorReading> sensors, string hardware, string hardwareType)
+    {
+        foreach (SensorReading sensor in sensors)
+        {
+            if (sensor.HardwareType.StartsWith("Gpu", StringComparison.OrdinalIgnoreCase)
+                && sensor.Hardware == hardware
+                && sensor.HardwareType == hardwareType)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     static void SafeAppendTemperatureFallbacks(List<SensorReading> sensors)
@@ -245,30 +314,30 @@ class Program
         }
     }
 
-    static string? GetUnit(SensorType type)
+    static (string Name, string? Unit) GetSensorTypeInfo(SensorType type)
     {
         return type switch
         {
-            SensorType.Voltage => "V",
-            SensorType.Clock => "MHz",
-            SensorType.Temperature => "°C",
-            SensorType.Load => "%",
-            SensorType.Fan => "RPM",
-            SensorType.Flow => "L/h",
-            SensorType.Control => "%",
-            SensorType.Level => "%",
-            SensorType.Power => "W",
-            SensorType.Data => "GB",
-            SensorType.SmallData => "MB",
-            SensorType.Factor => "",
-            SensorType.Frequency => "Hz",
-            SensorType.Throughput => "B/s",
-            SensorType.Current => "A",
-            SensorType.Energy => "mWh",
-            SensorType.Noise => "dBA",
-            SensorType.Humidity => "%",
-            SensorType.TimeSpan => "s",
-            _ => null
+            SensorType.Voltage => ("Voltage", "V"),
+            SensorType.Clock => ("Clock", "MHz"),
+            SensorType.Temperature => ("Temperature", "°C"),
+            SensorType.Load => ("Load", "%"),
+            SensorType.Fan => ("Fan", "RPM"),
+            SensorType.Flow => ("Flow", "L/h"),
+            SensorType.Control => ("Control", "%"),
+            SensorType.Level => ("Level", "%"),
+            SensorType.Power => ("Power", "W"),
+            SensorType.Data => ("Data", "GB"),
+            SensorType.SmallData => ("SmallData", "MB"),
+            SensorType.Factor => ("Factor", ""),
+            SensorType.Frequency => ("Frequency", "Hz"),
+            SensorType.Throughput => ("Throughput", "B/s"),
+            SensorType.Current => ("Current", "A"),
+            SensorType.Energy => ("Energy", "mWh"),
+            SensorType.Noise => ("Noise", "dBA"),
+            SensorType.Humidity => ("Humidity", "%"),
+            SensorType.TimeSpan => ("TimeSpan", "s"),
+            _ => (type.ToString(), null)
         };
     }
 }

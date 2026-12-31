@@ -142,6 +142,9 @@
 - 地平线 6（ForzaHorizon6）
 - 地平线 5（ForzaHorizon5）
 - 地平线 4（ForzaHorizon4）
+- 飙酷车神：轰鸣盛典（TheCrewMotorfest）
+- 飙酷车神 2（TheCrew2）
+- 飙酷车神（TheCrew）
 - 尘埃拉力赛 2.0（dirt2）
 - 欧洲卡车模拟 2（eurotrucks2）
 - 双人成行（It Takes Two）

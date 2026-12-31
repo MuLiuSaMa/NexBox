@@ -1,0 +1,11 @@
+# Lane A JS Plugin Manifest (aligned with opencode's plugins/<id>/plugin.toml convention)
+# Entry point defaults to `init.js`.
+# Hot reload workflow:
+#   1. Run: pwsh scripts/plugin-studio.ps1
+#   2. Edit init.js (change CODE_TAG or any label below) and press Save.
+#   3. The UI updates in milliseconds with ZERO Rust compilation and your counter/input is kept.
+id = "dev-counter"
+name = "热重载状态测试台"
+version = "1.0.0"
+entry = "init.js"
+description = "验证保存即热重载且状态不丢（saveHotState / loadHotState）"

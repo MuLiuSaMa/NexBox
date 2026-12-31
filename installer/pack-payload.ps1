@@ -1,4 +1,6 @@
-param()
+param(
+    [string]$DistDir = ''
+)
 
 $ErrorActionPreference = "Stop"
 $MainProject = "D:\NexBox"
@@ -15,17 +17,48 @@ if (Test-Path $TempDir) {
 }
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 
-# 1. Main exe
-$mainExe = "$MainProject\src-tauri\target\release\nexbox.exe"
-if (Test-Path $mainExe) {
-    Copy-Item $mainExe $TempDir\
-    Write-Host "  [OK] nexbox.exe"
+# 1. Main exe (thin launcher) + companion app DLL
+if (-not $DistDir) {
+    $DistDir = "$MainProject\desktop\target\dist-release"
+}
+$srcExe = Join-Path $DistDir "NexBox.exe"
+$srcDll = Join-Path $DistDir "NexBox.dll"
+if (-not (Test-Path -LiteralPath $srcExe) -or -not (Test-Path -LiteralPath $srcDll)) {
+    throw "未找到薄壳 release 对（NexBox.exe + NexBox.dll）：$DistDir。请先运行 npm run rune:build，或用 -DistDir 指定签名产物目录"
+}
+Copy-Item -LiteralPath $srcExe -Destination (Join-Path $TempDir "nexbox.exe") -Force
+Copy-Item -LiteralPath $srcDll -Destination (Join-Path $TempDir "nexbox.dll") -Force
+Write-Host "  [OK] nexbox.exe (thin) + nexbox.dll"
+
+# Non-zh i18n & bundled fonts beside exe (fallback to local dist-release when -DistDir only has signed PEs)
+$i18nSrc = Join-Path $DistDir "i18n"
+if (-not (Test-Path -LiteralPath $i18nSrc)) {
+    $i18nSrc = "$MainProject\desktop\target\dist-release\i18n"
+}
+if (Test-Path -LiteralPath $i18nSrc) {
+    New-Item -ItemType Directory -Path "$TempDir\i18n" -Force | Out-Null
+    Copy-Item -Path (Join-Path $i18nSrc '*') -Destination "$TempDir\i18n" -Recurse -Force
+    Write-Host "  [OK] i18n/*"
 } else {
-    Write-Warning "  [WARN] nexbox.exe not found (build main app first)"
+    Write-Warning "  [WARN] i18n not found (non-zh locales will fall back to zh)"
+}
+
+$fontsSrc = Join-Path $DistDir "fonts"
+if (-not (Test-Path -LiteralPath $fontsSrc)) {
+    $fontsSrc = "$MainProject\desktop\target\dist-release\fonts"
+}
+if (Test-Path -LiteralPath $fontsSrc) {
+    New-Item -ItemType Directory -Path "$TempDir\fonts" -Force | Out-Null
+    Get-ChildItem -LiteralPath $fontsSrc -Filter '*.woff2' -File | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "$TempDir\fonts" $_.Name) -Force
+    }
+    Write-Host "  [OK] fonts/*.woff2"
+} else {
+    Write-Warning "  [WARN] fonts not found (MiSans will fall back to system font)"
 }
 
 # 2. Tauri runtime resources
-$appResources = "$MainProject\src-tauri\resources"
+$appResources = "$MainProject\desktop\resources"
 if (Test-Path $appResources) {
     New-Item -ItemType Directory -Path "$TempDir\resources" -Force | Out-Null
     Copy-Item "$appResources\*" "$TempDir\resources\" -Recurse -Force
@@ -41,11 +74,21 @@ if (Test-Path $powerPlans) {
 }
 
 # 4. Monitor files
+$buildMonitor = "$MainProject\scripts\build-monitor.ps1"
+if (-not (Test-Path -LiteralPath $buildMonitor)) {
+    throw "Monitor build script not found: $buildMonitor"
+}
+& $buildMonitor
+if (-not $?) {
+    throw "NexBoxMonitor build failed"
+}
 $monitorDir = "$MainProject\monitor\bin\Release\net48"
 if (Test-Path $monitorDir) {
     New-Item -ItemType Directory -Path "$TempDir\monitor" -Force | Out-Null
     Copy-Item "$monitorDir\*" "$TempDir\monitor\" -Recurse -Force
     Write-Host "  [OK] monitor/*"
+} else {
+    throw "Monitor output directory not found: $monitorDir"
 }
 
 # 5. AQ registry tweak files (apply)
