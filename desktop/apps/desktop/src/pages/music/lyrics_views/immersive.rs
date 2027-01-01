@@ -695,7 +695,7 @@ fn build_immersive_content(s: &AppState) -> El {
     if m.loading_lyrics {
         return root.child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().inert().child(
-                crate::ui::spinner(44.0, fg_text_color, 0.0).looping(LoopSpec::rotation(0.85).essential(true)),
+                icon(&crate::icons::Loader2, 44.0).color(fg_text_color).looping(LoopSpec::rotation(0.85).essential(true)),
             ),
         );
     }

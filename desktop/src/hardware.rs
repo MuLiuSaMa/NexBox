@@ -868,26 +868,31 @@ fn get_nvidia_gpus_with_nvml() -> Result<Vec<GpuInfo>, HardwareError> {
     Ok(gpus)
 }
 
-/// 从 LHML (NexBoxMonitor) 管道获取 GPU 信息，支持所有厂商
-fn get_gpus_from_lhml() -> Vec<GpuInfo> {
-    // 启动早期监控进程仍在初始化 LHM（通常 1~2 秒）。这里等它就绪再读，
-    // 避免首次获取静态硬件信息时丢掉 LHML GPU 列表（表现为打开软件后 GPU 卡片长时间空白）。
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+/// 从 LHML (NexBoxMonitor) 管道获取 GPU 信息，支持所有厂商。
+/// `max_wait_ms` 控制等待 LHM 就绪的最长时间；传 `0` 表示完全非阻塞单次尝试（未就绪立即返回空）。
+fn get_gpus_from_lhml(max_wait_ms: u64) -> Vec<GpuInfo> {
+    // 启动早期监控进程仍在初始化 LHM。允许调用方给一个有界短等待以拿到完整显存/型号，
+    // 但绝不在 get_hardware 主链路上死等数秒（超时或非阻塞模式立即回退 NVML/WMI）。
+    let start = std::time::Instant::now();
+    let deadline = start + std::time::Duration::from_millis(max_wait_ms);
     let response = loop {
         match crate::sensor::read_lhm_sensors() {
             Ok(r) => break r,
             Err(e) => {
                 if e.contains("尚未就绪") {
-                    log::debug!("LHML GPU 查询跳过: {}", e);
-                    if std::time::Instant::now() >= deadline {
-                        log::debug!("LHML GPU 等待就绪超时，跳过");
+                    let now = std::time::Instant::now();
+                    if max_wait_ms == 0 || now >= deadline {
+                        log::debug!("LHML GPU 查询跳过（未就绪）: {}", e);
                         return Vec::new();
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let remain = deadline.saturating_duration_since(now);
+                    std::thread::sleep(std::time::Duration::from_millis(50).min(remain).max(std::time::Duration::from_millis(5)));
                     continue;
                 }
                 log::warn!("LHML GPU 查询失败: {}", e);
-                // 非就绪类失败：与旧逻辑一致，等 200ms 重试一次
+                if max_wait_ms == 0 || std::time::Instant::now() + std::time::Duration::from_millis(200) >= deadline {
+                    return Vec::new();
+                }
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 match crate::sensor::read_lhm_sensors() {
                     Ok(r) => break r,
@@ -1034,7 +1039,7 @@ pub(crate) fn get_gpus_static_from_wmi() -> Vec<GpuStaticInfo> {
     let rows = match wmi_query::wmi_query(
         "SELECT Name, VideoProcessor, AdapterCompatibility, AdapterRAM, DriverVersion, DriverDate, \
          InstalledDisplayDrivers, VideoModeDescription, CurrentHorizontalResolution, \
-         CurrentVerticalResolution, CurrentRefreshRate, PNPDeviceID, DeviceID, Status, \
+         CurrentVerticalResolution, CurrentRefreshRate, PNPDeviceID, DeviceID, InfFilename, Status, \
          VideoArchitecture, VideoMemoryType FROM Win32_VideoController",
     ) {
         Ok(rows) => rows,
@@ -1051,12 +1056,13 @@ pub(crate) fn get_gpus_static_from_wmi() -> Vec<GpuStaticInfo> {
         if name.is_empty() || name.to_lowercase().contains("basic display") {
             continue;
         }
-        // 结构化过滤：物理显卡的 DeviceID 必须含 PCI\VEN_ 且厂商不在虚拟黑名单。
-        // 排除基础显示适配器、RDP 远程显示、SWD 软件设备、虚拟化伪 PCI 显卡、
-        // 以及 MuMu / GameViewer 等非 PCI 路径的 IDD 虚拟显示器。
-        let device_id = row.get("DeviceID").and_then(v_str).unwrap_or_default();
-        if !is_physical_pci_gpu(&device_id) {
-            log::debug!("跳过非物理 PCI 显卡(WMI): {} ({})", name, device_id);
+        // Win32_VideoController 的 DeviceID 是 "VideoController1" 逻辑编号，真正的设备实例路径在 PNPDeviceID。
+        // 必须用 PNPDeviceID（缺失时回退 DeviceID）判定 PCI\VEN_，否则会把所有真实物理显卡全部误过滤。
+        let pnp_id = row.get("PNPDeviceID").and_then(v_str).unwrap_or_default();
+        let raw_device_id = row.get("DeviceID").and_then(v_str).unwrap_or_default();
+        let instance_path = if pnp_id.is_empty() { raw_device_id.clone() } else { pnp_id.clone() };
+        if !is_physical_pci_gpu(&instance_path) {
+            log::debug!("跳过非物理 PCI 显卡(WMI): {} ({})", name, instance_path);
             continue;
         }
         // 已知虚拟显示产品名黑名单兜底（万一以 PCI 路径出现）
@@ -1114,13 +1120,14 @@ pub(crate) fn get_gpus_static_from_wmi() -> Vec<GpuStaticInfo> {
             resolution_width: row.get("CurrentHorizontalResolution").and_then(v_u32),
             resolution_height: row.get("CurrentVerticalResolution").and_then(v_u32),
             refresh_rate: row.get("CurrentRefreshRate").and_then(v_u32),
-            device_id: row.get("DeviceID").and_then(v_str).unwrap_or_default(),
-            pnp_device_id: row
-                .get("PNPDeviceID")
-                .and_then(v_str)
-                .unwrap_or_default(),
+            device_id: instance_path,
+            pnp_device_id: pnp_id,
             status: row.get("Status").and_then(v_str).unwrap_or_default(),
-            inf_filename: row.get("InfName").and_then(v_str).unwrap_or_default(),
+            inf_filename: row
+                .get("InfFilename")
+                .and_then(v_str)
+                .or_else(|| row.get("InfName").and_then(v_str))
+                .unwrap_or_default(),
             video_architecture: None,
             video_memory_type: None,
         });
@@ -1135,7 +1142,7 @@ pub(crate) fn get_gpus_static_from_wmi() -> Vec<GpuStaticInfo> {
     gpus
 }
 
-fn get_gpu_info() -> Vec<GpuInfo> {
+fn get_gpu_info(max_wait_ms: u64) -> Vec<GpuInfo> {
     // NVML（NVIDIA）+ LHML（AMD / Intel / 通用）合并，不再"NVML 命中即返回"。
     // 之前 NVML 有结果时直接 return，会导致 NVIDIA + AMD 组合（核显或双独显）下
     // AMD 显卡只在顶部状态卡出现（顶部走 LHML 全量分组，保留 AMD）、底部没有显卡卡。
@@ -1155,7 +1162,7 @@ fn get_gpu_info() -> Vec<GpuInfo> {
     };
 
     // 2. LHML 获取 AMD / Intel / 其它显卡（内部已有"存在 NVIDIA 独显时跳过 Intel 核显"逻辑，并过滤虚拟显卡）
-    let lhml_gpus: Vec<GpuInfo> = get_gpus_from_lhml()
+    let lhml_gpus: Vec<GpuInfo> = get_gpus_from_lhml(max_wait_ms)
         .into_iter()
         .filter(|g| !is_virtual_gpu_by_name(&g.name))
         .collect();
@@ -1214,8 +1221,8 @@ fn merge_wmi_fields(dynamic: Vec<GpuInfo>, wmi: &[GpuStaticInfo]) -> Vec<GpuStat
                 Some(w) => GpuStaticInfo {
                     name: d.name,
                     vendor: d.vendor,
-                    memory_gb: d.memory_gb,
-                    driver_version: w.driver_version.clone(),
+                    memory_gb: d.memory_gb.or(w.memory_gb),
+                    driver_version: if w.driver_version.is_empty() { d.driver_version } else { w.driver_version.clone() },
                     video_processor: w.video_processor.clone(),
                     adapter_compatibility: w.adapter_compatibility.clone(),
                     driver_date: w.driver_date.clone(),
@@ -1319,8 +1326,8 @@ fn collect_gpu_dynamic_readings() -> Vec<GpuDynamicReading> {
         }
     }
 
-    // 2. AMD / Intel / 通用：LHML（LibreHardwareMonitor）
-    let lhml_result = std::panic::catch_unwind(get_gpus_from_lhml);
+    // 2. AMD / Intel / 通用：LHML（LibreHardwareMonitor）— 非阻塞单次读取，LHM 未就绪时立即跳过。
+    let lhml_result = std::panic::catch_unwind(|| get_gpus_from_lhml(0));
     if let Ok(gpus) = lhml_result {
         for g in &gpus {
             dynamic.push((
@@ -1812,14 +1819,29 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
 
     let gpu_handle = thread::spawn(move || {
         std::panic::catch_unwind(|| {
-            // 静态 WMI 查询与 NVML/LHML 采集并行（不再等 LHML 就绪后再串行查 Win32_VideoController）。
+            // 静态 WMI 查询（PNPDeviceID 全量物理显卡）与 NVML/LHML 并行；LHML 最多等 1.2s
+            // （通常被并行的 CPU/内存/主板 WMI 查询耗时覆盖），绝不阻塞 6 秒。
             let wmi_handle = thread::spawn(get_gpus_static_from_wmi);
-            let dynamic_gpus = get_gpu_info();
+            let dynamic_gpus = get_gpu_info(1200);
             let wmi_gpus = wmi_handle.join().unwrap_or_default();
-            if !dynamic_gpus.is_empty() {
-                return merge_wmi_fields(dynamic_gpus, &wmi_gpus);
+            let mut list = if !dynamic_gpus.is_empty() {
+                merge_wmi_fields(dynamic_gpus, &wmi_gpus)
+            } else {
+                Vec::new()
+            };
+            // 补齐 WMI 枚举到、但动态源未包含的物理显卡（例如 LHM 未就绪跳过核显或 LHML 过滤掉的卡），
+            // 确保 WMI 全量物理显卡列表完整。
+            for w in &wmi_gpus {
+                let wnorm = normalize_gpu_name(&w.name);
+                let covered = !wnorm.is_empty() && list.iter().any(|o| {
+                    let onorm = normalize_gpu_name(&o.name);
+                    onorm == wnorm || onorm.contains(&wnorm) || wnorm.contains(&onorm)
+                });
+                if !covered {
+                    list.push(w.clone());
+                }
             }
-            wmi_gpus
+            list
         })
         .unwrap_or_else(|_| {
             log::error!("GPU 检测线程崩溃，已自动降级");
@@ -2227,15 +2249,12 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
         monitor,
     };
 
-    // 仅在 LHML（NexBoxMonitor）至少成功读取过一次后才写入静态缓存。
-    // 首次调用可能发生在启动头几秒：此时 NVML 可能只有 NVIDIA、LHML 未就绪只剩 WMI 兜底，
-    // 若把这份不完整的 GPU 列表缓存住，顶部状态卡后来出现的 AMD/核显在底部会整个会话缺失。
-    // 不写缓存时下次 get_hardware 会重新构建，自愈成完整列表。
-    if crate::sensor::LHM_EVER_SUCCEEDED.load(std::sync::atomic::Ordering::Relaxed) {
+    // WMI 已用 PNPDeviceID 做权威物理显卡过滤，无需等待 LHML 也能枚举全部物理显卡（含 AMD/Intel 核显），
+    // 因此静态信息直接写入会话缓存；后续 get_hardware 直接命中缓存，不再重复跑全套 WMI 线程。
+    // 显存等动态字段在 get_hardware_info 中每次由 NVML/LHML 动态读数补充更新。
+    {
         let mut cache = STATIC_HARDWARE_CACHE.lock().unwrap();
         *cache = Some(static_info.clone());
-    } else {
-        log::info!("NexBoxMonitor 尚未就绪，本次静态硬件信息不写入缓存");
     }
 
     log::info!("静态硬件信息并行获取完成");

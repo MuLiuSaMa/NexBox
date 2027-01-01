@@ -448,8 +448,38 @@ fn tick_lens(u: &mut ShellUiState, items: &[NavDef], route: &str, is_top: bool, 
     let pb_dur = if pb_target > u.press_block_alpha { 0.12 } else { 0.25 };
     let pb_moving = approach_linear(&mut u.press_block_alpha, pb_target, dt, pb_dur);
 
-    let awake = spring_moving || af_moving || pb_moving
+    let mut awake = spring_moving || af_moving || pb_moving
         || u.press_active || u.dragging || u.lens_releasing || layout_active;
+    // 兜底看门狗：任何原因导致 `awake` 长时间保持为真（弹簧/淡入未收敛、按压/拖拽 Up 事件丢失等）
+    // 都会让 `poll` 每帧 `wake_after(ZERO)` 顶着 180Hz 满速空转（poll 还是返回 false，CPU 飙高）。
+    // 超过 2.5s 直接吸附到目标并清掉交互状态，保证空闲后必然停下来。
+    if awake {
+        if u.lens_awake_t0 <= 0.0 {
+            u.lens_awake_t0 = now;
+        } else if now - u.lens_awake_t0 > 2.5 {
+            if u.press_active || u.dragging || u.lens_releasing {
+                u.press_active = false;
+                u.dragging = false;
+                u.lens_releasing = false;
+            }
+            u.lens_tlift = 0.0;
+            u.active_fill_visible = true;
+            let _ = retarget_lens_pos(u, items, route, is_top);
+            u.lens_px = u.lens_tx;
+            u.lens_py = u.lens_ty;
+            u.lens_lift = u.lens_tlift;
+            u.lens_vx = 0.0;
+            u.lens_vy = 0.0;
+            u.lens_vlift = 0.0;
+            u.active_fill_alpha = if u.active_fill_visible { 1.0 } else { 0.0 };
+            u.press_block_alpha = if u.active_fill_visible { 0.0 } else { 1.0 };
+            u.nav_layout_anim = None;
+            u.lens_awake_t0 = 0.0;
+            awake = false;
+        }
+    } else {
+        u.lens_awake_t0 = 0.0;
+    }
     let commit = awake || layout_moving;
     (awake, commit)
 }
@@ -551,6 +581,8 @@ pub(crate) struct LensViewSig {
     active_fill_visible: bool,
     layout_anim: bool,
     vertical: bool,
+    /// 折射透镜视觉输入是否全部就绪（管线 + 捕获图标纹理，未齐前保持原生玻璃胶囊不闪切）。
+    lens_ready: bool,
     /// Hash of the accent-coloring input (the selected item).
     accent: u64,
 }
@@ -558,7 +590,11 @@ pub(crate) struct LensViewSig {
 /// Accent-tint input that decides which nav item renders in the theme color: only the selected
 /// item (when its resting fill is visible). Hover never recolors a whole item, and the press/drag
 /// lens tint is clipped by the shader, so neither changes the view.
-fn lens_view_sig(u: &ShellUiState, sel_key: &str) -> LensViewSig {
+fn lens_visual_ready(s: &AppState) -> bool {
+    crate::glass::lens_shader_ready() && s.lens_content.is_some()
+}
+
+fn lens_view_sig(u: &ShellUiState, sel_key: &str, lens_ready: bool) -> LensViewSig {
     LensViewSig {
         press_active: u.press_active,
         dragging: u.dragging,
@@ -566,6 +602,7 @@ fn lens_view_sig(u: &ShellUiState, sel_key: &str) -> LensViewSig {
         active_fill_visible: u.active_fill_visible,
         layout_anim: u.nav_layout_anim.is_some(),
         vertical: u.lens_vertical,
+        lens_ready,
         accent: hash_of(&sel_key),
     }
 }
@@ -604,6 +641,7 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
     let store_build = s.ctx.store_build();
     let route = s.route.clone();
     let lang_for_key = if s.glass_on { crate::i18n::current_lang() } else { String::new() };
+    let lens_ready_now = lens_visual_ready(s);
 
     let (awake, sig_changed, lift_changed, has_active_nav, is_top, lpx, lpy, lw, lh, llift, lvertical, swap_began, capture_key_pre) = with_ui_mut(|u| {
         u.now = now;
@@ -613,6 +651,17 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
         let is_top = u.nav_position == "top";
         let items = visible_items(store_build, &u.nav_visibility, &u.nav_order);
         let has_active_nav = selected_nav_path_for(&items, &route).is_some();
+        // 按压/拖拽 watchdog：Up 事件丢失（失焦/跨窗释放等）时 1.5s 强制结束按压态，避免 `awake` 永久为真
+        // 导致 `poll` 每帧 `wake_after(ZERO)` 顶满 180Hz。
+        if (u.press_active || u.dragging) && u.press_t0 > 0.0 && now - u.press_t0 > 1.5 {
+            u.press_active = false;
+            u.dragging = false;
+            u.lens_releasing = false;
+            u.lens_tlift = 0.0;
+            u.active_fill_visible = true;
+            u.press_t0 = 0.0;
+            let _ = retarget_lens_pos(u, &items, &route, is_top);
+        }
         let lift_q_before = lens_lift_q(u.lens_lift);
 
         let sel_key = selected_nav_path_for(&items, &route).unwrap_or("");
@@ -646,7 +695,7 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
         // Compare against the last committed signature instead of poll-entry state: input handlers
         // (press/hover) mutate `ShellUiState` before `poll` runs, so a before/after comparison
         // inside `poll` would miss them and hover/press accent changes would never refresh.
-        let sig_now = lens_view_sig(u, sel_key);
+        let sig_now = lens_view_sig(u, sel_key, lens_ready_now);
         let sig_changed = u.last_lens_view_sig != Some(sig_now) || has_active_nav != u.lens_view_has_active;
         u.last_lens_view_sig = Some(sig_now);
         let lift_changed = lift_q_before != lens_lift_q(u.lens_lift);
@@ -913,6 +962,7 @@ fn stage_drag(s: &mut AppState, d: &mut rune::Drag, tx: &mut Tx) {
             with_ui_mut(|u| {
                 u.active_fill_visible = false;
                 u.press_active = true;
+                u.press_t0 = now_t;
                 u.nav_layout_anim = None;
                 u.press_path = path.clone();
                 u.press_start_x = d.start_x;
@@ -948,6 +998,7 @@ fn stage_drag(s: &mut AppState, d: &mut rune::Drag, tx: &mut Tx) {
                 if !u.press_active {
                     return;
                 }
+                u.press_t0 = now_t;
                 if !u.dragging {
                     let dist = (d.dx * d.dx + d.dy * d.dy).sqrt();
                     if dist > NAV_DRAG_MOVE_ACTIVATE_PX {
@@ -1403,7 +1454,7 @@ pub(crate) fn memo_version(s: &AppState) -> u64 {
         epoch,
         (store_build, s.dark, accent, s.glass_on, glass_blur),
         (route_path, lang.as_str(), font_key),
-        (need_bg_backdrop, lift_q, custom_icons, ui_h),
+        (need_bg_backdrop, lens_visual_ready(s), lift_q, custom_icons, ui_h),
     ))
 }
 
@@ -1416,9 +1467,15 @@ pub(crate) fn view_inner(s: &AppState) -> El {
     let pal: Pal = s.pal();
     let dark = pal.dark;
     let glass_on = s.glass_on;
-    // 视频/纯色等实时背景（无缓存壁纸纹理）：**不做折射**，透镜退回非玻璃样式
-    // （素色底块 + 裁剪主题色扫过），稳定且不依赖捕获/帧缓冲。图片/预设壁纸仍走折射透镜。
-    let lens_glass = glass_on && !crate::glass::lens_needs_backdrop(s.lens_bg.as_ref());
+    // 图片/预设壁纸且折射透镜管线已就绪：走 WGSL 折射透镜。
+    // 管线仍在后台编译的短暂窗口（lens_pending）：用 Rune 原生 backdrop_blur + 与透镜静止态相同的
+    // rest_fill 底色画同位置玻璃胶囊，主题色图标由下方普通图标层直接绘制（use_accent=true），
+    // 使进主页第一帧的选中底色就是最终玻璃底色，管线就绪切回时不发生灰底→玻璃底的跳色。
+    let lens_ready = lens_visual_ready(s);
+    let lens_glass = glass_on
+        && lens_ready
+        && !crate::glass::lens_needs_backdrop(s.lens_bg.as_ref());
+    let lens_pending = glass_on && !lens_ready;
     let accent = pal.accent;
     let icon_color = if dark { rgba(255, 255, 255, 0.8) } else { rgba(0, 0, 0, 0.75) };
     let plain_state_bg = if dark { hex(0x333333) } else { hex(0xE8E8E8) };
@@ -1561,7 +1618,7 @@ pub(crate) fn view_inner(s: &AppState) -> El {
         });
 
     // 1) Lens shadow (glass) / solid selected+press background (non-glass), below nav visuals.
-    if lens_glass && has_active_nav {
+    if (lens_glass || lens_pending) && has_active_nav {
         // Soft drop shadow under the lens (sidebar.tsx: 0 (6+7*lift) (16+12*lift) rgba(0,0,0,0.16+0.22*lift)).
         // 固定尺寸宿主 + 区域隔离重算：lift 改变宽高/圆角/阴影时只重算本子树，外层由 Live 偏移平移。
         stage = stage.child(
@@ -1601,7 +1658,30 @@ pub(crate) fn view_inner(s: &AppState) -> El {
                 .live_offset(&s.nav_lens_stage_off)
                 .size(NAV_LENS_HOST_BOX, NAV_LENS_HOST_BOX),
         );
-    } else if !lens_glass && has_active_nav {
+    }
+
+    // Interim glass body while refraction lens inputs are not all ready: matches the resting
+    // refractive body blend (`mix(mix(w, 1-dark, 0.25), rest_fill, rest_fill.a)` ≈ 59% black / 78% white
+    // over blurred wallpaper) + Rune native backdrop blur, placed below `visuals`.
+    if lens_pending && has_active_nav {
+        let rest_fill = if dark { rgba(0, 0, 0, 0.59) } else { rgba(255, 255, 255, 0.78) };
+        let blur_pt = s.glass_blur.max(2.0);
+        stage = stage.child(
+            el()
+                .key("nav-lens-pending-glass")
+                .instant_changes()
+                .transition(rune::Transition::none())
+                .pixel_snap(false)
+                .pin(Some(0.0), Some(0.0), None, None)
+                .live_offset(&s.nav_lens_pos)
+                .size(p.lens_w, p.lens_h)
+                .radius(p.lens_r)
+                .continuous_corners()
+                .fill(rest_fill)
+                .backdrop_blur(BackdropBlur::new(blur_pt).saturate(1.25))
+                .inert(),
+        );
+    } else if !lens_glass && !lens_pending && has_active_nav {
         // Non-glass selected/press background block (React `data-nav-lens` with plainStateBg):
         // one opaque block that springs between items and grows while pressed, no fade layer.
         stage = stage.child(
@@ -1656,7 +1736,7 @@ pub(crate) fn view_inner(s: &AppState) -> El {
     // accent color, so only the part under the moving lens turns theme color, not the whole item.
     // Outer moves by nav_lens_pos and inner counter-moves by nav_lens_neg so icons stay at stage
     // coordinates on live-only frames without view rebuilds.
-    if !lens_glass && has_active_nav {
+    if !lens_glass && !lens_pending && has_active_nav {
         let tint = el()
             .key("nav-lens-tint")
             .pin(Some(0.0), Some(0.0), None, None)

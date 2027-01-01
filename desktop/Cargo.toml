@@ -1,6 +1,6 @@
 [package]
 name = "nexbox"
-version = "27.0.0"
+version = "27.1.0"
 description = "NexBox - 为现代玩家打造的游戏工具箱"
 authors = ["MuLiu_SaMa"]
 license = "GPL-3.0"
@@ -17,17 +17,45 @@ default-members = ["."]
 
 # 新增的 Rune 子 crate 统一通过 `version.workspace = true` 继承根包版本，不增加手动维护版本号的点。
 [workspace.package]
-version = "27.0.0"
+version = "27.1.0"
 
 # release 使用 opt-level=3 与 Thin LTO + 16 CGU（兼顾运行速度与链接耗时，避免 Fat LTO 占满内存）；
 # panic 保持默认 unwind（Rune recover_panics 依赖 unwind）；dev 仅保留轻量调试信息。
 [profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 16
+# 发版体积优先：Fat LTO + 单 CGU 消除跨 CGU 重复单态化与内部函数，opt-level="s" 控制展开膨胀。
+# 仅影响发版 `release` 档；日常 `dev-fast` 热编译与 `release-quick` / `release-thin` 不变。
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
 debug = false
 strip = true
 incremental = false
+
+# 渲染/纹理解码/FFT 热点依赖保持 O3，避免尺寸优化影响渲染帧率与音频频谱性能。
+[profile.release.package.rune-gpu]
+opt-level = 3
+[profile.release.package.rune-render-core]
+opt-level = 3
+[profile.release.package.rune-render-fx]
+opt-level = 3
+[profile.release.package.rune-present]
+opt-level = 3
+[profile.release.package.rune-text-raster]
+opt-level = 3
+[profile.release.package.rune-text]
+opt-level = 3
+[profile.release.package.rune-layout]
+opt-level = 3
+[profile.release.package.rune-image]
+opt-level = 3
+[profile.release.package.rune-webp]
+opt-level = 3
+[profile.release.package.rune-jpeg]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.rustfft]
+opt-level = 3
 
 [profile.dev]
 debug = 1
@@ -117,11 +145,13 @@ nexbox-rune-base = { opt-level = 0, debug = 0, codegen-units = 64 }
 # 供需要运行速度但不想等 ThinLTO 低 CGU 长编译的验证场景使用；正式发版 release 不变。
 [profile.release-quick]
 inherits = "release"
+opt-level = 3
 lto = false
 codegen-units = 16
 
 [profile.release-thin]
 inherits = "release"
+opt-level = 3
 lto = "thin"
 codegen-units = 16
 
@@ -137,10 +167,13 @@ store-build = []
 
 [build-dependencies]
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["win-resources"] }
+# 构建期压缩内嵌的 winapp2.ini（纯 Rust miniz_oxide 后端，不引入 C zlib），1.8MB 明文规则库压到约 200KB 进 .rdata。
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dependencies]
 nx-dl-engine = { path = "crates/nx-dl-engine" }
 tokio-util = { version = "0.7", features = ["io"] }
+socket2 = "0.6"
 filetime = "0.2"
 serde_json = { version = "1.0", features = ["preserve_order"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -148,12 +181,13 @@ log = "0.4"
 # WebView2 COM 接口（按需打开的辅助 Web 窗口，经 host::webview_service 原生 STA 服务管理）
 webview2-com = "0.39"
 windows_wv = { package = "windows", version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_Globalization", "Win32_UI_Input_KeyboardAndMouse"] }
-wmi = "0.14"
+# 0.14.3 与主 crate `windows = "0.58"` 对齐（0.14.4/0.14.5 升到了 0.59，导致进程内同时编译两套 windows COM 类型）。
+wmi = "=0.14.3"
 thiserror = "2"
-# __internal_proxy_sys_no_cache：reqwest 0.11 默认在进程内永久缓存系统代理（SYS_PROXIES），
-# 启动时开着代理、之后关闭代理仍会连向已失效的本地代理端口（连接被拒绝）；
-# 开启该特性后每次新建 Client 重新读取系统代理设置
-reqwest = { version = "0.11", features = ["stream", "json", "blocking", "cookies", "__internal_proxy_sys_no_cache"] }
+# 统一到 reqwest 0.12（与 nx-dl-engine 一致，消除 reqwest 0.11 + 0.12 双 hyper/http/cookie_store 栈）。
+# 默认特性含 system-proxy：0.12 经 hyper-util `win::with_system` 在每次新建 Client 时直读注册表代理设置（无静态缓存），
+# 保持原先 __internal_proxy_sys_no_cache 防失效本地代理端口的效果。
+reqwest = { version = "0.12", features = ["stream", "json", "blocking", "cookies"] }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.24"
 tokio-stream = { version = "0.1", features = ["sync"] }
@@ -178,14 +212,16 @@ axum = { version = "0.7", features = ["ws", "multipart"] }
 tower = "0.4"
 tower-http = { version = "0.5", features = ["fs", "cors", "trace"] }
 async-stream = "0.3"
-zip = "2"
+# 本 crate 只用 ZipArchive 解压标准 Deflate ZIP（无 ZipWriter）；只开 deflate 特性，不带 bzip2/lzma/xz/额外 zstd 解压库。
+zip = { version = "2", default-features = false, features = ["deflate"] }
 # 网站加速（本地反向代理 + 动态域名证书）：复用已存在的 hyper 1 / rustls 0.23 版本线
 rcgen = { version = "0.13", default-features = false, features = ["ring"] }
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }
 http = "1"
 http-body-util = "0.1"
-tokio-rustls = "0.26"
+# 关闭 tokio-rustls 默认的 aws_lc_rs：rustls 已启用 ring provider，避免 ring + aws-lc-sys 两套加密库同时链入。
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
 webpki-roots = "1"
@@ -253,9 +289,14 @@ windows-sys = { version = "0.59", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_Networking_WinInet",
     "Win32_System_Services",
     "Win32_System_Registry",
     "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_Media_Multimedia",
     "Win32_Devices_Display",

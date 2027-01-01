@@ -375,26 +375,46 @@ fn spawn_refresh_card() {
             api::call("cmd_list_pair_requests", json!({})),
             api::call("cmd_transfer_unsaved_count", json!({}))
         );
-        if let Ok(mut st) = ra().lock() {
+        let data_changed = if let Ok(mut st) = ra().lock() {
+            let mut changed = false;
             if let Ok(v) = &dev_res {
-                st.card.connected = parse_devices(v)
+                let next = parse_devices(v)
                     .into_iter()
                     .filter(|d| d.connected)
                     .map(|d| (d.device_id, d.name))
-                    .collect();
+                    .collect::<Vec<_>>();
+                if st.card.connected != next {
+                    st.card.connected = next;
+                    changed = true;
+                }
             }
             if let Ok(v) = &req_res {
-                st.card.requests = parse_pair_reqs(v)
+                let next = parse_pair_reqs(v)
                     .into_iter()
                     .map(|r| (r.id, r.device_name))
-                    .collect();
+                    .collect::<Vec<_>>();
+                if st.card.requests != next {
+                    st.card.requests = next;
+                    changed = true;
+                }
             }
             if let Ok(v) = &unsaved_res {
-                st.card.unsaved_count = v.as_u64().unwrap_or(0) as usize;
+                let next = v.as_u64().unwrap_or(0) as usize;
+                if st.card.unsaved_count != next {
+                    st.card.unsaved_count = next;
+                    changed = true;
+                }
             }
             st.card_fetching = false;
+            changed
+        } else {
+            false
+        };
+        // 仅在卡片显示数据实际变化时重绘。稳态下不再每 4s 触发全主页重建 + home:redraw 总线事件，
+        // 让 Rune 能自然达到 10s 零重绘进入 rest 并释放未用文本/图片/图层/GPU 缓存（参考 OpenCode 空闲回收模型）。
+        if data_changed {
+            wake_and_redraw();
         }
-        wake_and_redraw();
     });
 }
 
@@ -427,7 +447,9 @@ pub fn card_model() -> RemoteCardModel {
 }
 
 pub fn card_tick(s: &AppState) {
-    card_tick_timer(s.now);
+    if s.pages.home.remote_access_card_enabled {
+        card_tick_timer(s.now);
+    }
 }
 
 pub fn resolve_pair_request_now(id: String, approve: bool) {
@@ -737,9 +759,10 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         st.modal_open_flag = modal_open;
     }
 
-    // Home card refresh only on Home (`card_tick` view helper also drives this).
-    if on_home && card_tick_timer(now) {
-        changed = true;
+    // Home card background refresh only while the card is actually shown on Home.
+    // Spawn 本身不置 `changed`：数据更新到达且内容变化时由 `spawn_refresh_card` 负责唤醒重绘。
+    if on_home && s.pages.home.remote_access_card_enabled {
+        let _ = card_tick_timer(now);
     }
 
     if modal_open {

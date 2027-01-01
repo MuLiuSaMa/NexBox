@@ -56,6 +56,7 @@ Output/
 !desktop/resources/binaries/icc-tools/*.exe
 !desktop/resources/binaries/*.exe
 !desktop/resources/binaries/fxvad/*.exe
+!desktop/resources/nic_aggregation/*.exe
 *.zip
 
 # Tauri
@@ -164,6 +165,9 @@ SteamTools-develop/
 
 # Third-party reference project (downloaded tubatool source, not part of repo)
 tubatool-master/
+
+# Third-party reference project (downloaded HypoMux source, not part of repo)
+HypoMux-main/
 
 # Third-party reference project (downloaded Steam520 source, not part of repo)
 Steam520-main/

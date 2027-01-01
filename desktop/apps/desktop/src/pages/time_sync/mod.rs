@@ -148,33 +148,22 @@ fn start_apply(s: &mut AppState, id: &str) {
 
 fn locale_weekday(idx: usize) -> &'static str {
     match crate::i18n::current_lang().as_str() {
-        "zh" => ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"][idx % 7],
-        "zh-TW" => ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"][idx % 7],
-        "ja" => ["日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"][idx % 7],
-        "fr" => ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"][idx % 7],
-        "de" => ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"][idx % 7],
+        "zh" | "zh-TW" => ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"][idx % 7],
         _ => ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][idx % 7],
     }
 }
 
 fn locale_month(m: usize) -> &'static str {
     let i = m.saturating_sub(1).min(11);
-    match crate::i18n::current_lang().as_str() {
-        "fr" => ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"][i],
-        "de" => ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"][i],
-        _ => ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][i],
-    }
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][i]
 }
 
 fn format_date(d: &chrono::DateTime<Local>) -> String {
     let lang = crate::i18n::current_lang();
     let (y, m, day) = (d.year(), d.month() as usize, d.day());
     match lang.as_str() {
-        "zh" | "zh-TW" | "ja" => format!("{y}年{m}月{day}日"),
-        "en" => format!("{} {day}, {y}", locale_month(m)),
-        "fr" => format!("{day} {} {y}", locale_month(m)),
-        "de" => format!("{day}. {} {y}", locale_month(m)),
-        _ => format!("{y}-{m:02}-{day:02}"),
+        "zh" | "zh-TW" => format!("{y}年{m}月{day}日"),
+        _ => format!("{} {day}, {y}", locale_month(m)),
     }
 }
 

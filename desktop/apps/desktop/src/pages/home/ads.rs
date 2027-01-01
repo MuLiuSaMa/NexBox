@@ -237,17 +237,14 @@ pub(crate) fn needs_anim_frame(_s: &AppState) -> bool {
 pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     ensure_ads_loaded(s);
     let switched = tick_carousels(now);
-    let mut changed = switched;
     if let Ok(st) = ads_state().lock() {
         if st.home.len() > 1 {
             let remain = (CAROUSEL_INTERVAL_SECS - (now - st.home_last_switch).max(0.0)).max(0.05);
             tx.wake_after(std::time::Duration::from_millis((remain * 1000.0) as u64));
         }
-        if st.loading {
-            changed = true;
-        }
     }
-    changed
+    // loading 期间 spinner 由 LoopSpec 自转；拉取结束会调 wake_and_redraw 立即刷新，不再每轮强返 true。
+    switched
 }
 
 fn ad_item_view(ad: &HomeAd, s: &AppState) -> El {

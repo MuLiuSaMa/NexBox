@@ -10,7 +10,7 @@ license = "GPL-3.0"
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["text-full", "css-grid", "desktop-shell", "native-file-dialog", "gif", "autohint", "tt-hinting", "text-system-core", "text-edit", "icons", "svg", "layer-effects", "uber-shaders", "wgsl-compiler", "retained-paint", "partial-damage", "virtual-list", "cpu-boot", "png", "jpeg", "webp", "ico", "json", "woff2", "windows-media"] }
 nexbox_lib = { package = "nexbox", path = "../..", default-features = false }
 log = "0.4"
-reqwest = { version = "0.11", features = ["stream", "json", "cookies", "__internal_proxy_sys_no_cache"] }
+reqwest = { version = "0.12", features = ["stream", "json", "cookies"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }

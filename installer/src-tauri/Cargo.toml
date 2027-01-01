@@ -10,9 +10,9 @@ name = "nexbox_installer_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [profile.release]
-opt-level = 2
-lto = false
-codegen-units = 16
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
 debug = false
 strip = true
 incremental = false
@@ -35,7 +35,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 winreg = "0.52"
 dirs = "5"
-zip = "2"
+# 安装器只读解压 ZIP（无 ZipWriter）：只开 flate2 纯 Rust Deflate 解压 + Zstd(method 93) 解压，不带 zopfli/bzip2/lzma/xz/aes。
+zip = { version = "2", default-features = false, features = ["deflate", "zstd"] }
 mslnk = "0.1"
 
 [target.'cfg(windows)'.dependencies]

@@ -392,22 +392,115 @@ async fn download_package(
 
 #[cfg(target_os = "windows")]
 pub(crate) fn verify_microsoft_signature(path: &Path) -> Result<(), String> {
-    // Extra arguments following PowerShell's -Command are parsed as command text
-    // on Windows PowerShell 5.1. Embed the escaped path in the script instead.
-    let escaped_path = path.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "$signature = Get-AuthenticodeSignature -LiteralPath '{}'; if ($signature.Status -eq 'Valid' -and $signature.SignerCertificate.Subject -match 'Microsoft Corporation') {{ exit 0 }}; Write-Error ('签名校验失败: ' + $signature.Status); exit 1",
-        escaped_path
-    );
-    let output = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| format!("无法校验安装包签名: {}", error))?;
-    if output.status.success() {
-        Ok(())
+    // 原生调用 WinVerifyTrust 校验 Authenticode 签名并读取签名者，不依赖 PowerShell，
+    // 避免精简系统 / 损坏的 PSModulePath 下 Get-AuthenticodeSignature 无法加载模块。
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Security::Cryptography::{
+        CertGetNameStringW, CERT_CONTEXT, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+    };
+    use windows_sys::Win32::Security::WinTrust::{
+        WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+        WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
+        WTD_UI_NONE,
+    };
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: wide.as_ptr(),
+        hFile: std::ptr::null_mut(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut data: WINTRUST_DATA = unsafe { std::mem::zeroed() };
+    data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
+    data.dwUIChoice = WTD_UI_NONE;
+    data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    data.dwUnionChoice = WTD_CHOICE_FILE;
+    data.Anonymous = WINTRUST_DATA_0 { pFile: &mut file_info };
+    data.dwStateAction = WTD_STATEACTION_VERIFY;
+
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe {
+        WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        )
+    };
+
+    let subject = if status == 0 {
+        unsafe {
+            let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+            if provider.is_null() {
+                None
+            } else {
+                let signer = WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
+                if signer.is_null() || (*signer).pasCertChain.is_null() {
+                    None
+                } else {
+                    let cert: *const CERT_CONTEXT = (*(*signer).pasCertChain).pCert;
+                    if cert.is_null() {
+                        None
+                    } else {
+                        let need = CertGetNameStringW(
+                            cert,
+                            CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                            0,
+                            std::ptr::null(),
+                            std::ptr::null_mut(),
+                            0,
+                        );
+                        if need <= 1 {
+                            None
+                        } else {
+                            let mut buf = vec![0u16; need as usize];
+                            let len = CertGetNameStringW(
+                                cert,
+                                CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                                0,
+                                std::ptr::null(),
+                                buf.as_mut_ptr(),
+                                need,
+                            );
+                            if len <= 1 {
+                                None
+                            } else {
+                                buf.truncate(len as usize - 1);
+                                Some(String::from_utf16_lossy(&buf))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        None
+    };
+
+    // 释放 WinVerifyTrust 内部状态
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        );
+    }
+
+    if status != 0 {
+        let detail = match status as u32 {
+            0x800B0100 => "文件未签名".to_string(),
+            0x80096010 => "签名摘要不匹配（文件可能已被篡改）".to_string(),
+            0x800B0109 => "签名证书链不受信任".to_string(),
+            other => format!("错误码 0x{other:08X}"),
+        };
+        return Err(format!("安装包签名校验失败: {detail}"));
+    }
+    match subject {
+        Some(name) if name.contains("Microsoft Corporation") => Ok(()),
+        Some(name) => Err(format!("安装包签名者不是 Microsoft（实际: {name}）")),
+        None => Err("无法读取安装包签名者信息".to_string()),
     }
 }
 

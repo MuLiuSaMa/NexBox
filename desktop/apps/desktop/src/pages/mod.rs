@@ -37,6 +37,7 @@ pub mod mood;
 pub mod mouse_polling;
 pub mod music;
 pub mod network_optimizer;
+pub mod nic_aggregation;
 pub mod nvidia_driver;
 pub mod nvidia_driver_download;
 pub mod nvidia_recording;
@@ -121,6 +122,7 @@ pub fn route_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
         "/context-menu" => context_menu_manager::view(s, cx),
         "/download-accelerator" => download_accelerator::view(s, cx),
         "/website-acceleration" => website_acceleration::view(s, cx),
+        "/nic-aggregation" => nic_aggregation::view(s, cx),
         "/nvidia-recording" => nvidia_recording::view(s, cx),
         "/vac-repair" => vac_repair::view(s, cx),
         "/time-sync" => time_sync::view(s, cx),
@@ -185,6 +187,7 @@ pub fn poll_route(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
         "/context-menu" => context_menu_manager::poll(s, now, tx),
         "/download-accelerator" => download_accelerator::poll(s, now, tx),
         "/website-acceleration" => website_acceleration::poll(s, now, tx),
+        "/nic-aggregation" => nic_aggregation::poll(s, now, tx),
         "/nvidia-recording" => nvidia_recording::poll(s, now, tx),
         "/vac-repair" => vac_repair::poll(s, now, tx),
         "/time-sync" => time_sync::poll(s, now, tx),

@@ -305,15 +305,15 @@ fn item_status_text(item: &DotnetInstallableItem, prog: Option<&DotnetProgress>,
                 } else {
                     t("dotnetCompletion.queued")
                 };
-                (s, info_color(pal))
+                (s, pal.accent)
             }
             "verifying" => {
                 busy = true;
-                (t("dotnetCompletion.verifying"), info_color(pal))
+                (t("dotnetCompletion.verifying"), pal.accent)
             }
             "installing" => {
                 busy = true;
-                (t("dotnetCompletion.installing"), info_color(pal))
+                (t("dotnetCompletion.installing"), pal.accent)
             }
             "error" => {
                 failed = true;
@@ -362,7 +362,7 @@ fn item_row(
     let prog = st.progress_map.get(&item.id);
     let (status_label, status_c, si) = item_status_text(item, prog, pal);
     let tc = type_color(&item.component_type, pal);
-    let info_c = info_color(pal);
+    let accent_c = pal.accent;
 
     let mut version_line = item.version.clone();
     if item.installed {
@@ -412,11 +412,12 @@ fn item_row(
             .xs()
             .min_w(76.0)
             .loading(true)
+            .fg(pal.accent)
             .disabled(true);
         if !s.glass_on {
             busy_b = busy_b
                 .bg(pal.solid_btn_bg())
-                .fg(common::text_color(pal))
+                .fg(pal.accent)
                 .border_c(pal.border_strong)
                 .hover_c(pal.solid_btn_hover());
         }
@@ -525,9 +526,9 @@ fn item_row(
                         .items_center()
                         .mb(4.0)
                         .child(text(detail).font(ts(12.0, 400.0)).color(sub_label_color(pal)).shrink().truncate())
-                        .child(text(format!("{prog_val}%")).font(ts(12.0, 600.0)).color(info_c).shrink_by(0.0)),
+                        .child(text(format!("{prog_val}%")).font(ts(12.0, 600.0)).color(accent_c).shrink_by(0.0)),
                 )
-                .child(ui::controls::progress_exact(prog_val as f32, 100.0, 4.0, pal, Some(info_c))),
+                .child(ui::controls::progress_exact(prog_val as f32, 100.0, 4.0, pal, Some(accent_c))),
         );
     }
     if si.failed {
@@ -994,8 +995,9 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
         }
     }
 
+    // 加载转圈由 s.now 驱动：约 30fps 重绘，避免 80ms 间隔导致的卡顿感
     if s.pages.dotnet_completion.is_scanning || s.pages.dotnet_completion.active_item_id.is_some() {
-        tx.wake_after(Duration::from_millis(80));
+        tx.wake_after(Duration::from_millis(33));
     }
 
     changed

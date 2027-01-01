@@ -356,7 +356,7 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
             .items_center()
             .justify_center()
             .gap(16.0)
-            .child(c::spinner_thick(48.0, pal.accent, 3.0))
+            .child(c::spinner_thick(48.0, pal.accent, 3.0, crate::ui::spin_angle(s.now, 0.9)))
             .child(text(c::t("systemOptimizer.loading")).font(ts(14.0, 400.0)).color(sub_text_color))
     } else {
         // Header action buttons

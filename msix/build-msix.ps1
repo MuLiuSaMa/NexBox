@@ -120,31 +120,30 @@ if ($useReleaseStaging) {
         Write-Warning "Rune 字体目录不存在（MiSans 将回退系统字体）: $fontsSrc"
     }
 
-    foreach ($file in @("nvidiaProfileInspector.exe", "nvidiaProfileInspector.exe.config", "Reference.xml", "PawnIO_setup.exe")) {
+    # PawnIO_setup.exe 只保留 resources\binaries\ 下一份；nvapi64.lib 为链接期文件不随包分发。
+    foreach ($file in @("nvidiaProfileInspector.exe", "nvidiaProfileInspector.exe.config", "Reference.xml")) {
         $src = Join-Path $Root $file
         if (Test-Path $src) { Copy-Item $src (Join-Path $Staging $file) -Force }
         else { Write-Warning "根目录资源不存在，已跳过: $file" }
     }
 
-    $nvapiSrc = Join-Path $Root "R560-developer\amd64\nvapi64.lib"
-    if (Test-Path $nvapiSrc) {
-        $nvapiDir = Join-Path $Staging "R560-developer\amd64"
-        New-Item -ItemType Directory -Path $nvapiDir -Force | Out-Null
-        Copy-Item $nvapiSrc (Join-Path $nvapiDir "nvapi64.lib") -Force
-    } else {
-        Write-Warning "资源文件不存在，已跳过: R560-developer\amd64\nvapi64.lib"
-    }
     $stagingSourceLabel = "Rune release 直接 staging 完成"
 } else {
     if (-not (Test-Path $PayloadZip)) {
         throw "未找到 payload.zip，请先运行 installer\pack-payload.ps1；或移除 -FromPayload 改用 Rune release staging"
     }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($PayloadZip, $Staging)
+    # payload.zip 现为 Zstd (method 93) ZIP，用系统 bsdtar 解压（原生支持 Zstd ZIP）。
+    $tarExe = Join-Path $env:WINDIR "System32\tar.exe"
+    & $tarExe -xf $PayloadZip -C $Staging
+    if ($LASTEXITCODE -ne 0) {
+        throw "bsdtar 解压 payload.zip 失败（exit $LASTEXITCODE）"
+    }
     # MSIX 由系统接管卸载，卸载器不进包
     Remove-Item (Join-Path $Staging "Uninstnexbox.exe") -Force -ErrorAction SilentlyContinue
     $stagingSourceLabel = "payload 解包完成"
 }
+# winapp2.ini 已压缩内嵌进 DLL，运行时只读内嵌版本或 %AppData% 覆盖文件，安装目录这份不再分发。
+Remove-Item (Join-Path $Staging "resources\winapp2.ini") -Force -ErrorAction SilentlyContinue
 # 诊断模式：剥离一切除主程序外的内容（定位服务端 5001 是否由包内文件触发）
 if ($Diagnostic) {
     $tmpAll = "$WorkDir\staging_full"
@@ -230,6 +229,7 @@ $manifest = @"
   </Dependencies>
   <Resources>
     <Resource Language="zh-cn" />
+    <Resource Language="zh-tw" />
     <Resource Language="en-us" />
   </Resources>
   <Applications>

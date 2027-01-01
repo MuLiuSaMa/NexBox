@@ -1,4 +1,6 @@
 fn main() {
+    compress_winapp2_ini();
+
     #[cfg(target_os = "windows")]
     {
         use std::path::PathBuf;
@@ -99,11 +101,29 @@ fn build_native_manifest(manifest_dir: &std::path::Path) {
         std::fs::write(&manifest_path, xml).expect("write native manifest");
     }
     let icon = manifest_dir.join("icons").join("icon.ico");
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "27.0.0".to_string());
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "27.1.0".to_string());
     let exe_name = std::env::var("NEXBOX_NATIVE_EXE_NAME").unwrap_or_else(|_| "nexbox.exe".to_string());
     let res = rune_update::win_install::resources::Resources::new(&icon, &manifest_path, &exe_name, &version)
         .names("新境盒", "新境盒", "MuLiu");
     rune_update::win_install::resources::embed(&res).expect("embed native win resources");
 
     println!("cargo:rustc-link-lib=delayimp");
+}
+
+/// Compress `resources/winapp2.ini` with pure-Rust DEFLATE at build time so the embedded
+/// rule database occupies ~200 KB instead of ~1.8 MB in `.rdata` (runtime inflates once via LazyLock).
+fn compress_winapp2_ini() {
+    use std::io::Write;
+
+    let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let src = manifest_dir.join("resources").join("winapp2.ini");
+    println!("cargo:rerun-if-changed={}", src.display());
+    let raw = std::fs::read(&src).expect("read winapp2.ini for embedded compression");
+
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(&raw).expect("compress winapp2.ini");
+    let compressed = encoder.finish().expect("finish winapp2.ini compression");
+
+    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out_dir.join("winapp2.ini.deflate"), compressed).expect("write compressed winapp2.ini");
 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 use nexbox_lib::host::AppContext;
 use nexbox_lib::sensor::{SensorReading, SensorsResponse};
 use rune::{
-    col, el, icon, row, text, text_input, Align, Color, Cx, El, LineCap, LoopSpec, Path, ScrollSpec,
+    col, el, icon, row, text, text_input, Align, Color, Cx, El, LineCap, Path, ScrollSpec,
     Shadow, Shape, Side, Spring, StrokeStyle, TextEdit, Transition, Tx,
 };
 use serde_json::Value;
@@ -298,7 +298,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 col()
                     .items_center()
                     .gap(16.0)
-                    .child(spinner_el(48.0, hex(0xA0AEC0), 3.0))
+                    .child(spinner_el(48.0, hex(0xA0AEC0), 3.0, crate::ui::spin_angle(s.now, 0.75)))
                     .child(text("正在加载传感器数据...").font(ts(14.0, 400.0)).color(hex(0x718096))),
             ),
         );
@@ -411,18 +411,22 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
 }
 
 /// Optional global poll hook for `app.rs` (idempotently registers listeners as a safety net).
-pub fn poll(s: &mut AppState, _now: f64, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     setup_listeners(s);
+    if s.pages.sensor_monitor.loading {
+        tx.wake_after(Duration::from_millis(50));
+    }
     false
 }
 
-fn spinner_el(size: f32, color: Color, thickness: f32) -> El {
+/// 角度直接写入圆弧起点（不做节点旋转），避免 Rune 把同排文字一起带着转。
+fn spinner_el(size: f32, color: Color, thickness: f32, angle: f32) -> El {
     let r = size * 0.5 - thickness * 0.5 - 0.5;
     let c = size * 0.5;
-    let path = Path::arc([c, c], r, 0.0, PI * 1.45);
+    let path = Path::arc([c, c], r, angle, angle + PI * 1.45);
     let st = StrokeStyle::new().with_cap(LineCap::Round);
     let shape = Shape::new().stroke_path_styled(&path, thickness, &st, color);
-    el().size(size, size).shape(shape).looping(LoopSpec::rotation(0.75))
+    el().size(size, size).shape(shape)
 }
 
 fn filter_dropdown(

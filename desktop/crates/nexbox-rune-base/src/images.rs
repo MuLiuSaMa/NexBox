@@ -99,6 +99,38 @@ impl ImgCache {
         px
     }
 
+    /// 隐藏/最小化时放弃本地/内嵌大图的已解码缓存（壁纸、preset、data URI 等），释放 CPU `Pixels` 与 Rune 图集；
+    /// `url:` 远程图保留，避免恢复窗口时重新走网络下载。
+    pub fn clear_local_retained(&self) {
+        let mut evicted: Vec<Image> = Vec::new();
+        if let Ok(mut st) = self.store.lock() {
+            let keep_keys: Vec<String> = st
+                .order
+                .iter()
+                .filter(|k| k.starts_with("url:"))
+                .cloned()
+                .collect();
+            let mut keep_map = HashMap::new();
+            let mut keep_sizes = HashMap::new();
+            let mut total = 0usize;
+            for key in keep_keys {
+                if let Some(img) = st.map.remove(&key) {
+                    let sz = st.sizes.remove(&key).unwrap_or(0);
+                    total += sz;
+                    keep_map.insert(key.clone(), img);
+                    keep_sizes.insert(key, sz);
+                }
+            }
+            evicted.extend(st.map.drain().map(|(_, v)| v));
+            st.sizes.clear();
+            st.map = keep_map;
+            st.sizes = keep_sizes;
+            st.order.retain(|k| k.starts_with("url:"));
+            st.total_bytes = total;
+        }
+        drop(evicted);
+    }
+
     pub fn cached(&self, key: &str) -> Option<Pixels> {
         let mut st = self.store.lock().unwrap_or_else(|e| e.into_inner());
         let px = st.map.get(key).map(|img| img.pixels().clone())?;

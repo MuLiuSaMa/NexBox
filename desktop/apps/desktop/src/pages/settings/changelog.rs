@@ -314,8 +314,6 @@ pub(crate) fn format_release_date(iso: &str, locale: &str) -> String {
     let y = y as u32;
     match locale {
         "en" => format!("{m:02}/{d:02}/{y}"),
-        "de" => format!("{d:02}.{m:02}.{y}"),
-        "fr" => format!("{d:02}/{m:02}/{y}"),
         _ => format!("{y}/{m:02}/{d:02}"),
     }
 }

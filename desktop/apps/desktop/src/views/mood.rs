@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use nexbox_lib::host::AppContext;
 use rune::{
-    col, el, icon, row, text, text_input, Align, Color, Cx, El, Family, LineCap, LoopSpec, Path,
+    col, el, icon, row, text, text_input, Align, Color, Cx, El, Family, LineCap, Path,
     ScrollSpec, Shadow, Shape, Spring, StrokeStyle, TextEdit, TextStyle, Transition, Tx,
 };
 use serde_json::{json, Value};
@@ -326,13 +326,15 @@ fn get_initials(name: &str) -> String {
     }
 }
 
-fn spinner_el(size: f32, color: Color, thickness: f32) -> El {
+/// 角度直接写入圆弧起点（不做节点旋转），避免 Rune 把同排文字一起带着转。
+fn spinner_el(size: f32, color: Color, thickness: f32, angle: f32) -> El {
     let r = size * 0.5 - thickness * 0.5 - 0.5;
     let c = size * 0.5;
-    let path = Path::arc([c, c], r, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * 1.5);
+    let start = -std::f32::consts::FRAC_PI_2 + angle;
+    let path = Path::arc([c, c], r, start, start + std::f32::consts::PI * 1.5);
     let st = StrokeStyle::new().with_cap(LineCap::Round);
     let shape = Shape::new().stroke_path_styled(&path, thickness, &st, color);
-    el().size(size, size).shape(shape).looping(LoopSpec::rotation(0.8))
+    el().size(size, size).shape(shape)
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -765,7 +767,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .gap(16.0)
                 .raise()
                 .transition(Transition::opacity())
-                .child(spinner_el(32.0, hex(0x805AD5), 3.0))
+                .child(spinner_el(32.0, hex(0x805AD5), 3.0, crate::ui::spin_angle(s.now, 0.8)))
                 .child(
                     text(connecting)
                         .font(ts(16.0, 600.0))
@@ -782,13 +784,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 /// Optional global poll hook for `app.rs` (safety-net listener registration / initial fetch).
-pub fn poll(s: &mut AppState, _now: f64, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     setup_listeners(s);
     if !s.pages.mood.inited {
         s.pages.mood.inited = true;
         let filter = s.pages.mood.filter.clone();
         start_fetch(s, filter);
         return true;
+    }
+    if s.pages.mood.loading {
+        tx.wake_after(Duration::from_millis(50));
     }
     false
 }

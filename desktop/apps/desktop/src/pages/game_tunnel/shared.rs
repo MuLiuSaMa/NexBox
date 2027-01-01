@@ -10,7 +10,7 @@ use crate::i18n::t;
 use crate::state::AppState;
 use crate::theme::{hex, rgba, ts, Pal, R_3XL, R_LG, R_XL};
 use crate::widgets::GlassCardOpts;
-use crate::{icons, ui, widgets};
+use crate::{icons, widgets};
 
 pub fn sub_c(pal: &Pal) -> Color {
     if pal.dark { hex(0xA0AEC0) } else { hex(0x718096) }
@@ -142,7 +142,7 @@ pub fn btn(
     }
     if loading {
         let sz = if size_xs { 12.0 } else { 14.0 };
-        r = r.child(ui::spinner(sz, fg, 0.0).looping(LoopSpec::rotation(0.8).essential(true)));
+        r = r.child(icon(&icons::Loader2, sz).color(fg).looping(LoopSpec::rotation(0.8).essential(true)));
     } else if let Some(ic_el) = ic {
         r = r.child(ic_el);
     }
@@ -318,7 +318,7 @@ pub fn step_list(steps: &[TunnelStep], s: &AppState) -> El {
         let lead: El = if is_done {
             icon(&icons::Check, 14.0).color(hex(0x22C55E))
         } else if is_active {
-            ui::spinner(14.0, pal.accent, 0.0).looping(LoopSpec::rotation(0.8).essential(true))
+            icon(&icons::Loader2, 14.0).color(pal.accent).looping(LoopSpec::rotation(0.8).essential(true))
         } else {
             icon(&icons::Circle, 14.0).color(pending_color)
         };

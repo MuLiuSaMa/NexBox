@@ -9,7 +9,7 @@
 //! never uses outer box shadows (only 4-layer inset highlights + thin border + backdrop blur).
 
 use std::cell::RefCell;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -115,7 +115,7 @@ fn phase_duration(p: Phase) -> Option<f64> {
 
 fn next_boundary_ms(hv: &HostVisual, now: f64) -> Option<f64> {
     let dur = phase_duration(hv.phase)?;
-    Some(((hv.phase_t0 + dur - now) * 1000.0).max(2.0))
+    Some(((hv.phase_t0 + dur - now) * 1000.0).max(16.0))
 }
 
 fn enter_phase(hv: &mut HostVisual, phase: Phase, t0: f64) {
@@ -496,7 +496,7 @@ pub fn desktop_island_poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     if let Some(due) = store::next_close_deadline() {
         wake_ms = wake_ms.min(((due - now) * 1000.0).max(5.0).min(500.0));
     }
-    tx.wake_after(Duration::from_millis(wake_ms.round().max(2.0) as u64));
+    tx.wake_after(Duration::from_millis(wake_ms.round().max(16.0) as u64));
 
     if changed {
         if !tx.input_waiting {
@@ -786,19 +786,11 @@ fn status_icon(status: &str, icon_key: Option<&str>, primary: Color, size: f32) 
     let color = status_palette(status, primary);
     if status == "loading" && icon_key.is_none() {
         let spin_size = size * 0.85;
-        let k = spin_size / 24.0;
-        let st = stroke_style();
-        let track = Path::arc([12.0, 12.0], 9.0, 0.0, TAU).close();
-        let arc = Path::from_svg("M12 3a9 9 0 0 1 8.4 5.2");
-        let shape = Shape::new()
-            .stroke_path_styled(&track, 2.6 * k, &st, color.alpha(0.28))
-            .stroke_path_styled(&arc, 2.6 * k, &st, color)
-            .view_box(24.0, 24.0);
+        // 图标字形旋转（渲染器驱动），不用形状节点旋转，避免 Rune 把同排文字一起带着转。
         return row().size(size, size).center().inert().child(
-            el()
-                .size(spin_size, spin_size)
-                .shape(shape)
-                .looping(LoopSpec::rotation(0.9).essential(true)),
+            icon(&icons::Loader2, spin_size)
+                .color(color)
+                .looping(LoopSpec::rotation(0.9).fps(30.0).essential(true)),
         );
     }
 

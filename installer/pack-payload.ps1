@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$DistDir = ''
 )
 
@@ -36,9 +36,15 @@ if (-not (Test-Path -LiteralPath $i18nSrc)) {
     $i18nSrc = "$MainProject\desktop\target\dist-release\i18n"
 }
 if (Test-Path -LiteralPath $i18nSrc) {
-    New-Item -ItemType Directory -Path "$TempDir\i18n" -Force | Out-Null
-    Copy-Item -Path (Join-Path $i18nSrc '*') -Destination "$TempDir\i18n" -Recurse -Force
-    Write-Host "  [OK] i18n/*"
+    $i18nDst = Join-Path $TempDir "i18n"
+    New-Item -ItemType Directory -Path $i18nDst -Force | Out-Null
+    foreach ($name in @('en.txt', 'zh-TW.txt')) {
+        $src = Join-Path $i18nSrc $name
+        if (Test-Path -LiteralPath $src) {
+            Copy-Item -LiteralPath $src -Destination $i18nDst -Force
+        }
+    }
+    Write-Host "  [OK] i18n (en, zh-TW)"
 } else {
     Write-Warning "  [WARN] i18n not found (non-zh locales will fall back to zh)"
 }
@@ -57,12 +63,14 @@ if (Test-Path -LiteralPath $fontsSrc) {
     Write-Warning "  [WARN] fonts not found (MiSans will fall back to system font)"
 }
 
-# 2. Tauri runtime resources
+# 2. Runtime resources
 $appResources = "$MainProject\desktop\resources"
 if (Test-Path $appResources) {
     New-Item -ItemType Directory -Path "$TempDir\resources" -Force | Out-Null
     Copy-Item "$appResources\*" "$TempDir\resources\" -Recurse -Force
-    Write-Host "  [OK] resources/*"
+    # winapp2.ini 已压缩内嵌进 DLL，运行时只读内嵌版本或 %AppData% 覆盖文件，磁盘这份无人读取，剔除避免重复分发。
+    Remove-Item (Join-Path $TempDir "resources\winapp2.ini") -Force -ErrorAction SilentlyContinue
+    Write-Host "  [OK] resources/* (已剔除重复 winapp2.ini)"
 }
 
 # 3. Power plans
@@ -108,11 +116,11 @@ if (Test-Path $aqRegistryRestore) {
 }
 
 # 7. Flat root files
+# PawnIO_setup.exe 仅保留 resources\binaries\PawnIO_setup.exe 一份（pawnio_driver.rs 候选路径 2 可直接命中），不再根目录重复一份。
 $rootFiles = @(
     "nvidiaProfileInspector.exe",
     "nvidiaProfileInspector.exe.config",
-    "Reference.xml",
-    "PawnIO_setup.exe"
+    "Reference.xml"
 )
 foreach ($file in $rootFiles) {
     $src = "$MainProject\$file"
@@ -124,16 +132,7 @@ foreach ($file in $rootFiles) {
     }
 }
 
-# 8. NVAPI lib
-$nvapiDir = "$TempDir\R560-developer\amd64"
-New-Item -ItemType Directory -Path $nvapiDir -Force | Out-Null
-$nvapiLib = "$MainProject\R560-developer\amd64\nvapi64.lib"
-if (Test-Path $nvapiLib) {
-    Copy-Item $nvapiLib $nvapiDir\
-    Write-Host "  [OK] R560-developer/amd64/nvapi64.lib"
-} else {
-    Write-Warning "  [WARN] nvapi64.lib not found (skipping)"
-}
+# 8. nvapi64.lib 仅 desktop/build.rs 链接期使用，运行时从系统目录加载 nvapi64.dll，不再随包分发。
 
 # 9. Uninstaller
 $uninstExe = "$UninstallerProject\src-tauri\target\release\uninstnexbox.exe"
@@ -144,14 +143,25 @@ if (Test-Path $uninstExe) {
     Write-Warning "  [WARN] Uninstnexbox.exe not found (build uninstaller first)"
 }
 
-# 10. Create ZIP
-Write-Host "`nCompressing payload..." -ForegroundColor Cyan
+# 10. Create Zstd-compressed ZIP (method 93) via Windows built-in bsdtar (System32\tar.exe)
+# 相比 .NET Deflate，对机器码压缩率提升约 18%（实测 nexbox.dll 67.3MB -> 54.8MB），且安装端 Rust `zip` 开启 `zstd` 特性可直接解压。
+Write-Host "`nCompressing payload (Zstd method 93)..." -ForegroundColor Cyan
 if (Test-Path $PayloadZip) {
     Remove-Item $PayloadZip -Force
 }
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($TempDir, $PayloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+$tarExe = Join-Path $env:WINDIR "System32\tar.exe"
+if (-not (Test-Path -LiteralPath $tarExe)) {
+    throw "未找到 Windows 系统 bsdtar（$tarExe），无法生成 Zstd 压缩包"
+}
+$topEntries = @(Get-ChildItem -LiteralPath $TempDir -Force | ForEach-Object { $_.Name })
+if ($topEntries.Count -eq 0) {
+    throw "payload 暂存目录为空，拒绝打包"
+}
+& $tarExe -cf $PayloadZip --format=zip --options zip:compression=zstd -C $TempDir @topEntries
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $PayloadZip)) {
+    throw "bsdtar 生成 Zstd payload.zip 失败（exit $LASTEXITCODE）"
+}
 
 $zipSize = (Get-ChildItem $PayloadZip).Length
 $fileCount = (Get-ChildItem $TempDir -Recurse -File | Measure-Object).Count

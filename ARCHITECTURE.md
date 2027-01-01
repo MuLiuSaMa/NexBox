@@ -62,7 +62,7 @@ NexBox 是基于纯 Rust 原生 GUI 框架 **Rune** 的 Windows 桌面应用，�
   - `tray.rs`、`tray_menu.rs`：原生托盘图标事件与托盘菜单窗口。
 - `desktop/crates/nexbox-rune-base/`（包名 `nexbox-rune-base`，共享基础层）：
   - `theme.rs`、`glass.rs`、`icons.rs`、`images.rs`、`fonts.rs`：主题色、液态玻璃/透镜合成、矢量图标、图片缓存解码与字体加载。
-  - `i18n.rs`、`i18n_data.rs`：i18n 扁平键运行时（`zh` 内嵌于二进制，其余 5 种语言从 exe 旁 `i18n/<lang>.txt` 按需读取并校验长度与 FNV-1a 哈希，缺失回退中文）。
+  - `i18n.rs`、`i18n_data.rs`：i18n 扁平键运行时（仅支持 `zh` / `zh-TW` / `en`；`zh` 内嵌于二进制，其余 2 种语言从 exe 旁 `i18n/<lang>.txt` 按需读取并校验长度与 FNV-1a 哈希，缺失回退中文）。
   - `api.rs`：Rune 侧访问后端与设置的入口（`call` / `call_bg` 走 `cmd_bridge`，`drain_events` 将后端事件泵入 Rune 帧循环，`read_setting` / `write_setting` 封装设置存储）。
   - 分层约束：基础层不得引用 `state`、`pages`、`ui`、`comp`、`widgets`、`views`、`shell`、`app`、`windows` 等上层模块，由 `scripts/check-rune-arch.py` 静态检查。
 
@@ -195,7 +195,7 @@ NexBox/
 │   │   ├── nexbox-rune-base/     # Rune 共享基础层（主题/玻璃/图标/字体/i18n/api）
 │   │   └── nx-dl-engine/         # 独立下载引擎 crate
 │   ├── assets/                   # Rune 编译期内嵌图片与图标资源
-│   ├── locales/                  # 六语言 JSON 源（构建期生成内嵌/外置 i18n 表）
+│   ├── locales/                  # 三语言 JSON 源（zh / zh-TW / en，构建期生成内嵌/外置 i18n 表）
 │   ├── resources/                # 打包运行资源（icc-presets、binaries 等）
 │   ├── icons/                    # 应用图标
 │   └── Cargo.toml                # Cargo workspace 配置
@@ -246,7 +246,7 @@ cargo check --workspace --manifest-path desktop/Cargo.toml
 ## 9. 扩展指引
 
 1. **新增后端能力**：在 `desktop/src/` 新建模块并在 `desktop/src/lib.rs` 声明 `pub mod`；在 `desktop/src/cmd_bridge.rs` 的 `match cmd` 中增加命令名分支，用 `req` / `opt` 解析 JSON 参数、调用对应 Rust 函数并 `serde_json::to_value` 返回（同步阻塞函数使用 `tokio::task::spawn_blocking` 包裹）。
-2. **新增页面**：在 `desktop/apps/desktop/src/pages/` 新建模块并在 `pages/mod.rs` 声明，在 `pages/mod.rs` 的路由分发（`view` 与需要的 `poll`）中注册路径；同步侧栏/工具索引（如 `sidebar.rs`、`global_search.rs` 或 `builtin_tools` 索引）以及 `desktop/locales/` 六套语言包。
+2. **新增页面**：在 `desktop/apps/desktop/src/pages/` 新建模块并在 `pages/mod.rs` 声明，在 `pages/mod.rs` 的路由分发（`view` 与需要的 `poll`）中注册路径；同步侧栏/工具索引（如 `sidebar.rs`、`global_search.rs` 或 `builtin_tools` 索引）以及 `desktop/locales/` 三套语言包（`zh`、`zh-TW`、`en`）。
 3. **新增设置项**：使用 kebab-case 键名，通过 `api::read_setting` / `api::write_setting`（`settings.json`）持久化；需要即时生效或跨窗口同步的走 `AppContext` 事件通知或共享 `AppState` 字段，不重启应用。
 4. **新增原生窗口**：在 `desktop/apps/desktop/src/windows.rs` 中为新标签添加 `SharedWindowSpec<AppState>` 构建分支与标题/尺寸映射（参考 `main`、`desktop-lyrics`、`sensor-monitor` 分支），并通过 `WindowOptions` 配置透明、置顶、鼠标穿透等属性；托盘弹窗类窗口参考 `tray_menu.rs`。
 5. **提交前检查**：运行 `cargo check --workspace --manifest-path desktop/Cargo.toml`、`cargo test --workspace --manifest-path desktop/Cargo.toml` 与 `python scripts/check-rune-arch.py`。

@@ -53,19 +53,22 @@ pub fn progress_exact(value: f32, max: f32, h: f32, pal: &Pal, color: Option<Col
         .child(el().grid_place(1, 1, 0, 1).h(h))
 }
 
-/// Arc spinner with renderer-owned continuous rotation loop (display rate, no timer rebuilds).
 /// 静态圆弧 spinner：按调用方传入的角度旋转绘制（由 `s.now` 驱动重绘）。
-/// 不用 `.looping(LoopSpec::rotation)`：looping 旋转在部分布局下会把同排文字一起带着转。
+/// 角度直接写入圆弧起点，不做节点旋转：Rune 的 rotate / looping rotation 在部分布局下会把同排文字一起带着转。
 pub fn spinner(size: f32, color: Color, angle_rad: f32) -> El {
     let r = size * 0.5 - 2.0;
     let c = size * 0.5;
-    let path = Path::arc([c, c], r, 0.0, PI * 1.45);
+    let path = Path::arc([c, c], r, angle_rad, angle_rad + PI * 1.45);
     let st = StrokeStyle::new().with_cap(LineCap::Round);
     let shape = Shape::new().stroke_path_styled(&path, 2.2, &st, color);
     el().size(size, size)
         .shape(shape)
-        .rotate(angle_rad)
         .transition(rune::Transition::none())
+}
+
+/// `s.now` 驱动的顺时针旋转角度（每 `period_secs` 秒一圈）
+pub fn spin_angle(now: f64, period_secs: f64) -> f32 {
+    ((now.rem_euclid(period_secs)) / period_secs * std::f64::consts::TAU) as f32
 }
 
 pub fn radio(on: bool, pal: &Pal) -> El {

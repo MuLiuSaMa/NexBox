@@ -328,7 +328,10 @@ impl DButton {
 }
 
 fn ui_spinner(size: f32, color: Color) -> El {
-    crate::ui::spinner(size, color, 0.0).looping(rune::LoopSpec::rotation(0.9).essential(true))
+    // 用图标字形旋转（渲染器驱动），不用形状节点旋转，避免 Rune 把同排文字一起带着转。
+    icon(&crate::icons::Loader2, size)
+        .color(color)
+        .looping(rune::LoopSpec::rotation(0.9).essential(true))
 }
 
 pub fn spinner(size: f32, color: Color) -> El {

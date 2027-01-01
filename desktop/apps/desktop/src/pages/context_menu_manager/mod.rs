@@ -300,7 +300,7 @@ fn row_action_btn(s: &AppState, hide_btn: bool, is_op: bool, btn_color: Color, h
         .help(c::t(if hide_btn { "contextMenu.hide" } else { "contextMenu.restore" }));
 
     if is_op {
-        b = b.child(c::spinner(14.0, btn_color)).opacity(0.7);
+        b = b.child(c::spinner(14.0, btn_color, crate::ui::spin_angle(s.now, 0.9))).opacity(0.7);
     } else {
         let ic = if hide_btn { rune::icon(&icons::Ban, 14.0).color(btn_color) } else { rune::icon(&icons::RotateCcw, 14.0).color(btn_color) };
         b = b.child(ic).hover(hover_bg).on_press(on_press);
@@ -424,7 +424,7 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
                 .py(48.0)
                 .items_center()
                 .gap(8.0)
-                .child(c::spinner(32.0, pal.accent))
+                .child(c::spinner(32.0, pal.accent, crate::ui::spin_angle(s.now, 0.9)))
                 .child(text(c::t("contextMenu.scanning")).font(ts(16.0, 400.0)).color(sub_text_color))
         } else if filtered_menu.is_empty() {
             col()
@@ -574,7 +574,7 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
                 .py(48.0)
                 .items_center()
                 .gap(8.0)
-                .child(c::spinner(32.0, pal.accent))
+                .child(c::spinner(32.0, pal.accent, crate::ui::spin_angle(s.now, 0.9)))
                 .child(text(c::t("contextMenu.scanning")).font(ts(16.0, 400.0)).color(sub_text_color))
         } else if filtered_pc.is_empty() {
             col()

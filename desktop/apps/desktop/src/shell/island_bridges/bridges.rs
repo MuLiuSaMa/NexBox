@@ -1436,7 +1436,7 @@ pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     let mut next_frame = false;
     if host_sum.any_transitioning {
         if let Some(ms) = host_sum.next_phase_ms {
-            wake_ms = wake_ms.min(ms.max(4.0));
+            wake_ms = wake_ms.min(ms.max(16.0));
         } else {
             next_frame = true;
         }
@@ -1474,7 +1474,7 @@ pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
         wake_ms = wake_ms.min(30.0);
     }
 
-    tx.wake_after(Duration::from_millis(wake_ms.round().max(2.0) as u64));
+    tx.wake_after(Duration::from_millis(wake_ms.round().max(16.0) as u64));
     if next_frame {
         tx.wake_after(Duration::ZERO);
     }

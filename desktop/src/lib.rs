@@ -48,6 +48,7 @@ pub mod mouse_poll;
 pub mod music;
 pub mod music_player;
 pub mod network_optimize;
+pub mod nic_aggregation;
 #[allow(dead_code, unused_imports)]
 pub mod netease_lyrics;
 pub mod nvapi;

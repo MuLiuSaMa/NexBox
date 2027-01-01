@@ -16,7 +16,7 @@ use crate::i18n::{t, tf};
 use crate::state::AppState;
 use crate::theme::{hex, rgba, ts, Pal, R_LG, R_MD, R_SM, R_XL};
 use crate::widgets::GlassCardOpts;
-use crate::{icons, ui, widgets};
+use crate::{icons, widgets};
 
 use chart::format_bytes;
 
@@ -731,7 +731,7 @@ impl BtnSpec {
             r = r.on_press(on_press);
         }
         if self.loading {
-            r = r.child(ui::spinner(if self.size_xs { 12.0 } else { 14.0 }, self.fg, 0.0).looping(LoopSpec::rotation(0.8).essential(true)));
+            r = r.child(icon(&icons::Loader2, if self.size_xs { 12.0 } else { 14.0 }).color(self.fg).looping(LoopSpec::rotation(0.8).essential(true)));
         } else if let Some(ic) = self.icon {
             r = r.child(ic);
         }

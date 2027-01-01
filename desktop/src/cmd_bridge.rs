@@ -109,6 +109,38 @@ pub async fn invoke(
         let out = out.map_err(|e| json_err(&e))?;
         serde_json::to_value(out).map_err(|e| e.to_string())
     },
+        "nic_aggregation_get_state" | "nic_aggregation::nic_aggregation_get_state" | "crate::nic_aggregation::nic_aggregation_get_state" => tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+            let out = crate::nic_aggregation::nic_aggregation_get_state();
+            let out = out.map_err(|e| json_err(&e))?;
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        })
+            .await
+            .map_err(|e| format!("join error: {e}"))?,
+        "nic_aggregation_save_config" | "nic_aggregation::nic_aggregation_save_config" | "crate::nic_aggregation::nic_aggregation_save_config" => tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+            let v_arg_0 = req(&args, "config", "config")?;
+            let out = crate::nic_aggregation::nic_aggregation_save_config(v_arg_0);
+            let out = out.map_err(|e| json_err(&e))?;
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        })
+            .await
+            .map_err(|e| format!("join error: {e}"))?,
+        "nic_aggregation_start" | "nic_aggregation::nic_aggregation_start" | "crate::nic_aggregation::nic_aggregation_start" => {
+        let v_arg_0 = req(&args, "config", "config")?;
+        let out = (crate::nic_aggregation::nic_aggregation_start(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "nic_aggregation_stop" | "nic_aggregation::nic_aggregation_stop" | "crate::nic_aggregation::nic_aggregation_stop" => {
+        let out = (crate::nic_aggregation::nic_aggregation_stop()).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "nic_aggregation_check_adapters" | "nic_aggregation::nic_aggregation_check_adapters" | "crate::nic_aggregation::nic_aggregation_check_adapters" => {
+        let v_arg_0 = req(&args, "guids", "guids")?;
+        let out = (crate::nic_aggregation::nic_aggregation_check_adapters(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
         "get_announcements" | "announcement::get_announcements" | "crate::announcement::get_announcements" => {
         let out = (crate::announcement::get_announcements()).await;
         serde_json::to_value(out).map_err(|e| e.to_string())
@@ -4608,6 +4640,11 @@ pub fn supported_commands() -> Vec<&'static str> {
         "website_acceleration::website_acceleration_get_status",
         "website_acceleration::website_acceleration_probe",
         "website_acceleration::website_acceleration_remove_certificate",
+        "nic_aggregation::nic_aggregation_get_state",
+        "nic_aggregation::nic_aggregation_save_config",
+        "nic_aggregation::nic_aggregation_start",
+        "nic_aggregation::nic_aggregation_stop",
+        "nic_aggregation::nic_aggregation_check_adapters",
         "announcement::get_announcements",
         "announcement::get_important_announcements",
         "auto_start::set_nexbox_auto_start",

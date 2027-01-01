@@ -41,7 +41,7 @@ EXPECTED_GROUP_COUNTS = {
     "ui": 60,
     "overlay": 62,
     "game": 77,
-    "network": 23,
+    "network": 28,
     "tunnel": 19,
     "optimize": 101,
     "storage": 30,
@@ -101,7 +101,7 @@ MOD_GROUP = {
     "island_window": "overlay", "display_filter": "overlay",
     "steam": "game", "delta_force": "game", "df_stats": "game", "game_launcher": "game", "game_mode": "game",
     "game_filter": "game", "game_win_key": "game", "mouse_poll": "game", "autoclicker": "game", "nvidia_recording": "game",
-    "network_optimize": "network", "speedtest": "network", "game_ping": "network",
+    "network_optimize": "network", "speedtest": "network", "game_ping": "network", "nic_aggregation": "network",
     "game_tunnel": "tunnel", "website_acceleration": "tunnel",
     "optimization": "optimize", "cpu_scheduler": "optimize", "game_process_optimize": "optimize",
     "anticheat": "optimize", "vtx_virtualization": "optimize",
@@ -359,6 +359,8 @@ READONLY_EXTRA = frozenset({
     "website_acceleration::website_acceleration_get_status",
     "website_acceleration::website_acceleration_is_admin",
     "website_acceleration::website_acceleration_probe",
+    "nic_aggregation::nic_aggregation_get_state",
+    "nic_aggregation::nic_aggregation_check_adapters",
     "network_optimize::test_dns_latency",
     "time_sync::ntp_query",
     "bsod_log::bsod_collect_evidence",
@@ -597,6 +599,11 @@ CURATED_DESC_ZH = {
     "website_acceleration::website_acceleration_stop": "停止网站加速并恢复 hosts/代理设置（建议停止前确认当前加速状态）",
     "website_acceleration::website_acceleration_probe": "探测加速目标站点连通性与延迟（只读 HTTP 探测，不改配置）",
     "website_acceleration::website_acceleration_remove_certificate": "移除网站加速安装的本地根证书（写系统证书存储）",
+    "nic_aggregation::nic_aggregation_get_state": "获取网卡聚合状态、配置、网卡列表与现有系统代理信息（只读）",
+    "nic_aggregation::nic_aggregation_save_config": "保存网卡聚合配置（所选网卡与权重、系统代理/TUN 模式、调度策略、系统代理接管开关，写本地配置）",
+    "nic_aggregation::nic_aggregation_start": "启动网卡聚合：校验配置与网卡并启动本地聚合代理；系统代理模式可按需接管 Windows 系统代理，TUN 模式会启动虚拟网卡接管系统流量（修改系统网络设置，需管理员权限）",
+    "nic_aggregation::nic_aggregation_stop": "停止网卡聚合：关闭 TUN 虚拟网卡与本地代理，按所有权校验恢复系统代理设置",
+    "nic_aggregation::nic_aggregation_check_adapters": "逐网卡执行线路体检：使用每张卡自己的 DNS 与出接口测试目标连通性与延迟（只读网络探测）",
 
     # ---- 存储与磁盘 ----
     "storage_scan::scan_junk_categories": "扫描可清理的垃圾文件分类及各类可释放大小（只读扫描，不删除文件）",
@@ -1956,7 +1963,7 @@ class RustIndex:
 
 
 # ---------------------------------------------------------------------------
-# cmd_bridge.rs 解析（supported_commands + match cmd 696 臂）
+# cmd_bridge.rs 解析（supported_commands + match cmd 701 臂）
 # ---------------------------------------------------------------------------
 
 def parse_cmd_bridge(cb_raw: str) -> tuple[list[str], dict[str, tuple[str, str]]]:
@@ -1969,7 +1976,7 @@ def parse_cmd_bridge(cb_raw: str) -> tuple[list[str], dict[str, tuple[str, str]]
     assert vec_close > vec_open
     supported = re.findall(r'"([^"]+)"', cb_raw[vec_open + 1:vec_close])
     assert len(supported) == len(set(supported)), "supported_commands() 内存在重复 canonical"
-    assert len(supported) == 694, f"supported_commands() 预期 694 项，实际 {len(supported)}"
+    assert len(supported) == 699, f"supported_commands() 预期 699 项，实际 {len(supported)}"
     supported_set = set(supported)
 
     start_match = cb_clean.index("match cmd {")
@@ -1977,7 +1984,7 @@ def parse_cmd_bridge(cb_raw: str) -> tuple[list[str], dict[str, tuple[str, str]]
     region_raw = cb_raw[start_match:end_match]
     head_re = re.compile(r'(?m)^\s*((?:"[^"]+")(?:\s*\|\s*"[^"]+")*)\s*=>\s*')
     heads = list(head_re.finditer(region_raw))
-    assert len(heads) == 696, f"match cmd 预期 696 个分支头，实际 {len(heads)}"
+    assert len(heads) == 701, f"match cmd 预期 701 个分支头，实际 {len(heads)}"
 
     arms: dict[str, tuple[str, str]] = {}
     noncanon_bares: set[str] = set()
@@ -2144,7 +2151,7 @@ def check_catalog_rs_contracts(cat_info: dict, supported_set: set[str], bare_gro
         errors.append("CURATED_BACKEND_SPEC 的 tool_name 存在重复")
     bad_canon = [c for _, c in spec if c not in supported_set]
     if bad_canon:
-        errors.append(f"CURATED_BACKEND_SPEC 含不在 694 supported_commands 内的 canonical: {bad_canon[:10]}")
+        errors.append(f"CURATED_BACKEND_SPEC 含不在 699 supported_commands 内的 canonical: {bad_canon[:10]}")
     return errors
 
 
@@ -2158,7 +2165,7 @@ def check_five_name_sets(
 ) -> list[str]:
     errors: list[str] = []
     named = [
-        ("694 raw 工具名", raw_names, 694),
+        ("699 raw 工具名", raw_names, 699),
         ("16 聚合工具名", agg_names, 16),
         ("33 高层工具名", hl_names, 33),
         ("112 CURATED_BACKEND_SPEC friendly 名", curated_backend_names, 112),
@@ -2315,13 +2322,13 @@ def build_catalog() -> dict:
     # 组计数与互斥
     group_counts = Counter(group_for(c) for c in supported)
     assert set(group_counts.keys()) == GROUP_IDS, f"分组集合与 16 组不符: {set(group_counts.keys()) ^ GROUP_IDS}"
-    assert sum(group_counts.values()) == 694
+    assert sum(group_counts.values()) == 699
     assert dict(group_counts) == EXPECTED_GROUP_COUNTS, (
         f"组计数与预期不符: 实际 {dict(group_counts)}，预期 {EXPECTED_GROUP_COUNTS}"
     )
 
     bares = [c.rsplit("::", 1)[-1] for c in supported]
-    assert len(set(bares)) == 694, "694 个 bare 名存在重复（aggregate action.enum 依赖 bare 唯一）"
+    assert len(set(bares)) == 699, "699 个 bare 名存在重复（aggregate action.enum 依赖 bare 唯一）"
     bare_group = {c.rsplit("::", 1)[-1]: group_for(c) for c in supported}
 
     cat_rs_errors = check_catalog_rs_contracts(cat_info, supported_set, bare_group)
@@ -2439,7 +2446,7 @@ def build_catalog() -> dict:
         f"needs_window 集合与已知 11 项不符: diff={needs_window_set ^ EXPECTED_NEEDS_WINDOW}"
     )
     assert sum(1 for e in entries if e["needs_window"]) == 11
-    assert tier_matrix and sum(sum(tc.values()) for tc in tier_matrix.values()) == 694
+    assert tier_matrix and sum(sum(tc.values()) for tc in tier_matrix.values()) == 699
 
     # 分级关键要求逐项断言
     # music_api 写信号扫描交叉断言：显式表之外不得漏掉任何 logout/cookie/qr_check/like/订阅/评论等写入
@@ -2500,7 +2507,7 @@ def build_catalog() -> dict:
 
     # 五套名字全局零冲突（生成阶段用 33 预期高层名常量）
     raw_names = {e["canonical"].replace("::", "_") for e in entries}
-    assert len(raw_names) == 694
+    assert len(raw_names) == 699
     assert max(len(n) for n in raw_names) <= 64
     agg_names = {a["tool_name"] for a in cat_info["aggregates"]}
     curated_names = {t for t, _ in cat_info["curated_backend_spec"]}
@@ -2537,7 +2544,7 @@ def build_catalog() -> dict:
     rust_text = "\n".join(lines) + "\n"
 
     # 校验生成条目解析回来（简单字段抽查 + 条目数）
-    assert rust_text.count("    GeneratedCommand { ") == 694
+    assert rust_text.count("    GeneratedCommand { ") == 699
     canon_in_text = re.findall(r'GeneratedCommand \{ canonical: "([^"]+)"', rust_text)
     assert canon_in_text == sorted(supported_set), "catalog_generated.rs 未按 canonical 字典序排列"
 
@@ -2559,7 +2566,7 @@ def build_catalog() -> dict:
 
 
 def print_build_report(built: dict) -> None:
-    print("[gen_mcp_catalog] 目录自身硬断言全部通过（694 canonical 1:1、参数 100% 对齐、组计数精确、needs_window==11、五套名字零冲突、schema 全部合法）")
+    print("[gen_mcp_catalog] 目录自身硬断言全部通过（699 canonical 1:1、参数 100% 对齐、组计数精确、needs_window==11、五套名字零冲突、schema 全部合法）")
     print("\n分组命令数与「分组 × tier」矩阵：")
     header = f"{'group':<14} {'ReadOnly':>8} {'LightControl':>12} {'SystemWrite':>11} {'Destructive':>11} {'total':>7}"
     print(header)
@@ -2583,7 +2590,7 @@ def print_build_report(built: dict) -> None:
 
     ds = built["desc_source_counts"]
     ns = built["nodoc_source_counts"]
-    print("\n描述来源统计（全 694 项）：")
+    print("\n描述来源统计（全 699 项）：")
     print(f"  CURATED_DESC_ZH 显式中文覆盖: {ds['curated']}")
     print(f"  领域中文模板（hotkey/music_api）: {ds['template']}")
     print(f"  原函数 /// 首段文档: {ds['doc']}")

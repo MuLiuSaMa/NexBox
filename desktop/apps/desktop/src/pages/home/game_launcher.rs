@@ -245,9 +245,10 @@ fn fn_path_edit(s: &mut AppState) -> &mut TextEdit {
     &mut s.pages.home.gl.path_edit
 }
 
-pub fn needs_anim_frame(s: &AppState) -> bool {
-    let gl = &s.pages.home.gl;
-    gl.is_loading || gl.launching_id.is_some() || !gl.icon_loading.is_empty()
+pub fn needs_anim_frame(_s: &AppState) -> bool {
+    // 游戏列表/图标加载与启动中的转圈均为渲染器 LoopSpec 自转动画；所有状态变更经 push_msg ->
+    // wake_and_redraw 即时推送。拖拽归位弹簧在 poll 内自行 tx.wake_after(8ms) 与 tx.animated()。
+    false
 }
 
 fn estimate_text_width(s: &str) -> f32 {
@@ -422,7 +423,7 @@ fn marquee_view(game_id: &str, name: &str, color: Color, avail_w: f32, text_w: f
         let ratio = (overflow / text_w).clamp(0.0, 1.0);
         label = label
             .nowrap()
-            .looping(LoopSpec::slide(12.0, [0.0, 0.0], [-ratio, 0.0]).easing(Easing::Piecewise(MARQUEE_PINGPONG)))
+            .looping(LoopSpec::slide(12.0, [0.0, 0.0], [-ratio, 0.0]).easing(Easing::Piecewise(MARQUEE_PINGPONG)).fps(60.0))
             .pixel_snap(false)
             .pixel_snap_offset(false);
     } else {

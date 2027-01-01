@@ -270,12 +270,9 @@ pub fn ensure_active_loaded(s: &mut AppState, _now: f64) {
 }
 
 pub fn needs_anim_frame(s: &AppState) -> bool {
-    let st = &s.pages.home;
-    st.popularity.anim_start.is_some()
-        || st.rand_img.loading
-        || st.rand_img.downloading
-        || st.win_key.loading
-        || st.win_key.busy
+    // 只有人气数字缩放动画依赖 s.now 逐帧重绘；rand_img / win_key 的 loading 转圈由渲染器原生
+    // LoopSpec 自转，数据到达时 push_msg -> wake_and_redraw 已即时唤醒重绘，无需 20fps 定时强刷。
+    s.pages.home.popularity.anim_start.is_some()
 }
 
 pub fn poll(s: &mut AppState, now: f64, _tx: &mut Tx) -> bool {

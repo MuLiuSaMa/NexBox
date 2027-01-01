@@ -271,6 +271,7 @@ const PAGE_PARENT: &[(&str, &str)] = &[
     ("/screen-test", "/builtin-tools"),
     ("/download-accelerator", "/builtin-tools"),
     ("/website-acceleration", "/builtin-tools"),
+    ("/nic-aggregation", "/builtin-tools"),
     ("/nvidia-recording", "/builtin-tools"),
     ("/bsod-log", "/builtin-tools"),
     ("/vac-repair", "/builtin-tools"),

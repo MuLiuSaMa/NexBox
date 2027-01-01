@@ -1,6 +1,6 @@
 [package]
 name = "nexbox-rune"
-version = "27.0.0"
+version = "27.1.0"
 description = "NexBox pure-Rust Rune frontend (coexists with Tauri during migration)"
 edition = "2021"
 rust-version = "1.99.1"
@@ -57,7 +57,7 @@ rune-log = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d6
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
-reqwest = { version = "0.11", features = ["stream", "json", "cookies", "__internal_proxy_sys_no_cache"] }
+reqwest = { version = "0.12", features = ["stream", "json", "cookies"] }
 qrcode = { version = "0.14", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
 base64 = "0.22"

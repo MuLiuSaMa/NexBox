@@ -140,7 +140,9 @@ fn init_from_store(s: &mut AppState) {
         g.bools.insert(k.to_string(), v);
     }
     g.bools.insert("nexbox_auto_update".to_string(), read_bool("nexbox_auto_update", true));
-    g.language = crate::api::read_setting::<String>("nexbox_language_mode").unwrap_or_else(|| "system".to_string());
+    g.language = crate::api::read_setting::<String>("nexbox_language_mode")
+        .filter(|m| m == "system" || crate::i18n::is_supported(m))
+        .unwrap_or_else(|| "system".to_string());
     let uname = crate::api::read_setting::<String>("nexbox_home_username").unwrap_or_default();
     g.home_username_edit = TextEdit::new(uname);
     g.splash_logo = crate::api::read_setting::<String>("nexbox_splash_logo").filter(|s| !s.is_empty());
@@ -606,9 +608,6 @@ pub(crate) fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
             ui::SelectOption::new("zh", "简体中文"),
             ui::SelectOption::new("zh-TW", "繁體中文"),
             ui::SelectOption::new("en", "English"),
-            ui::SelectOption::new("fr", "Français"),
-            ui::SelectOption::new("ja", "日本語"),
-            ui::SelectOption::new("de", "Deutsch"),
         ];
         let sel = ui::custom_select("settings-language-select", &g.language, &opts, 180.0, s, |s: &mut AppState, v: String, _tx: &mut Tx| {
             crate::i18n::set_mode(&v);

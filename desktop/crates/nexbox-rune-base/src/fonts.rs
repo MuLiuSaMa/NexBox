@@ -64,9 +64,17 @@ fn load_bundled_font(name: &str) -> Option<&'static [u8]> {
     None
 }
 
+/// `add_static_font` 零拷贝持有 `&'static [u8]`：优先取未压缩的 SFNT（.ttf/.otf），
+/// 这样只永久驻留一份 SFNT 字节；若取 woff2，压缩包与解压后的 SFNT 会同时驻留（多占一份）。
+fn bundled_font_best(sfnt: &str, woff2: &str) -> Option<&'static [u8]> {
+    bundled_font_bytes(sfnt).or_else(|| bundled_font_bytes(woff2))
+}
+
 pub fn register_startup_fonts() {
     MI_SANS.call_once(|| {
-        if let Some(bytes) = bundled_font_bytes("MiSansVF.woff2") {
+        // 直接传原始 MiSansVF.ttf（19.16MB）给 add_static_font：Rune 零拷贝持有同一份 SFNT，
+        // 相比加载 woff2（永久泄漏 11.36MB 压缩包 + 解压 19.16MB TTF = 30.5MB）省 11.36MB，且省去启动解压。
+        if let Some(bytes) = bundled_font_best("MiSansVF.ttf", "MiSansVF.woff2") {
             let fams = rune::text::add_static_font(bytes);
             log::info!("[Fonts] MiSans registered as {:?}", fams);
         }
@@ -79,21 +87,21 @@ pub fn ensure_font(key: &str) {
         "MiSans" | "MiSans VF" => register_startup_fonts(),
         "Sinter-Regular" => {
             SINTER.call_once(|| {
-                if let Some(bytes) = bundled_font_bytes("Sinter-Regular.woff2") {
+                if let Some(bytes) = bundled_font_best("Sinter-Regular.otf", "Sinter-Regular.woff2") {
                     let _ = rune::text::add_static_font(bytes);
                 }
             });
         }
         "AiDianFengYaHei" => {
             AI_DIAN.call_once(|| {
-                if let Some(bytes) = bundled_font_bytes("AiDianFengYaHei.woff2") {
+                if let Some(bytes) = bundled_font_best("AiDianFengYaHei.ttf", "AiDianFengYaHei.woff2") {
                     let _ = rune::text::add_static_font(bytes);
                 }
             });
         }
         "Cubic" => {
             CUBIC.call_once(|| {
-                if let Some(bytes) = bundled_font_bytes("Cubic.woff2") {
+                if let Some(bytes) = bundled_font_best("Cubic.ttf", "Cubic.woff2") {
                     let _ = rune::text::add_static_font(bytes);
                 }
             });
@@ -140,13 +148,13 @@ pub fn sans_list_for_app_font(font_key: &str) -> String {
             if let Ok(c) = CSS_LIST_CACHE.lock() {
                 if let Some(v) = c.get(key) { return v.clone(); }
             }
-            let file = match key {
-                "Sinter-Regular" => "Sinter-Regular.woff2",
-                "AiDianFengYaHei" => "AiDianFengYaHei.woff2",
-                "Cubic" => "Cubic.woff2",
-                _ => "NotoSerifSC-900.woff2",
+            let (sfnt, woff2) = match key {
+                "Sinter-Regular" => ("Sinter-Regular.otf", "Sinter-Regular.woff2"),
+                "AiDianFengYaHei" => ("AiDianFengYaHei.ttf", "AiDianFengYaHei.woff2"),
+                "Cubic" => ("Cubic.ttf", "Cubic.woff2"),
+                _ => ("NotoSerifSC-900.ttf", "NotoSerifSC-900.woff2"),
             };
-            let names = match bundled_font_bytes(file) {
+            let names = match bundled_font_best(sfnt, woff2) {
                 Some(bytes) => rune::text::add_static_font(bytes),
                 None => Vec::new(),
             };

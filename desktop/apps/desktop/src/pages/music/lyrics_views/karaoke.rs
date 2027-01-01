@@ -1268,7 +1268,7 @@ pub fn view(
             .justify_center()
             .mount_whole()
             .transition(rune::Transition::none())
-            .child(crate::ui::spinner(36.0, active_color, 0.0).looping(LoopSpec::rotation(0.85).essential(true)));
+            .child(icon(&crate::icons::Loader2, 36.0).color(active_color).looping(LoopSpec::rotation(0.85).essential(true)));
     }
 
     if lines.is_empty() {

@@ -179,19 +179,18 @@ pub fn unpack_owned(v: &Value) -> Result<Value, String> {
 /* Spinners                                                           */
 /* ------------------------------------------------------------------ */
 
-pub fn spinner(size: f32, color: Color) -> El {
-    spinner_thick(size, color, (size * 0.08).max(2.2))
+/// 角度直接写入圆弧起点（不做节点旋转），避免 Rune 把同排文字一起带着转。
+pub fn spinner(size: f32, color: Color, angle: f32) -> El {
+    spinner_thick(size, color, (size * 0.08).max(2.2), angle)
 }
 
-pub fn spinner_thick(size: f32, color: Color, thickness: f32) -> El {
+pub fn spinner_thick(size: f32, color: Color, thickness: f32, angle: f32) -> El {
     let r = (size - thickness).max(2.0) * 0.5;
     let c = size * 0.5;
-    let path = Path::arc([c, c], r, 0.0, std::f32::consts::PI * 1.45);
+    let path = Path::arc([c, c], r, angle, angle + std::f32::consts::PI * 1.45);
     let st = StrokeStyle::new().with_cap(LineCap::Round);
     let shape = Shape::new().stroke_path_styled(&path, thickness, &st, color);
-    el().size(size, size)
-        .shape(shape)
-        .looping(rune::LoopSpec::rotation(0.9).essential(true))
+    el().size(size, size).shape(shape)
 }
 
 /// Keep frame callbacks waking every 50ms while loading indicators are visible.
@@ -550,7 +549,7 @@ impl BtnSpec {
         }
 
         if self.loading {
-            r = r.child(spinner((self.fs * 1.15).max(12.0), self.fg));
+            r = r.child(spinner((self.fs * 1.15).max(12.0), self.fg, crate::ui::spin_angle(s.now, 0.9)));
         } else if let Some(ic) = self.icon {
             r = r.child(ic);
         }

@@ -228,27 +228,92 @@ pub fn store_hw(info: HardwareInfo) {
     }
 }
 
+/// 主页硬件型号卡片磁盘缓存（只存静态型号/驱动/容量字段，几 KB），二次启动可在 WMI 返回前先秒出型号，
+/// 后台再拉取最新硬件信息校验刷新；不会因此跳过真实硬件采集。
+fn hw_disk_cache_path() -> std::path::PathBuf {
+    nexbox_lib::host::default_local_data_dir().join("hardware_model_cache.json")
+}
+
+fn last_disk_json() -> &'static Mutex<Vec<u8>> {
+    static SLOT: LazyLock<Mutex<Vec<u8>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+    &SLOT
+}
+
+fn write_hw_disk_cache(raw: &[u8]) {
+    let path = hw_disk_cache_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, raw).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 fn spawn_hw_fetch() {
     bridge::spawn_async(async move {
+        let already_has_mem = HW_CACHE.lock().map(|c| c.info.is_some()).unwrap_or(false);
+        if !already_has_mem {
+            // 后台任务线程内读取本地缓存（非 UI 线程），命中即先填充型号让卡片立即完整显示。
+            if let Ok(raw) = std::fs::read(hw_disk_cache_path()) {
+                if let Ok(val) = serde_json::from_slice::<Value>(&raw) {
+                    if let Ok(info) = serde_json::from_value::<HardwareInfo>(val) {
+                        let mut stored = false;
+                        if let Ok(mut c) = HW_CACHE.lock() {
+                            if c.info.is_none() {
+                                c.info = Some(Arc::new(info));
+                                c.error = None;
+                                stored = true;
+                            }
+                        }
+                        if stored {
+                            if let Ok(mut slot) = last_disk_json().lock() {
+                                *slot = raw;
+                            }
+                            crate::api::emit("hardware:info-updated", serde_json::json!({}));
+                            crate::api::wake_ui();
+                        }
+                    }
+                }
+            }
+        }
+
         let res = crate::api::call("get_hardware", serde_json::json!({})).await;
         match res {
             Ok(v) => {
-                if let Ok(info) = serde_json::from_value::<HardwareInfo>(v) {
+                if let Ok(info) = serde_json::from_value::<HardwareInfo>(v.clone()) {
+                    let raw_json = serde_json::to_vec(&v).unwrap_or_default();
+                    let changed = last_disk_json().lock().map(|prev| *prev != raw_json).unwrap_or(true);
                     if let Ok(mut c) = HW_CACHE.lock() {
-                        c.info = Some(Arc::new(info));
+                        if c.info.is_none() || changed {
+                            c.info = Some(Arc::new(info));
+                        }
                         c.error = None;
                         c.loading = false;
                     }
+                    if !raw_json.is_empty() && changed {
+                        write_hw_disk_cache(&raw_json);
+                        if let Ok(mut slot) = last_disk_json().lock() {
+                            *slot = raw_json;
+                        }
+                    }
+                    crate::api::emit("hardware:info-updated", serde_json::json!({}));
                 } else {
                     if let Ok(mut c) = HW_CACHE.lock() {
-                        c.error = Some("decode hardware info failed".to_string());
+                        if c.info.is_none() {
+                            c.error = Some("decode hardware info failed".to_string());
+                        }
                         c.loading = false;
                     }
                 }
             }
             Err(e) => {
                 if let Ok(mut c) = HW_CACHE.lock() {
-                    c.error = Some(e);
+                    // 已有磁盘/内存型号时保留显示，不闪回“未知型号”。
+                    if c.info.is_none() {
+                        c.error = Some(e);
+                    }
                     c.loading = false;
                 }
             }
@@ -270,7 +335,6 @@ pub fn ensure_hw_loaded() {
         false
     };
     if should_start {
-        ensure_loading_wake_loop();
         spawn_hw_fetch();
     }
 }
@@ -282,29 +346,8 @@ pub fn refresh_hw() {
         false
     };
     if should_start {
-        ensure_loading_wake_loop();
         spawn_hw_fetch();
     }
-}
-
-static WAKE_LOOP_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn ensure_loading_wake_loop() {
-    use std::sync::atomic::Ordering;
-    if WAKE_LOOP_RUNNING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    std::thread::spawn(|| {
-        loop {
-            let busy = HW_CACHE.lock().map(|c| c.loading || c.os_loading).unwrap_or(false);
-            if !busy {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            crate::api::wake_ui();
-        }
-        WAKE_LOOP_RUNNING.store(false, Ordering::SeqCst);
-    });
 }
 
 fn extract_os_short(version: &str) -> String {
@@ -332,7 +375,6 @@ pub fn ensure_os_short() {
     if !should_start {
         return;
     }
-    ensure_loading_wake_loop();
     bridge::spawn_async(async move {
         let res = crate::api::call("get_os_version", serde_json::json!({})).await;
         let short = match res {
@@ -343,6 +385,7 @@ pub fn ensure_os_short() {
             c.os_short = Some(short);
             c.os_loading = false;
         }
+        crate::api::emit("hardware:info-updated", serde_json::json!({}));
         crate::api::wake_ui();
     });
 }

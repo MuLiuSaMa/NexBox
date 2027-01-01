@@ -92,6 +92,7 @@ $i18nSrc = Join-Path $profileDir 'i18n'
 if (-not (Test-Path -LiteralPath $i18nSrc)) { throw "Missing external i18n directory: $i18nSrc" }
 $i18nDst = Join-Path $OutDir 'i18n'
 New-Item -ItemType Directory -Force -Path $i18nDst | Out-Null
+Get-ChildItem -LiteralPath $i18nDst -Filter '*.txt' -File -ErrorAction SilentlyContinue | Remove-Item -Force
 Copy-Item -Path (Join-Path $i18nSrc '*') -Destination $i18nDst -Recurse -Force
 
 # Externalized fonts (.woff2) beside exe (`fonts/<name>`).

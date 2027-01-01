@@ -325,12 +325,14 @@ fn preset_pixels(index: usize, size_pt: f32) -> Option<rune::Pixels> {
 }
 
 fn wallpaper_pixels(src: &str) -> Option<rune::Pixels> {
+    // 640pt 在 100% / 150% / 200% DPI 下分别解码为 1280 / 1920 / 2560px，刚好 1:1 覆盖约 1245pt 宽的窗口；
+    // 之前 1280pt 在 150% DPI 下会被放大成 3840×2160（31.64MB RGBA + 42MB GPU 图集），纯属过度解码。
     for (i, p) in PRESET_PATHS.iter().enumerate() {
         if *p == src {
-            return preset_pixels(i, 1280.0);
+            return preset_pixels(i, 640.0);
         }
     }
-    crate::images::ImgCache::global().and_then(|c| c.resolve(src, 1280.0))
+    crate::images::ImgCache::global().and_then(|c| c.resolve(src, 640.0))
 }
 
 fn desired_wallpaper_src(u: &crate::shell::ui_state::ShellUiState) -> Option<std::sync::Arc<str>> {
@@ -427,6 +429,11 @@ fn bg_layers_layer(
             continue;
         }
         if let Some(px) = &layer.pixels {
+            let (pw, ph) = px.size();
+            if pw == 0 || ph == 0 {
+                // 后台解码未完成前不绘制空句柄（也让下层旧壁纸在交叉淡化前保持完整显示）。
+                continue;
+            }
             let img = el()
                 .w_full()
                 .h_full()
@@ -569,7 +576,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let want_wallpaper = matches!(bg_mode.as_str(), "image" | "preset") && !bg_layers.is_empty();
     let wallpaper_faded = bg_layers
         .last()
-        .is_some_and(|l| l.pixels.is_some() && now_s - l.added_at >= 0.55);
+        .is_some_and(|l| l.pixels.as_ref().is_some_and(|px| px.size().0 > 0 && px.size().1 > 0) && now_s - l.added_at >= 0.55);
     let has_live_video = with_ui(|u| u.video_player.is_some() && !u.dynamic_bg_video.is_empty());
     let linger_video = !show_dynamic && want_wallpaper && has_live_video && !wallpaper_faded;
     let show_video_layer = show_dynamic || linger_video;
@@ -829,22 +836,75 @@ struct LensBgRgbaResult {
 static LENS_BG_RGBA_READY: std::sync::Mutex<Option<LensBgRgbaResult>> = std::sync::Mutex::new(None);
 static LENS_BG_RGBA_INFLIGHT: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
 
+/// 透镜背景（≤max_w×max_h）的目标尺寸：`sync_lens_bg` 与 `downscale_rgba_box` 必须共用同一公式，
+/// 否则复用判断 `existing.width == 源图宽` 会永远失配，每 poll 重新派生转换线程把 CPU/内存打爆。
+fn lens_bg_target_dims(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if w <= max_w && h <= max_h {
+        return (w, h);
+    }
+    let s = (w as f32 / max_w as f32)
+        .max(h as f32 / max_h as f32)
+        .max(1.0);
+    let nw = ((w as f32 / s).round() as u32).clamp(1, w);
+    let nh = ((h as f32 / s).round() as u32).clamp(1, h);
+    (nw, nh)
+}
+
+/// 将 RGBA 背景降采样到不超过 `max_w × max_h`（最近邻采样：透镜底图本身要重度模糊，
+/// 视觉无差；O0 开发构建下比区域平均少 ~8 倍循环，启动 CPU 明显更低）。
+fn downscale_rgba_box(w: u32, h: u32, data: Vec<u8>, max_w: u32, max_h: u32) -> (u32, u32, Vec<u8>) {
+    let (nw, nh) = lens_bg_target_dims(w, h, max_w, max_h);
+    if nw == w && nh == h {
+        return (w, h, data);
+    }
+    let wu = w as usize;
+    let nw_u = nw as usize;
+    let nh_u = nh as usize;
+    let mut out = vec![0u8; nw_u * nh_u * 4];
+    let mut x_map = vec![0usize; nw_u];
+    for (x, slot) in x_map.iter_mut().enumerate() {
+        *slot = ((x * wu) / nw_u).min(wu - 1);
+    }
+    for y in 0..nh_u {
+        let sy = ((y * h as usize) / nh_u).min(h as usize - 1);
+        let src_row = sy * wu * 4;
+        let dst_row = y * nw_u * 4;
+        for x in 0..nw_u {
+            let si = src_row + x_map[x] * 4;
+            let di = dst_row + x * 4;
+            out[di] = data[si];
+            out[di + 1] = data[si + 1];
+            out[di + 2] = data[si + 2];
+            out[di + 3] = data[si + 3];
+        }
+    }
+    (nw, nh, out)
+}
+
 fn spawn_lens_bg_rgba(px: rune::Pixels, sig: (u64, u64)) -> bool {
     std::thread::Builder::new()
         .name("nexbox-lens-bg".into())
         .spawn(move || {
             let converted = px.to_rgba();
-            let still_current = {
-                let mut inflight = LENS_BG_RGBA_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-                if *inflight == Some(sig) {
-                    *inflight = None;
-                    true
-                } else {
-                    false
-                }
-            };
+            let still_current = LENS_BG_RGBA_INFLIGHT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                == Some(&sig);
             if still_current {
-                let rgba = converted.map(|(w, h, data)| (w, h, std::sync::Arc::from(data)));
+                let Some((w, h, data)) = converted else {
+                    // 像素尚未就绪：保留 inflight 标记，等壁纸解码完成后的下一次状态变化再重建，
+                    // 不在这里反复清标记重试（避免空转派生线程）。
+                    return;
+                };
+                // 顺手用同一份 RGBA 采样出背景亮度（避免 `background_luma` 为同一张壁纸再转一份全图 RGBA）。
+                if let Some(luma) = crate::shell::ui_state::compute_luma_from_rgba(w, h, &data) {
+                    crate::shell::ui_state::store_background_luma(sig, luma);
+                }
+                // 透镜背景只作模糊折射底图：限制到 1280×720 以内（3.5MB 替代 4K 的 31.64MB CPU 副本与上传纹理）。
+                let (dw, dh, ddata) = downscale_rgba_box(w, h, data, 1280, 720);
+                let rgba = Some((dw, dh, std::sync::Arc::from(ddata)));
+                LENS_BG_RGBA_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).take();
                 let mut ready = LENS_BG_RGBA_READY.lock().unwrap_or_else(|e| e.into_inner());
                 *ready = Some(LensBgRgbaResult { sig, rgba });
                 crate::api::wake_ui();
@@ -877,8 +937,14 @@ fn sync_lens_bg(s: &mut AppState) -> bool {
     let blur = s.glass_blur.max(bg_blur);
     let sig = px.signature();
     let (w, h) = px.size();
+    if w == 0 || h == 0 {
+        // 壁纸刚重新解码/尚未就绪：等 background_tick 拿到真实像素后再派生转换线程，
+        // 避免对空句柄反复派生 worker（to_rgba 返回 None）。
+        return false;
+    }
+    let (ew, eh) = lens_bg_target_dims(w, h, 1280, 720);
     if let Some(existing) = s.lens_bg.as_mut() {
-        if existing.signature == sig && existing.width == w && existing.height == h {
+        if existing.signature == sig && existing.width == ew && existing.height == eh {
             let mut changed = false;
             let mut set = |dst: &mut f32, val: f32| {
                 if (*dst - val).abs() > 0.0005 {
@@ -997,6 +1063,8 @@ fn background_tick(_s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 Some(src) => {
                     let pixels = wallpaper_pixels(&src);
                     u.bg_layers.push(BgLayer { src, pixels, added_at: now });
+                    u.bg_ready_sig = None;
+                    u.bg_fade_pending = true;
                     if u.bg_layers.len() > 4 {
                         let drop_n = u.bg_layers.len() - 4;
                         u.bg_layers.drain(..drop_n);
@@ -1004,27 +1072,93 @@ fn background_tick(_s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 }
                 None => {
                     u.bg_layers.clear();
+                    u.bg_ready_sig = None;
                 }
             }
             changed = true;
         }
+        let mut reattached = false;
         for layer in &mut u.bg_layers {
             if layer.pixels.is_none() {
-                layer.pixels = wallpaper_pixels(&layer.src);
-                if layer.pixels.is_some() {
-                    layer.added_at = now;
-                    changed = true;
+                // 隐藏/最小化期间不重新解码壁纸（on_main_visibility 已主动丢弃像素释放内存），恢复可见后再加载。
+                if crate::app::is_main_shown() {
+                    // 句柄尚未拿到时返回 true 会画出零变化的重复帧；只在真正拿到句柄时才标脏。
+                    if let Some(px) = wallpaper_pixels(&layer.src) {
+                        layer.pixels = Some(px);
+                        layer.added_at = now;
+                        reattached = true;
+                        changed = true;
+                        // 恢复后可能仍在后台解码：补一次 32ms 轮询，别只靠 500ms 的常规唤醒。
+                        wake_ms = Some(wake_ms.map_or(32, |m| m.min(32)));
+                    }
+                } else {
+                    wake_ms = Some(wake_ms.map_or(500, |m| m.min(500)));
                 }
+            } else if layer.pixels.as_ref().is_some_and(|px| px.size().0 == 0 || px.size().1 == 0) {
+                // ImageCache 句柄已返回但像素仍在后台解码：淡入起点对齐到解码完成时刻，
+                // 并低频轮询即可（像素就绪时 Rune 的图像 waker 也会主动触发重绘）。
+                layer.added_at = now;
+                wake_ms = Some(wake_ms.map_or(32, |m| m.min(32)));
             }
+        }
+        if reattached {
+            u.bg_ready_sig = None;
+            u.bg_fade_pending = false;
         }
         if u.bg_layers.iter().any(|l| l.pixels.is_none()) {
             wake_ms = Some(wake_ms.map_or(50, |m| m.min(50)));
         }
     });
 
-    // Prune old cross-fade layers cleanly.
+    // 解码未完成时 added_at 每轮都在对齐 now，绝不能据此判定 fade_running（否则解码全程会按 ZERO 间隔满速空画空图层）。
+    let (top_decoded, fade_running) = with_ui(|u| {
+        let last = u.bg_layers.last();
+        let decoded = last
+            .and_then(|l| l.pixels.as_ref())
+            .is_some_and(|px| {
+                let (w, h) = px.size();
+                w > 0 && h > 0
+            });
+        let fading = last.is_some_and(|l| decoded && now - l.added_at < 0.55);
+        (decoded, fading)
+    });
+
+    // 恢复可见/切壁纸后重新解码完成时强制标脏并重播淡入：只靠 `added_at` 的 0.55s 窗口会在解码
+    // 耗时超过窗口时错过重绘，窗口恢复后背景停在黑色直到其它事件偶然触发重建。
+    let decoded_sig = with_ui(|u| {
+        u.bg_layers.last().and_then(|l| l.pixels.as_ref()).and_then(|px| {
+            let (w, h) = px.size();
+            (w > 0 && h > 0).then(|| px.signature())
+        })
+    });
+    let (newly_ready, fade_started) = with_ui_mut(|u| {
+        if u.bg_ready_sig == decoded_sig {
+            return (false, false);
+        }
+        u.bg_ready_sig = decoded_sig;
+        if decoded_sig.is_some() {
+            // 只有新切壁纸/重新挂载后的首次解码才重播淡入；恢复可见时若签名变化只重绘、不重启淡入，避免闪黑。
+            let fade = std::mem::take(&mut u.bg_fade_pending);
+            if fade {
+                if let Some(l) = u.bg_layers.last_mut() {
+                    l.added_at = now;
+                }
+            }
+            (true, fade)
+        } else {
+            (false, false)
+        }
+    });
+    if newly_ready {
+        if fade_started {
+            next_frame = true;
+        }
+        changed = true;
+    }
+
+    // Prune old cross-fade layers cleanly (等新图层像素解码完成后再推进交叉淡化，避免向空图层淡出)。
     with_ui_mut(|u| {
-        if u.bg_layers.len() > 1 {
+        if u.bg_layers.len() > 1 && top_decoded {
             let last_added = u.bg_layers.last().map(|l| l.added_at).unwrap_or(now);
             if now - last_added > 0.55 {
                 if let Some(last) = u.bg_layers.last().cloned() {
@@ -1040,11 +1174,6 @@ fn background_tick(_s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     });
     // Drive the newest layer's fade-in (including single-layer fade after switching from video)
     // so it animates over the lingering video instead of flashing black.
-    let fade_running = with_ui(|u| {
-        u.bg_layers
-            .last()
-            .is_some_and(|l| l.pixels.is_some() && now - l.added_at < 0.55)
-    });
     if fade_running {
         next_frame = true;
         changed = true;
@@ -1114,7 +1243,8 @@ fn background_tick(_s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(ms));
     }
     if next_frame {
-        tx.wake_after(Duration::ZERO);
+        // 0.5s 交叉淡化 / 0.6s 视频淡入按 ~60fps 推进即可；ZERO 在 180Hz 屏上会触发 unpaced 满速连画（3 倍 CPU）。
+        tx.wake_after(Duration::from_millis(16));
     }
 
     changed

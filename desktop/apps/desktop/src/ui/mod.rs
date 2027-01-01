@@ -14,7 +14,7 @@ pub mod theme_switch;
 pub mod viewport;
 
 pub use button::{btn, danger_btn, ghost_btn, icon_btn, icon_btn_size, Button, BtnSize, BtnVariant};
-pub use controls::{badge, divider, h_divider, kbd, progress_bar, radio, spinner};
+pub use controls::{badge, divider, h_divider, kbd, progress_bar, radio, spin_angle, spinner};
 pub use checkbox::checkbox;
 pub use input::{glass_input_shell, glass_input_style, input, input_sized, input_with_submit, textarea, InputSize};
 pub use modal::{confirm_dialog, modal, modal_styled, portal_modal, toast_host, APP_MODAL_ROOT, ModalOpts};

@@ -1,6 +1,6 @@
 //! i18n runtime with zh fallback and `{{var}}` interpolation (matches `src/lib/i18n.ts`).
 //!
-//! The default language (`zh`) is embedded (`i18n_data::ZH`); the other five are read on demand
+//! The default language (`zh`) is embedded (`i18n_data::ZH`); the other two (`en`, `zh-TW`) are read on demand
 //! from `i18n/<lang>.txt` beside the exe (written by `build.rs`, verified against the compiled-in
 //! `i18n_data::EXTERNAL` length + FNV-1a manifest) and fall back to zh when missing or corrupt.
 
@@ -47,24 +47,19 @@ pub fn is_supported(code: &str) -> bool {
 pub fn system_lang_code() -> String {
     let loc = nexbox_lib::host::native_sys::system_locale();
     let map = [
-        ("zh-Hans", "zh"),
         ("zh-Hant", "zh-TW"),
-        ("zh-CN", "zh"),
-        ("zh-SG", "zh"),
         ("zh-HK", "zh-TW"),
         ("zh-TW", "zh-TW"),
         ("zh-MO", "zh-TW"),
+        ("zh", "zh"),
         ("en", "en"),
-        ("fr", "fr"),
-        ("ja", "ja"),
-        ("de", "de"),
     ];
     for (k, v) in map {
-        if loc == k || (k != "en" && loc.starts_with(k)) || (k == "en" && loc.starts_with("en")) {
+        if loc.starts_with(k) {
             return v.to_string();
         }
     }
-    "zh".to_string()
+    "en".to_string()
 }
 
 pub fn set_mode(mode: &str) {

@@ -22,9 +22,6 @@ const LOCALES: &[(&str, &str)] = &[
     ("zh", "zh.json"),
     ("en", "en.json"),
     ("zh-TW", "zh-TW.json"),
-    ("fr", "fr.json"),
-    ("ja", "ja.json"),
-    ("de", "de.json"),
 ];
 
 fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {

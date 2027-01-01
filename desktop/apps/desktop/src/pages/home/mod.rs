@@ -238,8 +238,10 @@ pub(crate) fn ensure_toast_listener(s: &mut AppState) {
 }
 
 pub(crate) fn spinner_el(_s: &AppState, size: f32, color: Color) -> El {
-    // Renderer-owned continuous rotation loop: spins at display rate without polling or view rebuilds.
-    crate::ui::spinner(size, color, 0.0).looping(rune::LoopSpec::rotation(0.9).essential(true))
+    // 图标字形旋转由渲染器自驱动；不使用形状节点旋转，避免 Rune 把同排文字一起带着转。
+    rune::icon(&crate::icons::Loader2, size)
+        .color(color)
+        .looping(rune::LoopSpec::rotation(0.9).fps(30.0).essential(true))
 }
 
 
@@ -897,7 +899,8 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         || game_launcher::needs_anim_frame(s)
         || ads::needs_anim_frame(s);
     if anim {
-        tx.wake_after(Duration::from_millis(50));
+        // 仅剩人气数字缩放等真实逐帧动画（~0.65s）走 60fps 帧驱动；普通 IO 加载不再 20fps 空刷整页。
+        tx.wake_after(Duration::from_millis(16));
         changed = true;
     } else {
         tx.wake_after(Duration::from_millis(1000));

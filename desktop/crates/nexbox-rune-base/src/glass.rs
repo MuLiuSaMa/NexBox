@@ -698,9 +698,194 @@ pub struct LensCompositor<S: LensParamsProvider + 'static> {
     preconv_bgl: Option<wgpu::BindGroupLayout>,
     preconv_pipeline: Option<wgpu::RenderPipeline>,
     last_preconv_key: Option<PreconvKey>,
+    /// Off-UI-thread pipeline compiler channel (`GpuHandle` worker). Compiling `LENS_WGSL` via
+    /// FXC `/O3` on the UI thread can stall frames for seconds and trigger Windows "Not Responding".
+    compile_job_tx: Option<std::sync::mpsc::Sender<LensCompileJob>>,
+    compile_done_rx: Option<std::sync::mpsc::Receiver<LensCompileDone>>,
+    compile_pending: std::collections::HashSet<(DeviceKey, wgpu::TextureFormat)>,
 }
 
 type PreconvKey = (Option<((u64, u64), u32, u32)>, u32, u32, u32, u32);
+
+struct LensCompileJob {
+    key: DeviceKey,
+    format: wgpu::TextureFormat,
+    gpu: rune::compose::GpuHandle,
+}
+
+struct LensCompileDone {
+    key: DeviceKey,
+    format: wgpu::TextureFormat,
+    lens: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
+    preconv: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
+}
+
+/// Whether `LensCompositor` already holds compiled lens pipelines for the current device.
+/// Sidebar reads this to render an immediate theme-colored active capsule before the worker finishes,
+/// then hand off to the refraction lens in the exact frame pipelines become available.
+static LENS_PIPELINES_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn lens_shader_ready() -> bool {
+    LENS_PIPELINES_READY.load(std::sync::atomic::Ordering::Acquire)
+}
+
+struct LensDxbcSet {
+    lens_vs: std::sync::Arc<[u8]>,
+    lens_fs: std::sync::Arc<[u8]>,
+    preconv_vs: std::sync::Arc<[u8]>,
+    preconv_fs: std::sync::Arc<[u8]>,
+}
+
+type LensDxbcShared = (
+    std::sync::Mutex<(bool, Option<std::sync::Arc<LensDxbcSet>>)>,
+    std::sync::Condvar,
+);
+
+fn lens_dxbc_slot() -> &'static LensDxbcShared {
+    static SLOT: std::sync::OnceLock<LensDxbcShared> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| (std::sync::Mutex::new((false, None)), std::sync::Condvar::new()))
+}
+
+/// Starts compiling (or disk-loading) the lens/preconv DXBC blobs on a plain background thread at t=0,
+/// in parallel with font/WMI/GPU startup. Once DXBC bytes exist, building `RenderPipeline`s on the
+/// `GpuHandle` worker via `create_shader_dxbc` skips WGSL/HLSL/D3DCompile completely (~milliseconds),
+/// so the refraction lens is ready during Splash pre-mount instead of swapping after entering Home.
+pub fn start_lens_shader_preload() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("nexbox-lens-dxbc".into())
+        .spawn(move || {
+            let res = compile_or_load_lens_dxbc().map(std::sync::Arc::new);
+            if let Ok(mut guard) = lens_dxbc_slot().0.lock() {
+                guard.0 = true;
+                guard.1 = res;
+                lens_dxbc_slot().1.notify_all();
+            }
+            crate::api::wake_ui();
+        });
+}
+
+fn wait_lens_dxbc() -> Option<std::sync::Arc<LensDxbcSet>> {
+    start_lens_shader_preload();
+    let (mtx, cv) = lens_dxbc_slot();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let mut guard = mtx.lock().ok()?;
+    loop {
+        if guard.0 {
+            return guard.1.clone();
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let remain = deadline.saturating_duration_since(now);
+        match cv.wait_timeout(guard, remain) {
+            Ok((g, _)) => guard = g,
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn lens_root_signature_bindings() -> rune::wgpu::dx12::RootSignatureBindings {
+    // Mirrors Rune's Dx12PipelineLayout::build_cached cursor walk for our exact 5-entry lens bgl
+    // (b0 uniform; t0..t2 SRVs at bindings 1,3,4; sampler ordinal 0 at binding 2; 1 sampler-index SRV t3;
+    // special constants CBV after b0 at b1 space0). Entries order in `bgl` is 0,1,2,3,4.
+    rune::wgpu::dx12::RootSignatureBindings {
+        resource_map: vec![
+            ((0, 2), (0, 0)),
+            ((0, 0), (0, 0)),
+            ((0, 1), (0, 0)),
+            ((0, 3), (0, 1)),
+            ((0, 4), (0, 2)),
+        ],
+        sampler_index_buffers: vec![(0, (0, 3))],
+        immediates: None,
+        special_constants: Some((0, 1)),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn preconv_root_signature_bindings() -> rune::wgpu::dx12::RootSignatureBindings {
+    // preconv bgl: binding 0 uniform, binding 1 texture, binding 2 sampler -> CBV b0, SRV t0, sampler index SRV t1.
+    rune::wgpu::dx12::RootSignatureBindings {
+        resource_map: vec![((0, 2), (0, 0)), ((0, 0), (0, 0)), ((0, 1), (0, 0))],
+        sampler_index_buffers: vec![(0, (0, 1))],
+        immediates: None,
+        special_constants: Some((0, 1)),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn fnv1a_mix(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[cfg(target_os = "windows")]
+fn compile_or_load_lens_dxbc() -> Option<LensDxbcSet> {
+    use rune::wgpu::dx12::ShaderStageKind;
+
+    // WGSL->HLSL 编译器只在磁盘缓存未命中时才初始化：命中缓存时完全不碰编译器（省启动 CPU）。
+    let lens_bind = lens_root_signature_bindings();
+    let preconv_bind = preconv_root_signature_bindings();
+    let mut compiler: Option<rune::wgpu::dx12::Dx12WgslCompilerHooks> = None;
+
+    let mut compile_one = |tag: &str, wgsl: &str, entry: &str, stage: ShaderStageKind, bind: &rune::wgpu::dx12::RootSignatureBindings| -> Option<std::sync::Arc<[u8]>> {
+        let mut h: u64 = 0xcbf29ce484222325;
+        h = fnv1a_mix(h, b"nexbox-lens-dxbc-v1\0");
+        h = fnv1a_mix(h, tag.as_bytes());
+        h = fnv1a_mix(h, wgsl.as_bytes());
+        h = fnv1a_mix(h, entry.as_bytes());
+        h = fnv1a_mix(h, format!("{:?}|{:?}|{:?}", bind.resource_map, bind.sampler_index_buffers, bind.special_constants).as_bytes());
+
+        let dir = nexbox_lib::host::default_local_data_dir().join("shader-cache");
+        let path = dir.join(format!("{tag}-{h:016x}.dxbc"));
+        if let Ok(bytes) = std::fs::read(&path) {
+            if bytes.len() >= 32 && bytes.starts_with(b"DXBC") {
+                return Some(bytes.into());
+            }
+        }
+
+        if compiler.is_none() {
+            // 只在缓存未命中时才安装编译器钩子并取编译入口。
+            rune::wgpu::register_wgsl_compiler();
+            compiler = rune::wgpu::dx12::shader::wgsl_compiler();
+        }
+        let bytes = (compiler.as_ref()?.compile)(wgsl, entry, stage, bind, &[]).ok()?;
+        if bytes.len() < 32 || !bytes.starts_with(b"DXBC") {
+            return None;
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        let tmp = path.with_extension("dxbc.tmp");
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            if std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        Some(bytes.into())
+    };
+
+    Some(LensDxbcSet {
+        lens_vs: compile_one("lens-vs", LENS_WGSL, "vs_main", ShaderStageKind::Vertex, &lens_bind)?,
+        lens_fs: compile_one("lens-fs", LENS_WGSL, "fs_main", ShaderStageKind::Fragment, &lens_bind)?,
+        preconv_vs: compile_one("preconv-vs", PRECONV_WGSL, "vs_main", ShaderStageKind::Vertex, &preconv_bind)?,
+        preconv_fs: compile_one("preconv-fs", PRECONV_WGSL, "fs_main", ShaderStageKind::Fragment, &preconv_bind)?,
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn compile_or_load_lens_dxbc() -> Option<LensDxbcSet> {
+    // Non-DX12 platforms compile their native target on the `GpuHandle` worker in `build_*` fallbacks.
+    None
+}
 
 impl<S: LensParamsProvider + 'static> LensCompositor<S> {
     pub fn new() -> Self {
@@ -735,6 +920,9 @@ impl<S: LensParamsProvider + 'static> LensCompositor<S> {
             preconv_bgl: None,
             preconv_pipeline: None,
             last_preconv_key: None,
+            compile_job_tx: None,
+            compile_done_rx: None,
+            compile_pending: std::collections::HashSet::new(),
             _marker: std::marker::PhantomData,
         }
     }
@@ -743,6 +931,7 @@ impl<S: LensParamsProvider + 'static> LensCompositor<S> {
     /// `release_gpu`). On Windows D3D12 a removed device keeps the adapter occupied while any of
     /// its resources stay alive, so this must run before Rune recreates the device.
     fn reset_gpu(&mut self) {
+        LENS_PIPELINES_READY.store(false, std::sync::atomic::Ordering::Release);
         self.pipelines.clear();
         self.buffers.clear();
         self.sampler = None;
@@ -770,13 +959,77 @@ impl<S: LensParamsProvider + 'static> LensCompositor<S> {
         self.preconv_bgl = None;
         self.preconv_pipeline = None;
         self.last_preconv_key = None;
+        self.compile_pending.clear();
+        // Drain any late results so stale-device pipelines drop here on the UI thread.
+        if let Some(rx) = &self.compile_done_rx {
+            while let Ok(done) = rx.try_recv() {
+                drop(done);
+            }
+        }
     }
 
-    fn ensure_layout(&mut self, device: &wgpu::Device) -> wgpu::BindGroupLayout {
-        if let Some(l) = &self.bgl {
-            return l.clone();
+    fn ensure_compile_worker(&mut self) {
+        if self.compile_job_tx.is_some() {
+            return;
         }
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let (job_tx, job_rx) = std::sync::mpsc::channel::<LensCompileJob>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<LensCompileDone>();
+        start_lens_shader_preload();
+        let spawned = std::thread::Builder::new()
+            .name("nexbox-lens-shader".into())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    // Wait for DXBC bytes OUTSIDE `gpu.with` so we never hold the device lease while waiting
+                    // (and never touch the UI thread).
+                    let dxbc = wait_lens_dxbc();
+                    let _ = &dxbc;
+
+                    let built = if job.gpu.is_lost() {
+                        None
+                    } else {
+                        job.gpu.with(|device, _queue| {
+                            let bgl = Self::build_lens_bgl(device);
+                            #[cfg(target_os = "windows")]
+                            if let Some(dxbc) = dxbc.as_ref() {
+                                let lens_pipe = Self::build_lens_pipeline_dxbc(device, &bgl, job.format, &dxbc.lens_vs, &dxbc.lens_fs);
+                                let preconv = Self::build_preconv_dxbc(device, &dxbc.preconv_vs, &dxbc.preconv_fs);
+                                return ((bgl, lens_pipe), preconv);
+                            }
+                            // Fallback (non-Windows or DXBC precompile failed): compile WGSL here on the worker,
+                            // never on the UI thread.
+                            let lens_pipe = Self::build_lens_pipeline(device, &bgl, job.format);
+                            let preconv = Self::build_preconv(device);
+                            ((bgl, lens_pipe), preconv)
+                        })
+                    };
+
+                    let Some(((bgl, lens_pipe), preconv)) = built else {
+                        // Device lost during build: keep compile_pending latched until reset_gpu on new device.
+                        continue;
+                    };
+                    LENS_PIPELINES_READY.store(true, std::sync::atomic::Ordering::Release);
+                    if done_tx
+                        .send(LensCompileDone {
+                            key: job.key,
+                            format: job.format,
+                            lens: Some((bgl, lens_pipe)),
+                            preconv: Some(preconv),
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    crate::api::wake_ui();
+                }
+            });
+        if spawned.is_ok() {
+            self.compile_job_tx = Some(job_tx);
+            self.compile_done_rx = Some(done_rx);
+        }
+    }
+
+    fn build_lens_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("poc lens bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -826,9 +1079,7 @@ impl<S: LensParamsProvider + 'static> LensCompositor<S> {
                     count: None,
                 },
             ],
-        });
-        self.bgl = Some(bgl.clone());
-        bgl
+        })
     }
 
     fn ensure_frost_resources(&mut self, device: &wgpu::Device, w: u32, h: u32) {
@@ -880,10 +1131,7 @@ impl<S: LensParamsProvider + 'static> LensCompositor<S> {
         }
     }
 
-    fn ensure_preconv(&mut self, device: &wgpu::Device) {
-        if self.preconv_pipeline.is_some() && self.preconv_bgl.is_some() {
-            return;
-        }
+    fn build_preconv(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lens preconv bgl"),
             entries: &[
@@ -949,19 +1197,118 @@ impl<S: LensParamsProvider + 'static> LensCompositor<S> {
             multiview_mask: None,
             cache: None,
         });
-        self.preconv_bgl = Some(bgl);
-        self.preconv_pipeline = Some(pipe);
+        (bgl, pipe)
     }
 
 
-    fn pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-        if let Some(p) = self.pipelines.get(&format) {
-            return p.clone();
-        }
-        let bgl = self.ensure_layout(device);
+    #[cfg(target_os = "windows")]
+    fn build_preconv_dxbc(device: &wgpu::Device, vs_bytes: &[u8], fs_bytes: &[u8]) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("lens preconv bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("lens preconv layout"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let vs_module = device.create_shader_dxbc(Some("lens preconv vs dxbc"), vs_bytes);
+        let fs_module = device.create_shader_dxbc(Some("lens preconv fs dxbc"), fs_bytes);
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lens preconv pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &vs_module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &fs_module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        (bgl, pipe)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn build_lens_pipeline_dxbc(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, vs_bytes: &[u8], fs_bytes: &[u8]) -> wgpu::RenderPipeline {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("poc lens layout"),
-            bind_group_layouts: &[Some(&bgl)],
+            bind_group_layouts: &[Some(bgl)],
+            immediate_size: 0,
+        });
+        let vs_module = device.create_shader_dxbc(Some("lens vs dxbc"), vs_bytes);
+        let fs_module = device.create_shader_dxbc(Some("lens fs dxbc"), fs_bytes);
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("poc lens pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &vs_module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &fs_module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    fn build_lens_pipeline(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("poc lens layout"),
+            bind_group_layouts: &[Some(bgl)],
             immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -993,7 +1340,6 @@ impl<S: LensParamsProvider + 'static> LensCompositor<S> {
             multiview_mask: None,
             cache: None,
         });
-        self.pipelines.insert(format, pipe.clone());
         pipe
     }
 }
@@ -1108,6 +1454,10 @@ fn upload_rgba_rows(
             .copy_from_slice(&rgba[y * unpadded..(y + 1) * unpadded]);
     }
     queue.write_texture(dst, scratch, layout, size);
+    if scratch.capacity() > 2 * 1024 * 1024 {
+        // 行对齐临时缓冲只在本次上传用到：超过 2MB 的上传完成后立即释放，避免 16~33MB 永久挂在合成器堆上。
+        *scratch = Vec::new();
+    }
 }
 
 impl<S: LensParamsProvider + 'static> Compositor<S> for LensCompositor<S> {
@@ -1129,6 +1479,55 @@ impl<S: LensParamsProvider + 'static> Compositor<S> for LensCompositor<S> {
             self.reset_gpu();
             self.cached_device_key = Some(dkey);
         }
+
+        // Collect worker-compiled pipelines (non-blocking).
+        self.ensure_compile_worker();
+        let mut completed: Vec<LensCompileDone> = Vec::new();
+        if let Some(rx) = &self.compile_done_rx {
+            while let Ok(done) = rx.try_recv() {
+                completed.push(done);
+            }
+        }
+        for done in completed {
+            if let Some((bgl, pipe)) = done.lens {
+                self.compile_pending.remove(&(done.key, done.format));
+                if self.cached_device_key == Some(done.key) {
+                    if self.bgl.is_none() {
+                        self.bgl = Some(bgl);
+                    }
+                    self.pipelines.entry(done.format).or_insert(pipe);
+                }
+            }
+            if let Some((pbgl, ppipe)) = done.preconv {
+                if self.cached_device_key == Some(done.key) {
+                    if self.preconv_bgl.is_none() {
+                        self.preconv_bgl = Some(pbgl);
+                    }
+                    if self.preconv_pipeline.is_none() {
+                        self.preconv_pipeline = Some(ppipe);
+                    }
+                }
+            }
+        }
+
+        if !self.pipelines.contains_key(&f.format) {
+            LENS_PIPELINES_READY.store(false, std::sync::atomic::Ordering::Release);
+            // Build WGSL pipelines on a worker via `GpuHandle` so FXC / WGSL compilation never
+            // blocks the UI thread. Draw standard UI meanwhile and redraw once worker wakes us.
+            let job_key = (dkey, f.format);
+            if !self.compile_pending.contains(&job_key) {
+                if let Some(gpu) = f.gpu_handle() {
+                    if let Some(tx) = self.compile_job_tx.as_ref() {
+                        if tx.send(LensCompileJob { key: dkey, format: f.format, gpu }).is_ok() {
+                            self.compile_pending.insert(job_key);
+                        }
+                    }
+                }
+            }
+            f.draw_ui();
+            return;
+        }
+        LENS_PIPELINES_READY.store(true, std::sync::atomic::Ordering::Release);
 
         let bg = f.rt.state.lens_bg_tex();
         let bg_valid = bg.as_ref().map(|b| {
@@ -1161,7 +1560,7 @@ impl<S: LensParamsProvider + 'static> Compositor<S> for LensCompositor<S> {
         job_index.clear();
 
         self.ensure_frost_resources(f.device, f.size.0, f.size.1);
-        let prefrost_on = nav_prefrost_enabled() && bg_valid;
+        let prefrost_on = nav_prefrost_enabled() && bg_valid && self.preconv_pipeline.is_some();
         let mut nav_preconv: Option<(wgpu::Buffer, u32, u32)> = None;
 
         // Precompute slot uniforms & buffers before opening any render pass.
@@ -1236,7 +1635,11 @@ impl<S: LensParamsProvider + 'static> Compositor<S> for LensCompositor<S> {
                 let layer_size_px = if p.is_switch { target_size } else { [f.size.0 as f32, f.size.1 as f32] };
 
                 // 内容染色前按捕获像素亮度过滤（content() 内）。
-                let content_on = content_valid && !p.is_switch && self.content_view.is_some();
+                // 注意：self.content_view 在本帧下方（job uniform 写完之后）才上传创建；
+                // content_valid 为真时下方上传逻辑必定保证本帧提交前 content_view 有效，
+                // 因此这里不能读上一帧的 self.content_view.is_some()，否则首帧 content_on=false
+                // 会画出没有图标的纯胶囊、下一帧再闪出图标。
+                let content_on = content_valid && !p.is_switch;
                 let use_prefrost = prefrost_on && !p.is_switch;
                 let mut bytes = [0u8; 304];
                 {
@@ -1271,7 +1674,7 @@ impl<S: LensParamsProvider + 'static> Compositor<S> for LensCompositor<S> {
                     put(17, p.active_item);
                     put(18, p.swap);
                 }
-                let pipe = self.pipeline(f.device, f.format);
+                let Some(pipe) = self.pipelines.get(&f.format).cloned() else { continue; };
                 let mut created_ubuf = false;
                 let ubuf = match self.buffers.get(&slot.index) {
                     Some(b) => b.clone(),
@@ -1373,7 +1776,10 @@ impl<S: LensParamsProvider + 'static> Compositor<S> for LensCompositor<S> {
         }
 
         let device: &wgpu::Device = f.device;
-        let bgl = self.ensure_layout(device);
+        let bgl = match self.bgl.as_ref() {
+            Some(b) => b.clone(),
+            None => Self::build_lens_bgl(device),
+        };
         if self.sampler.is_none() {
             self.sampler = Some(device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("poc lens sampler"),
@@ -1390,7 +1796,6 @@ impl<S: LensParamsProvider + 'static> Compositor<S> for LensCompositor<S> {
         // Uses `job.ubuf` (already updated via queue.write_buffer above) and its own BGL that
         // never binds `t_frost`, encoded before the main lens pass on the same encoder.
         if let Some((ubuf, blur_bits, scale_bits)) = nav_preconv {
-            self.ensure_preconv(f.device);
             if let (Some(frost_view), Some(bg_view_ref), Some(preconv_bgl), Some(preconv_pipe)) = (
                 self.frost_view.as_ref(),
                 self.bg_view.as_ref(),

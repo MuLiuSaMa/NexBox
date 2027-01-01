@@ -141,15 +141,14 @@ pub fn format_duration(sec: f64) -> String {
     format!("{m:02}:{s:02}")
 }
 
-fn arc_spinner(size: f32, stroke_w: f32, color: Color, _angle: f32) -> El {
+/// 角度直接写入圆弧起点（不做节点旋转），避免 Rune 把同排文字一起带着转。
+fn arc_spinner(size: f32, stroke_w: f32, color: Color, angle: f32) -> El {
     let r = (size * 0.5 - stroke_w * 0.5).max(1.0);
     let c = size * 0.5;
-    let path = Path::arc([c, c], r, 0.0, std::f32::consts::PI * 1.45);
+    let path = Path::arc([c, c], r, angle, angle + std::f32::consts::PI * 1.45);
     let st = StrokeStyle::new().with_cap(LineCap::Round);
     let shape = Shape::new().stroke_path_styled(&path, stroke_w, &st, color);
-    el().size(size, size)
-        .shape(shape)
-        .looping(rune::LoopSpec::rotation(0.9).essential(true))
+    el().size(size, size).shape(shape)
 }
 
 fn spin_angle(now: f64) -> f32 {

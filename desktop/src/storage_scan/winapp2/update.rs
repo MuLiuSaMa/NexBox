@@ -12,7 +12,7 @@ use log::{info, warn};
 use serde::Serialize;
 use std::io::Write;
 
-use super::EMBEDDED_INI;
+use super::embedded_ini;
 
 /// 下载源(三级回退,与图吧工具箱一致:官方 raw -> jsdelivr CDN -> 镜像代理)
 const DOWNLOAD_SOURCES: &[&str] = &[
@@ -85,11 +85,11 @@ pub fn get_info() -> RuleDatabaseInfo {
     }
 
     // 内置内嵌版本回退
-    let (version, entry_count) = parse_header(EMBEDDED_INI);
+    let (version, entry_count) = parse_header(embedded_ini());
     RuleDatabaseInfo {
         version,
         entry_count,
-        file_size_bytes: EMBEDDED_INI.len() as u64,
+        file_size_bytes: embedded_ini().len() as u64,
         is_bundled: true,
         effective_path: "(内置规则库)".to_string(),
     }

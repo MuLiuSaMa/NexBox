@@ -154,4 +154,5 @@ pub static DEFAULT_TOOLS: &[ViewItem] = &[
     ViewItem { id: "game-tunnel", path: "/game-tunnel", icon: ToolIcon::Lucide(&icons::Waypoints), title_key: "sidebar.gameTunnel", description_key: "builtinTools.gameTunnelDesc", color: "#22C55E", badge: None, beta: false },
     ViewItem { id: "dotnet-completion", path: "/dotnet-completion", icon: ToolIcon::Dotnet, title_key: "sidebar.dotnetCompletion", description_key: "builtinTools.dotnetCompletionDesc", color: "#512BD4", badge: None, beta: false },
     ViewItem { id: "website-acceleration", path: "/website-acceleration", icon: ToolIcon::Lucide(&icons::Globe), title_key: "sidebar.websiteAcceleration", description_key: "builtinTools.websiteAccelerationDesc", color: "#0EA5E9", badge: None, beta: false },
+    ViewItem { id: "nic-aggregation", path: "/nic-aggregation", icon: ToolIcon::Lucide(&icons::Network), title_key: "sidebar.nicAggregation", description_key: "builtinTools.nicAggregationDesc", color: "#14B8A6", badge: None, beta: false },
 ];

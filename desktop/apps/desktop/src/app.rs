@@ -82,6 +82,8 @@ fn applied_font_key() -> &'static std::sync::Mutex<String> {
 /// `main_layout::background_tick` 据此跳过 MR 律动的常驻 30fps 重绘。默认 true：首次回调前
 /// 保持与旧行为一致。
 pub(crate) static MAIN_SHOWN: AtomicBool = AtomicBool::new(true);
+/// 从隐藏/最小化恢复后强制一次整树重建重绘（GPU 设备重建后确保壁纸/合成器重新上传）。
+static MAIN_RESTORED_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn main_init() -> AppState {
     let mut s = AppState::new(api::ctx());
@@ -99,6 +101,12 @@ pub fn run() {
     let store_build = cfg!(feature = "store-build") || is_store_packaged();
     let ctx = AppContext::new_native(nexbox_lib::host::default_data_dir(), false, store_build);
     api::init_context(ctx.clone());
+    // 恢复上次异常退出遗留的网卡聚合系统代理设置（仅当仍归本程序所有）
+    nexbox_lib::nic_aggregation::recover_on_startup();
+
+    // 立即在纯后台线程预编译（或从磁盘读取）透镜 WGSL 的 DXBC 字节码，与字体/硬件/GPU 初始化并行；
+    // 之后 worker 只需用 create_shader_dxbc 几毫秒建管线，透镜在 Splash 预挂载期就就绪，进主页后不发生底色切换。
+    crate::glass::start_lens_shader_preload();
 
     // Pull LHM sensor child process up immediately in parallel (its init takes ~1-2s and `get_hardware`
     // polls for LHM readiness). Starting it here rather than after `on_ready` removes that serial stall.
@@ -117,16 +125,17 @@ pub fn run() {
         .name("nexbox-font-init".into())
         .spawn(|| {
             nexbox_lib::host::enter_tokio_runtime();
-            // Start static/dynamic hardware fetch immediately in parallel (non-blocking spawn),
-            // independent of LHM sensor process startup and before first-frame `on_ready`.
-            crate::pages::hardware::hw_data::ensure_hw_loaded();
-            crate::pages::hardware::hw_data::ensure_os_short();
+            // 先完成字体注册（Splash 文字门禁的关键路径），再启动 WMI 硬件采集：
+            // 把重量级 WMI 并发查询从首帧/GPU/字体初始化最忙的窗口里错开，降低启动 CPU 尖峰。
             fonts::register_startup_fonts();
             fonts::register_custom_fonts_startup();
             let key = crate::api::read_setting::<String>("app-font-family").unwrap_or_else(|| "MiSans".to_string());
             let sans = fonts::sans_list_for_app_font(&key);
             if let Ok(mut g) = applied_font_key().lock() { *g = key; }
             crate::shell::splash::mark_fonts_ready(sans);
+            std::thread::sleep(Duration::from_millis(120));
+            crate::pages::hardware::hw_data::ensure_hw_loaded();
+            crate::pages::hardware::hw_data::ensure_os_short();
         });
 
     // Windows 首帧前不做 GPU 预热（rune::prewarm_gpu 在 Windows 为空操作；OpenCode 同样在首帧后才起 GPU handover）。
@@ -175,6 +184,15 @@ pub fn run() {
             crate::shell::splash::note_frame_encoded(e);
         })
         .keep_running()
+        // 参考 OpenCode 的 Rune 内存回收模型：把 Rune 的 rest / 持续活动 30s 软清理 / 系统低内存回调接到真实堆回收上。
+        // Rune 自带 Windows 堆 trim 是空实现，必须在 App 层调用 HeapOptimizeResources / HeapCompact 才能回收空闲提交页。
+        .on_rest(app_on_rest)
+        .on_active_trim(app_on_active_trim)
+        .on_memory_warning(app_on_memory_warning)
+        // 最小化持续 2s 后释放 GPU 设备/交换链/图层池/上传缓冲（节点树与状态保留，恢复时重建，LensCompositor 按 DeviceKey 自愈）。
+        // 最小化 15s 后才释放 GPU 设备/交换链/图层池/上传缓冲（节点树与状态保留，恢复时重建会闪一帧）；
+        // 短时间最小化恢复不重建设备，避免恢复闪屏；长时间最小化仍能回收 GPU 显存。
+        .release_gpu_when_minimized(Duration::from_secs(15))
         .recover_panics(true)
         .on_panic(|_s: &mut AppState, report: &rune::PanicReport, _tx: &mut Tx| {
             log::error!("[Rune Panic] {}", report.details());
@@ -262,25 +280,190 @@ fn init_images_waker(_s: &mut AppState, waker: Waker) {
     images::ImgCache::init(waker);
 }
 
+// ── Windows 堆空闲页回收（对齐 OpenCode `lib.rs` 的 purge_free_pages / optimize_windows_heaps_bg）──
+// 不使用 `EmptyWorkingSet` 伪回收（它只把页赶到页面文件，Private Bytes 不减且恢复时造成缺页卡顿）。
+#[cfg(windows)]
+static WIN_HEAP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// `u64::MAX` 表示进程内尚未执行过 bg 堆优化，首次调用不受冷却限制。
+#[cfg(windows)]
+static LAST_WIN_HEAP_BG_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+#[cfg(windows)]
+struct WinHeapOpGuard;
+
+#[cfg(windows)]
+impl Drop for WinHeapOpGuard {
+    fn drop(&mut self) {
+        WIN_HEAP_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(windows)]
+fn try_acquire_win_heap_op() -> Option<WinHeapOpGuard> {
+    WIN_HEAP_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| WinHeapOpGuard)
+}
+
+/// `HeapSetInformation(NULL, HeapOptimizeResources, ...)`：修剪 SegmentHeap/NT 堆前端 LFH/VS 缓存并去提交已释放页。
+#[cfg(windows)]
+fn optimize_windows_heaps_once() {
+    use windows_sys::Win32::System::Memory::{HeapSetInformation, HeapOptimizeResources};
+    use windows_sys::Win32::System::SystemServices::{
+        HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+    };
+    let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+        Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+        Flags: 0,
+    };
+    unsafe {
+        let _ = HeapSetInformation(
+            std::ptr::null_mut(),
+            HeapOptimizeResources,
+            std::ptr::from_ref(&info).cast(),
+            std::mem::size_of::<HEAP_OPTIMIZE_RESOURCES_INFORMATION>(),
+        );
+    }
+}
+
+/// `HeapCompact(GetProcessHeap(), 0)`：合并并去提交默认进程堆后端空闲子段。仅在空闲 rest 同步执行。
+#[cfg(windows)]
+fn compact_process_heap_once() {
+    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+    unsafe {
+        let heap = GetProcessHeap();
+        if !heap.is_null() {
+            let _ = HeapCompact(heap, 0);
+        }
+    }
+}
+
+/// 后台线程执行 `HeapOptimizeResources`（默认 85s 冷却 + 单飞锁），不占 UI 线程、不加额外周期唤醒。
+/// `force = true` 用于窗口隐藏/最小化、系统内存告警等明确空闲时机，绕过冷却但仍受非阻塞单飞锁保护。
+#[cfg(windows)]
+fn optimize_windows_heaps_bg_impl(force: bool, with_compact: bool) {
+    use std::time::Instant;
+    static BOOT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let now_ms = BOOT.get_or_init(Instant::now).elapsed().as_millis().min(u64::MAX as u128) as u64;
+    let prev = LAST_WIN_HEAP_BG_MS.load(Ordering::Relaxed);
+    if !force && prev != u64::MAX && now_ms.saturating_sub(prev) < 85_000 {
+        return;
+    }
+    if LAST_WIN_HEAP_BG_MS
+        .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let Some(guard) = try_acquire_win_heap_op() else {
+        return;
+    };
+    if std::thread::Builder::new()
+        .name("win-heap-opt".into())
+        .spawn(move || {
+            let _guard = guard;
+            optimize_windows_heaps_once();
+            if with_compact {
+                // 窗口已不可见时在后台合并默认堆空洞并去提交，不会卡 UI 帧。
+                compact_process_heap_once();
+            }
+        })
+        .is_err()
+    {
+        // spawn 失败时闭包已被 drop（guard 随之释放锁），回滚冷却时间戳避免空等 85s。
+        LAST_WIN_HEAP_BG_MS.store(prev, Ordering::Relaxed);
+    }
+}
+
+#[cfg(windows)]
+fn optimize_windows_heaps_bg() {
+    optimize_windows_heaps_bg_impl(false, false);
+}
+
+#[cfg(not(windows))]
+fn optimize_windows_heaps_bg() {}
+
+/// 完全空闲 `on_rest` 时的完整堆整理；若后台堆优化正在进行则非阻塞跳过，绝不与后台堆锁叠加。
+#[cfg(windows)]
+fn purge_free_pages_sync() {
+    let Some(_guard) = try_acquire_win_heap_op() else {
+        return;
+    };
+    optimize_windows_heaps_once();
+    compact_process_heap_once();
+}
+
+#[cfg(not(windows))]
+fn purge_free_pages_sync() {}
+
+fn app_on_rest(_s: &mut AppState, _tx: &mut Tx) -> bool {
+    // 注意：这里不要调 tx.request_cold_trim()——它会再触发重绘/重新填充缓存，导致每 5s 反复进 rest 抖动；
+    // Rune 在进入 on_rest 前已自行完成冷缓存回收，这里只压缩系统堆（Rune Windows 自带堆 trim 是空实现）。
+    purge_free_pages_sync();
+    false
+}
+
+fn app_on_active_trim(_s: &mut AppState, _tx: &mut Tx) -> bool {
+    optimize_windows_heaps_bg();
+    false
+}
+
+fn app_on_memory_warning(_s: &mut AppState, _tx: &mut Tx) -> bool {
+    #[cfg(windows)]
+    optimize_windows_heaps_bg_impl(true, true);
+    #[cfg(not(windows))]
+    optimize_windows_heaps_bg();
+    false
+}
+
+/// 原版最小化行为：`EmptyWorkingSet` 清空当前进程工作集，使最小化后任务管理器内存立刻降到几十 MB。
 #[cfg(windows)]
 fn trim_own_working_set() {
     #[link(name = "kernel32")]
-    unsafe extern "system" { fn GetCurrentProcess() -> *mut core::ffi::c_void; }
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    }
     #[link(name = "psapi")]
-    unsafe extern "system" { fn EmptyWorkingSet(hProcess: *mut core::ffi::c_void) -> i32; }
-    unsafe { let _ = EmptyWorkingSet(GetCurrentProcess()); }
+    unsafe extern "system" {
+        fn EmptyWorkingSet(hProcess: *mut core::ffi::c_void) -> i32;
+    }
+    unsafe {
+        let _ = EmptyWorkingSet(GetCurrentProcess());
+    }
 }
 
 #[cfg(not(windows))]
 fn trim_own_working_set() {}
 
+/// 主窗口当前是否处于可见（非最小化/隐藏）状态；用于隐藏期间不再后台解码壁纸等大图。
+pub(crate) fn is_main_shown() -> bool {
+    MAIN_SHOWN.load(Ordering::SeqCst)
+}
+
 fn on_main_visibility(s: &mut AppState, shown: bool, tx: &mut Tx) {
     let was_shown = MAIN_SHOWN.swap(shown, Ordering::SeqCst);
     nexbox_lib::emit_main_visibility(&s.ctx, shown);
     if !shown {
+        // 隐藏/最小化：不再丢弃壁纸/透镜底图/图片缓存（恢复时重新解码路径可能拿到失效句柄导致黑屏，
+        // 清图标缓存还会让恢复瞬间图标闪空）；由 EmptyWorkingSet 把这些页压出工作集即可，
+        // 任务管理器专用工作集照样能降到几十 MB，恢复时无需重解码、即时显示。
+        tx.release_damage_copy();
+        #[cfg(windows)]
+        optimize_windows_heaps_bg_impl(true, true);
+        // 恢复原版“最小化立刻把工作集降到几十 MB”的行为；2.5s 后 GPU 设备已释放，再压一次工作集。
         trim_own_working_set();
+        let _ = std::thread::Builder::new()
+            .name("nexbox-ws-retrim".into())
+            .spawn(|| {
+                std::thread::sleep(Duration::from_millis(2500));
+                if !is_main_shown() {
+                    trim_own_working_set();
+                }
+            });
     } else if !was_shown {
-        // 重新可见：立刻补一帧，避免隐藏期间被跳过的 MR/动画状态在下次定时器才补上。
+        // 重新可见：立刻补一帧并强制一次重建重绘，避免隐藏期间被跳过的 MR/动画状态在下次定时器才补上。
+        MAIN_RESTORED_PENDING.store(true, Ordering::SeqCst);
         tx.wake_after(Duration::ZERO);
     }
 }
@@ -309,6 +492,9 @@ fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     s.now = now;
     nexbox_lib::overlay_panel::set_hardware_ui_active(
         s.route == "/hardware" && MAIN_SHOWN.load(std::sync::atomic::Ordering::SeqCst),
+    );
+    crate::pages::hardware::perf::set_perf_ui_active(
+        s.route == "/hardware" && s.pages.hardware.tab_index == 2,
     );
     if crate::glass::perf_a1() {
         note_main_poll_now(now);
@@ -359,6 +545,10 @@ fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
     }
     let mut changed = false;
+    if MAIN_RESTORED_PENDING.swap(false, Ordering::SeqCst) {
+        // 恢复可见：强制重建一次（壁纸/合成器纹理在 GPU 设备重建后重新上传），杜绝恢复后黑屏。
+        changed = true;
+    }
     {
         // `wake_ui` alone doesn't rebuild the view when poll returns false: rebuild once when background
         // static hardware info finishes (or errors) so Home hardware cards populate right after reveal.
@@ -732,17 +922,29 @@ pub fn init_backend_services_once(ctx: &AppContext) {
             });
         }};
     }
-    spawn_init!(ace, nexbox_lib::optimization::init_ace_auto_detect(ctx.clone()));
-    spawn_init!(anticheat, nexbox_lib::anticheat::init(ctx.clone()));
+    // 非关键初始化任务错峰：避免启动瞬间十几个异步任务（注册表/进程扫描/子进程调用）同时抢占 CPU。
+    macro_rules! spawn_init_later {
+        ($delay_ms:expr, $expr:expr) => {{
+            let fut = $expr;
+            let delay_ms: u64 = $delay_ms;
+            nexbox_lib::host::async_rt::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                let _ = fut.await;
+            });
+        }};
+    }
+    spawn_init_later!(700, nexbox_lib::optimization::init_ace_auto_detect(ctx.clone()));
+    spawn_init_later!(900, nexbox_lib::anticheat::init(ctx.clone()));
     {
         let ctx_rules = ctx.clone();
         nexbox_lib::host::async_rt::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
             nexbox_lib::cpu_scheduler::apply_all_saved_rules(&ctx_rules).await;
         });
     }
     spawn_init!(game_filter, nexbox_lib::game_filter::init(ctx.clone()));
-    spawn_init!(game_clean, nexbox_lib::optimization::init_game_start_clean(ctx.clone()));
-    spawn_init!(mem_cfg, nexbox_lib::optimization::init_memory_clean_config(ctx.clone()));
+    spawn_init_later!(500, nexbox_lib::optimization::init_game_start_clean(ctx.clone()));
+    spawn_init_later!(400, nexbox_lib::optimization::init_memory_clean_config(ctx.clone()));
     spawn_init!(win_key, nexbox_lib::game_win_key::init(ctx.clone()));
     spawn_init!(proc_opt, nexbox_lib::game_process_optimize::init(ctx.clone()));
     spawn_init!(game_mode, nexbox_lib::game_mode::init(ctx.clone()));
@@ -782,7 +984,18 @@ pub fn init_backend_services_once(ctx: &AppContext) {
         });
     }
 
-    crate::pages::hardware::perf::start_performance_store();
+    // 性能快照（进程采样 + ETW 网络计数）只在硬件页/性能页/进程页需要时才启动，
+    // 不在启动时无条件拉起（`hardware/mod.rs`、`perf.rs`、`processes.rs` 已按需懒启动）。
+
+    // 启动瞬态分配（WMI/JSON/字体表解析/初始布局）释放后，空闲堆页默认留在 SegmentHeap 提交段里。
+    // 在纯后台线程延迟 ~10s 做一次 `HeapOptimizeResources` 回收提交页：不占 UI 线程、不唤醒 UI、不触发重绘。
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new()
+        .name("nexbox-startup-heap-opt".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_secs(10));
+            optimize_windows_heaps_bg();
+        });
 
     // Retry SMTC & media-key HWND binding once main window live handle is registered.
     {
@@ -928,6 +1141,7 @@ pub fn cleanup_backend_once(ctx: &AppContext) {
         nexbox_lib::remote_access::shutdown();
         nexbox_lib::mcp_server::shutdown();
         nexbox_lib::game_tunnel::session::cleanup();
+        nexbox_lib::nic_aggregation::shutdown();
         nexbox_lib::website_acceleration::shutdown();
     });
 }

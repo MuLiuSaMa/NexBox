@@ -812,7 +812,7 @@ pub fn marquee_text(value: &str, color: Color, key_id: &str, cx: &Cx<AppState>, 
 
     if overflow {
         // Original CSS `hw-marquee 12s linear infinite` over two copies (translateX(-50%)).
-        let spec = LoopSpec::slide(12.0, [0.0, 0.0], [-0.5, 0.0]).easing(Easing::LINEAR);
+        let spec = LoopSpec::slide(12.0, [0.0, 0.0], [-0.5, 0.0]).easing(Easing::LINEAR).fps(60.0);
         row()
             .key(key_id.to_string())
             .grow(1.0)

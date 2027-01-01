@@ -1,30 +1,27 @@
-using System.Buffers;
-using System.Text.Json;
+using System.Globalization;
+using System.Text;
 
 namespace NexBoxMonitor;
 
+/// <summary>
+/// 手写 JSON 输出（替代 System.Text.Json 的 Utf8JsonWriter/反射序列化）：
+/// 省掉 System.Text.Json / Encodings.Web 程序集与 JsonSerializer 类型元数据缓存，
+/// 只用两个可复用 byte[] 缓冲，稳态零额外托管分配。
+/// </summary>
 internal sealed class SensorJsonWriter : IDisposable
 {
-    private readonly ReusableBufferWriter _sensorBuffer = new(32 * 1024);
-    private readonly ReusableBufferWriter _responseBuffer = new(32 * 1024);
-    private readonly Utf8JsonWriter _sensorWriter;
-    private readonly Utf8JsonWriter _responseWriter;
+    private const string HexDigits = "0123456789abcdef";
 
-    public SensorJsonWriter()
-    {
-        JsonWriterOptions options = new()
-        {
-            Indented = false
-        };
-        _sensorWriter = new Utf8JsonWriter(_sensorBuffer, options);
-        _responseWriter = new Utf8JsonWriter(_responseBuffer, options);
-    }
+    private byte[] _sensorBuf = new byte[16 * 1024];
+    private int _sensorLen;
+    private byte[] _responseBuf = new byte[16 * 1024];
+    private int _responseLen;
+    private byte[] _textScratch = new byte[1024];
 
     public void BeginSensors()
     {
-        _sensorBuffer.Clear();
-        _sensorWriter.Reset(_sensorBuffer);
-        _sensorWriter.WriteStartArray();
+        _sensorLen = 0;
+        AppendByte(ref _sensorBuf, ref _sensorLen, (byte)'[');
     }
 
     public void WriteSensor(
@@ -36,15 +33,30 @@ internal sealed class SensorJsonWriter : IDisposable
         float value,
         string? unit)
     {
-        _sensorWriter.WriteStartObject();
-        _sensorWriter.WriteString("hardware", hardware);
-        _sensorWriter.WriteString("hardwareType", hardwareType);
-        _sensorWriter.WriteString("subHardware", subHardware);
-        _sensorWriter.WriteString("name", name);
-        _sensorWriter.WriteString("sensorType", sensorType);
-        _sensorWriter.WriteNumber("value", value);
-        _sensorWriter.WriteString("unit", unit);
-        _sensorWriter.WriteEndObject();
+        if (_sensorLen > 1)
+            AppendByte(ref _sensorBuf, ref _sensorLen, (byte)',');
+
+        AppendAscii(ref _sensorBuf, ref _sensorLen, "{\"hardware\":");
+        AppendString(ref _sensorBuf, ref _sensorLen, hardware);
+        AppendAscii(ref _sensorBuf, ref _sensorLen, ",\"hardwareType\":");
+        AppendString(ref _sensorBuf, ref _sensorLen, hardwareType);
+        AppendAscii(ref _sensorBuf, ref _sensorLen, ",\"subHardware\":");
+        if (subHardware is null)
+            AppendAscii(ref _sensorBuf, ref _sensorLen, "null");
+        else
+            AppendString(ref _sensorBuf, ref _sensorLen, subHardware);
+        AppendAscii(ref _sensorBuf, ref _sensorLen, ",\"name\":");
+        AppendString(ref _sensorBuf, ref _sensorLen, name);
+        AppendAscii(ref _sensorBuf, ref _sensorLen, ",\"sensorType\":");
+        AppendString(ref _sensorBuf, ref _sensorLen, sensorType);
+        AppendAscii(ref _sensorBuf, ref _sensorLen, ",\"value\":");
+        AppendFloat(ref _sensorBuf, ref _sensorLen, value);
+        AppendAscii(ref _sensorBuf, ref _sensorLen, ",\"unit\":");
+        if (unit is null)
+            AppendAscii(ref _sensorBuf, ref _sensorLen, "null");
+        else
+            AppendString(ref _sensorBuf, ref _sensorLen, unit);
+        AppendByte(ref _sensorBuf, ref _sensorLen, (byte)'}');
     }
 
     public void WriteSensor(SensorReading reading)
@@ -61,27 +73,22 @@ internal sealed class SensorJsonWriter : IDisposable
 
     public void EndSensors()
     {
-        _sensorWriter.WriteEndArray();
-        _sensorWriter.Flush();
+        AppendByte(ref _sensorBuf, ref _sensorLen, (byte)']');
     }
 
     public void BuildResponse(DateTime updatedAt)
     {
-        _responseBuffer.Clear();
-        _responseWriter.Reset(_responseBuffer);
-        _responseWriter.WriteStartObject();
-        _responseWriter.WriteString("updatedAt", updatedAt.ToString("o"));
-        _responseWriter.WritePropertyName("sensors");
-        _responseWriter.WriteRawValue(
-            new ReadOnlySpan<byte>(_sensorBuffer.Buffer, 0, _sensorBuffer.Count),
-            skipInputValidation: true);
-        _responseWriter.WriteEndObject();
-        _responseWriter.Flush();
+        _responseLen = 0;
+        AppendAscii(ref _responseBuf, ref _responseLen, "{\"updatedAt\":");
+        AppendString(ref _responseBuf, ref _responseLen, updatedAt.ToString("o", CultureInfo.InvariantCulture));
+        AppendAscii(ref _responseBuf, ref _responseLen, ",\"sensors\":");
+        AppendBytes(ref _responseBuf, ref _responseLen, _sensorBuf, _sensorLen);
+        AppendByte(ref _responseBuf, ref _responseLen, (byte)'}');
     }
 
     public void WriteLine(Stream output)
     {
-        output.Write(_responseBuffer.Buffer, 0, _responseBuffer.Count);
+        output.Write(_responseBuf, 0, _responseLen);
         output.WriteByte(13);
         output.WriteByte(10);
         output.Flush();
@@ -89,62 +96,101 @@ internal sealed class SensorJsonWriter : IDisposable
 
     public void Dispose()
     {
-        _sensorWriter.Dispose();
-        _responseWriter.Dispose();
-    }
-}
-
-internal sealed class ReusableBufferWriter : IBufferWriter<byte>
-{
-    private byte[] _buffer;
-    private int _written;
-
-    public ReusableBufferWriter(int initialCapacity)
-    {
-        _buffer = new byte[Math.Max(initialCapacity, 256)];
     }
 
-    public byte[] Buffer => _buffer;
-    public int Count => _written;
-
-    public void Clear()
+    private void AppendString(ref byte[] buf, ref int len, string value)
     {
-        _written = 0;
+        AppendByte(ref buf, ref len, (byte)'"');
+        int max = Encoding.UTF8.GetMaxByteCount(value.Length);
+        if (_textScratch.Length < max)
+            _textScratch = new byte[max];
+        int n = Encoding.UTF8.GetBytes(value, 0, value.Length, _textScratch, 0);
+        for (int i = 0; i < n; i++)
+        {
+            byte b = _textScratch[i];
+            switch (b)
+            {
+                case (byte)'"':
+                    AppendAscii(ref buf, ref len, "\\\"");
+                    break;
+                case (byte)'\\':
+                    AppendAscii(ref buf, ref len, "\\\\");
+                    break;
+                case (byte)'\n':
+                    AppendAscii(ref buf, ref len, "\\n");
+                    break;
+                case (byte)'\r':
+                    AppendAscii(ref buf, ref len, "\\r");
+                    break;
+                case (byte)'\t':
+                    AppendAscii(ref buf, ref len, "\\t");
+                    break;
+                case 8:
+                    AppendAscii(ref buf, ref len, "\\b");
+                    break;
+                case 12:
+                    AppendAscii(ref buf, ref len, "\\f");
+                    break;
+                default:
+                    if (b < 0x20)
+                    {
+                        EnsureCapacity(ref buf, len, 6);
+                        buf[len++] = (byte)'\\';
+                        buf[len++] = (byte)'u';
+                        buf[len++] = (byte)'0';
+                        buf[len++] = (byte)'0';
+                        buf[len++] = (byte)HexDigits[b >> 4];
+                        buf[len++] = (byte)HexDigits[b & 0xF];
+                    }
+                    else
+                    {
+                        EnsureCapacity(ref buf, len, 1);
+                        buf[len++] = b;
+                    }
+                    break;
+            }
+        }
+        AppendByte(ref buf, ref len, (byte)'"');
     }
 
-    public void Advance(int count)
+    private static void AppendFloat(ref byte[] buf, ref int len, float value)
     {
-        if (count < 0 || _written > _buffer.Length - count)
-            throw new ArgumentOutOfRangeException(nameof(count));
-        _written += count;
+        string s = value.ToString("R", CultureInfo.InvariantCulture);
+        EnsureCapacity(ref buf, len, s.Length);
+        for (int i = 0; i < s.Length; i++)
+            buf[len++] = (byte)s[i];
     }
 
-    public Memory<byte> GetMemory(int sizeHint = 0)
+    private static void AppendAscii(ref byte[] buf, ref int len, string ascii)
     {
-        EnsureCapacity(sizeHint);
-        return new Memory<byte>(_buffer, _written, _buffer.Length - _written);
+        EnsureCapacity(ref buf, len, ascii.Length);
+        for (int i = 0; i < ascii.Length; i++)
+            buf[len++] = (byte)ascii[i];
     }
 
-    public Span<byte> GetSpan(int sizeHint = 0)
+    private static void AppendByte(ref byte[] buf, ref int len, byte b)
     {
-        EnsureCapacity(sizeHint);
-        return new Span<byte>(_buffer, _written, _buffer.Length - _written);
+        EnsureCapacity(ref buf, len, 1);
+        buf[len++] = b;
     }
 
-    private void EnsureCapacity(int sizeHint)
+    private static void AppendBytes(ref byte[] buf, ref int len, byte[] src, int srcLen)
     {
-        if (sizeHint < 1)
-            sizeHint = 256;
-
-        int remaining = _buffer.Length - _written;
-        if (remaining >= sizeHint)
+        if (srcLen <= 0)
             return;
+        EnsureCapacity(ref buf, len, srcLen);
+        Array.Copy(src, 0, buf, len, srcLen);
+        len += srcLen;
+    }
 
-        int required = _written + sizeHint;
-        int doubled = _buffer.Length > int.MaxValue / 2
-            ? int.MaxValue
-            : _buffer.Length * 2;
-        int newCapacity = Math.Max(required, doubled);
-        Array.Resize(ref _buffer, newCapacity);
+    private static void EnsureCapacity(ref byte[] buf, int len, int extra)
+    {
+        int required = len + extra;
+        if (required <= buf.Length)
+            return;
+        int newSize = buf.Length;
+        while (newSize < required)
+            newSize = newSize > int.MaxValue / 2 ? int.MaxValue : newSize * 2;
+        Array.Resize(ref buf, newSize);
     }
 }

@@ -137,6 +137,14 @@ fn push_hist(list: &mut Vec<f64>, value: f64) {
     list.push(value);
 }
 
+/// 只有用户正看着硬件页的「性能」子标签（`tab_index == 2`）时才需要每次采样唤醒主窗口。
+/// 其余页面历史曲线仍在后台正常累积（打开时即有数据），但不再每秒白唤醒主线程跑一整轮 poll+view。
+static PERF_UI_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_perf_ui_active(active: bool) {
+    PERF_UI_ACTIVE.store(active, Ordering::Relaxed);
+}
+
 fn apply_snapshot(next: PerformanceSnapshot) {
     if let Ok(mut st) = PERF_STORE.lock() {
         push_hist(&mut st.cpu, next.cpu.usage.unwrap_or(0.0));
@@ -151,7 +159,9 @@ fn apply_snapshot(next: PerformanceSnapshot) {
         st.snapshot = Some(next);
     }
     PERF_REV.fetch_add(1, Ordering::Relaxed);
-    crate::api::wake_ui();
+    if PERF_UI_ACTIVE.load(Ordering::Relaxed) {
+        crate::api::wake_ui();
+    }
 }
 
 /// Idempotent app-level sampler (`startPerformanceStore`).

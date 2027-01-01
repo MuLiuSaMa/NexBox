@@ -8,7 +8,6 @@ use super::shared as sh;
 use crate::i18n::{t, tf};
 use crate::state::AppState;
 use crate::theme::{hex, ts, ts_lh, R_LG, R_XL};
-use crate::ui;
 
 pub struct DiagDlgState {
     pub open: bool,
@@ -299,7 +298,7 @@ pub fn view(s: &AppState, max_h: f32) -> Option<El> {
             .w_full()
             .justify_center()
             .py(40.0)
-            .child(ui::spinner(24.0, pal.accent, 0.0).looping(LoopSpec::rotation(0.9).essential(true)))
+            .child(rune::icon(&crate::icons::Loader2, 24.0).color(pal.accent).looping(LoopSpec::rotation(0.9).essential(true)))
     } else if let Some(e) = &d.error {
         text(e.clone()).font(ts(14.0, 400.0)).color(hex(0xF56565)).wrap()
     } else if let Some(data) = &d.data {

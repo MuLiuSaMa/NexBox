@@ -56,6 +56,10 @@ pub struct ShellUiState {
     pub bg_saturation: f32,
     pub bg_layers: Vec<BgLayer>,
     pub bg_luma: Option<((u64, u64), f32)>,
+    /// 最近一次已解码完成的壁纸像素签名：恢复可见后重新解码完成时据此强制重绘。
+    pub bg_ready_sig: Option<(u64, u64)>,
+    /// 壁纸刚切换/重新挂载：解码就绪后需要从 0 重播淡入；恢复可见时不解码、不重播淡入（避免闪黑）。
+    pub bg_fade_pending: bool,
     pub preset_idx_runtime: usize,
     pub bg_idx_runtime: usize,
     pub video_player: Option<(String, rune::Player)>,
@@ -113,6 +117,10 @@ pub struct ShellUiState {
     pub press_path: String,
     pub press_start_x: f32,
     pub press_start_y: f32,
+    /// 按压/拖拽最近一次活动时间（watchdog 用：Up 事件丢失时强制释放，避免 `awake` 永久为真）。
+    pub press_t0: f64,
+    /// 透镜动画持续开始时间（收敛失败兜底：超过阈值直接吸附到目标，避免每帧 `wake_after(ZERO)`）。
+    pub lens_awake_t0: f64,
     pub dragging: bool,
     pub drag_origin_x: f32,
     pub drag_origin_y: f32,
@@ -246,6 +254,8 @@ impl Default for ShellUiState {
             bg_saturation: 100.0,
             bg_layers: Vec::new(),
             bg_luma: None,
+            bg_ready_sig: None,
+            bg_fade_pending: false,
             preset_idx_runtime: 0,
             bg_idx_runtime: 0,
             video_player: None,
@@ -297,6 +307,8 @@ impl Default for ShellUiState {
             press_path: String::new(),
             press_start_x: 0.0,
             press_start_y: 0.0,
+            press_t0: 0.0,
+            lens_awake_t0: 0.0,
             dragging: false,
             drag_origin_x: 0.0,
             drag_origin_y: 0.0,
@@ -401,35 +413,67 @@ pub fn with_ui_mut<R>(f: impl FnOnce(&mut ShellUiState) -> R) -> R {
     SHELL_UI.with(|c| f(&mut c.borrow_mut()))
 }
 
-pub fn background_luma() -> Option<f32> {
-    with_ui_mut(|u| {
-        if u.bg_mode != "image" && u.bg_mode != "preset" {
-            return None;
+pub(crate) fn compute_luma_from_rgba(w: u32, h: u32, data: &[u8]) -> Option<f32> {
+    if w == 0 || h == 0 || data.len() < w as usize * h as usize * 4 {
+        return None;
+    }
+    let mut sum = 0.0f64;
+    for gy in 0..26u32 {
+        let sy = ((gy as u64 * h as u64) / 40).min((h - 1) as u64) as u32;
+        for gx in 0..64u32 {
+            let sx = ((gx as u64 * w as u64) / 64).min((w - 1) as u64) as u32;
+            let idx = (sy as usize * w as usize + sx as usize) * 4;
+            sum += (0.299 * data[idx] as f64 + 0.587 * data[idx + 1] as f64 + 0.114 * data[idx + 2] as f64) / 255.0;
         }
-        let px = u.bg_layers.last()?.pixels.as_ref()?;
-        let signature = px.signature();
-        if let Some((cached_signature, luma)) = u.bg_luma {
-            if cached_signature == signature {
+    }
+    Some((sum / (26 * 64) as f64) as f32)
+}
+
+fn luma_ready_slot() -> &'static std::sync::Mutex<Option<((u64, u64), f32)>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<((u64, u64), f32)>>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 由后台壁纸转换线程（`main_layout::spawn_lens_bg_rgba`）在拿到 RGBA 后直接采样亮度写入，
+/// 避免为同一张壁纸再跑一次整图 `to_rgba()` 解码转换（启动期最贵的 CPU 之一）。
+pub(crate) fn store_background_luma(signature: (u64, u64), luma: f32) {
+    if let Ok(mut slot) = luma_ready_slot().lock() {
+        *slot = Some((signature, luma));
+    }
+}
+
+pub fn background_luma() -> Option<f32> {
+    let (is_img, px) = with_ui(|u| {
+        let ok = u.bg_mode == "image" || u.bg_mode == "preset";
+        (ok, u.bg_layers.last().and_then(|l| l.pixels.clone()))
+    });
+    if !is_img {
+        return None;
+    }
+    let px = px?;
+    let signature = px.signature();
+    if let Some(cached) = with_ui(|u| u.bg_luma) {
+        if cached.0 == signature {
+            return Some(cached.1);
+        }
+    }
+
+    // 已算好的后台结果先落地到 UI 状态缓存。
+    if let Ok(mut slot) = luma_ready_slot().lock() {
+        if slot.as_ref().is_some_and(|(s, _)| *s == signature) {
+            if let Some((_, luma)) = slot.take() {
+                with_ui_mut(|u| u.bg_luma = Some((signature, luma)));
                 return Some(luma);
             }
         }
-        let (w, h, data) = px.to_rgba()?;
-        if w == 0 || h == 0 || data.len() < w as usize * h as usize * 4 {
-            return None;
-        }
-        let mut sum = 0.0f64;
-        for gy in 0..26u32 {
-            let sy = ((gy as u64 * h as u64) / 40).min((h - 1) as u64) as u32;
-            for gx in 0..64u32 {
-                let sx = ((gx as u64 * w as u64) / 64).min((w - 1) as u64) as u32;
-                let idx = (sy as usize * w as usize + sx as usize) * 4;
-                sum += (0.299 * data[idx] as f64 + 0.587 * data[idx + 1] as f64 + 0.114 * data[idx + 2] as f64) / 255.0;
-            }
-        }
-        let luma = (sum / (26 * 64) as f64) as f32;
-        u.bg_luma = Some((signature, luma));
-        Some(luma)
-    })
+    }
+
+    // 原始 RGBA 直接借用切片采样，零拷贝；Mips 帧不再自己起线程 to_rgba（改为由 lens-bg 后台线程统一转换后写入）。
+    if let Some(luma) = px.with_rgba(|w, h, data| compute_luma_from_rgba(w, h, data)).flatten() {
+        with_ui_mut(|u| u.bg_luma = Some((signature, luma)));
+        return Some(luma);
+    }
+    None
 }
 
 /// `settings.json` helper for bool settings with default.

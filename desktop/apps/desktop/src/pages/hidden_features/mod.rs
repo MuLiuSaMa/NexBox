@@ -418,7 +418,7 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
                         .center()
                         .gap(12.0)
                         .py(16.0)
-                        .child(c::spinner(16.0, pal.accent))
+                        .child(c::spinner(16.0, pal.accent, crate::ui::spin_angle(s.now, 0.9)))
                         .child(text(c::t("hiddenFeatures.loading")).font(ts(14.0, 400.0)).color(sub_label_color)),
                 ),
             s,
@@ -554,7 +554,7 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
             .gap(8.0)
             .child(text(c::tf("hiddenFeatures.entryCount", &[("count", &st.entries.len().to_string())])).font(ts(12.0, 400.0)).color(sub_label_color));
         let count_row = if st.is_loading {
-            count_row.child(c::spinner(12.0, pal.accent))
+            count_row.child(c::spinner(12.0, pal.accent, crate::ui::spin_angle(s.now, 0.9)))
         } else {
             count_row
         };

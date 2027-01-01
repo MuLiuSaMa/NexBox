@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rune::{
-    col, el, icon, row, text, text_input, Color, Cx, El, GridTrack, Icon, LineCap, LoopSpec, Path,
+    col, el, icon, row, text, text_input, Color, Cx, El, GridTrack, Icon, LineCap, Path,
     Shadow, Shape, StrokeStyle, TextEdit, Tx,
 };
 use serde_json::{json, Value};
@@ -587,6 +587,16 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
         if st.next_dns_probe_at > now {
             wake_ms = wake_ms.min(((st.next_dns_probe_at - now) * 1000.0).max(16.0));
         }
+        // 加载转圈由 s.now 驱动，加载中保持逐帧重绘
+        if st.is_initial_scanning
+            || st.is_rescanning
+            || st.is_batch_optimizing
+            || st.applying_dns_id.is_some()
+            || st.is_applying_custom_dns
+            || st.is_loading_ip
+        {
+            wake_ms = wake_ms.min(50.0);
+        }
     }
     tx.wake_after(Duration::from_millis(wake_ms.ceil().max(16.0) as u64));
 
@@ -617,18 +627,18 @@ fn hover_alpha(_s: &AppState) -> f32 {
     crate::api::read_setting::<f64>("theme-hover-opacity").unwrap_or(0.2) as f32
 }
 
-fn spinner_thick(size: f32, thickness: f32, color: Color) -> El {
+/// 角度直接写入圆弧起点（不做节点旋转），避免 Rune 把同排文字一起带着转。
+fn spinner_thick(size: f32, thickness: f32, color: Color, angle: f32) -> El {
     let shape_size = size;
     el()
         .size(size, size)
         .shape_with(move |_sz: [f32; 2], _scale: f32| -> Shape {
             let c = shape_size * 0.5;
             let r = (shape_size - thickness).max(2.0) * 0.5;
-            let path = Path::arc([c, c], r, -PI * 0.5, -PI * 0.5 + PI * 1.5);
+            let path = Path::arc([c, c], r, -PI * 0.5 + angle, -PI * 0.5 + angle + PI * 1.5);
             let st = StrokeStyle::new().with_cap(LineCap::Round);
             Shape::new().stroke_path_styled(&path, thickness, &st, color)
         })
-        .looping(LoopSpec::rotation(0.85).essential(true))
 }
 
 struct BtnSpec {
@@ -719,13 +729,13 @@ impl BtnSpec {
         self
     }
 
-    fn build(self, _s: &AppState, on_press: impl Fn(&mut AppState, &mut Tx) + 'static) -> El {
-        let pal = _s.pal();
+    fn build(self, s: &AppState, on_press: impl Fn(&mut AppState, &mut Tx) + 'static) -> El {
+        let pal = s.pal();
         let (h, px, fs) = if self.size_xs { (24.0, 8.0, 12.0) } else { (32.0, 12.0, 14.0) };
         let off = self.disabled || self.loading;
         let mut bg = self.bg;
         let mut hover_bg = if off { self.bg } else { self.hover_bg };
-        if !_s.glass_on {
+        if !s.glass_on {
             bg = pal.solidify_btn_bg(bg);
             hover_bg = if off { bg } else { pal.solidify_btn_hover(bg, hover_bg) };
         }
@@ -755,7 +765,7 @@ impl BtnSpec {
         }
         if self.loading {
             let sp = if self.size_xs { 12.0 } else { 14.0 };
-            r = r.child(crate::ui::spinner(sp, self.fg, 0.0).looping(LoopSpec::rotation(0.8).essential(true)));
+            r = r.child(crate::ui::spinner(sp, self.fg, crate::ui::spin_angle(s.now, 0.8)));
         } else if let Some(ic) = self.icon {
             r = r.child(ic);
         }
@@ -1041,7 +1051,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> rune::El {
             .min_h(360.0)
             .center()
             .gap(16.0)
-            .child(spinner_thick(48.0, 3.0, pal.accent))
+            .child(spinner_thick(48.0, 3.0, pal.accent, crate::ui::spin_angle(s.now, 0.85)))
             .child(text(t("networkOptimize.scanning")).font(ts(14.0, 400.0)).color(sub_c(&pal)));
         return col().w_full().pt(32.0).child(outer_card(content, s));
     }
@@ -1082,7 +1092,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> rune::El {
         row()
             .items_center()
             .gap(8.0)
-            .child(spinner_thick(16.0, 2.0, pal.accent))
+            .child(spinner_thick(16.0, 2.0, pal.accent, crate::ui::spin_angle(s.now, 0.85)))
             .child(text(t("networkOptimize.publicIp.loading")).font(ts(14.0, 400.0)).color(sub_c(&pal)))
     } else if st.ip_load_failed {
         text(t("networkOptimize.publicIp.failed")).font(ts(14.0, 700.0)).color(hex(0xF56565))
@@ -1104,7 +1114,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> rune::El {
         });
 
     let refresh_icon = if st.is_loading_ip {
-        crate::ui::spinner(14.0, sub_c(&pal), 0.0).looping(LoopSpec::rotation(0.8).essential(true))
+        crate::ui::spinner(14.0, sub_c(&pal), crate::ui::spin_angle(s.now, 0.8))
     } else {
         icon(&icons::RefreshCw, 14.0).color(sub_c(&pal))
     };

@@ -18,19 +18,25 @@ static FONT_READY: AtomicBool = AtomicBool::new(false);
 static GPU_RENDERER_READY: AtomicBool = AtomicBool::new(false);
 static MAIN_FRAME_SEQ: AtomicU64 = AtomicU64::new(0);
 static VIEW_ON_GPU: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Tracks splash logo intro fade (0.18s) so the static hydration phase can poll gates via
+    /// `tx.wake_after` without returning `changed = true` on every tick.
+    static INTRO_FADE_PREV: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 static LENS_READY_FRAMES_BASE: AtomicU64 = AtomicU64::new(u64::MAX);
 static PRELOAD_STARTED: AtomicBool = AtomicBool::new(false);
 static POST_SPLASH_STARTED: AtomicBool = AtomicBool::new(false);
 
 const FADE_SECS: f64 = 0.25;
-const FADE_TICK: Duration = Duration::from_millis(16);
-const WALLPAPER_TIMEOUT_SECS: f64 = 2.0;
-const FONT_TIMEOUT_SECS: f64 = 2.0;
-const GPU_TIMEOUT_SECS: f64 = 2.0;
-const HW_TIMEOUT_SECS: f64 = 1.4;
-// Fallback cap only: normal reveal proceeds once lens texture is ready and >=2 GPU Drawn frames landed after it.
-const PRE_MOUNT_MAX_SECS: f64 = 0.7;
-const SAFETY_TIMEOUT_SECS: f64 = 6.0;
+const FADE_TICK: Duration = Duration::from_millis(33);
+const WALLPAPER_TIMEOUT_SECS: f64 = 0.8;
+const FONT_TIMEOUT_SECS: f64 = 1.0;
+const GPU_TIMEOUT_SECS: f64 = 0.8;
+// Fallback cap only: normal reveal proceeds once lens texture + refraction pipelines are ready and >=1 GPU Drawn frame landed after it.
+// With t=0 DXBC preload (disk-cached on subsequent launches), pipelines are already built before pre-mount in normal runs.
+const PRE_MOUNT_MAX_SECS: f64 = 0.9;
+const SAFETY_TIMEOUT_SECS: f64 = 2.5;
 
 fn pending_sans_family() -> &'static Mutex<Option<String>> {
     static SLOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
@@ -145,29 +151,27 @@ fn apply_pending_fonts(tx: &mut Tx) {
     }
 }
 
+/// `ImgCache` 返回的 `Pixels` 在后台解码完成前是空句柄（`size()` 为 0×0）；只检查 `Option::is_some`
+/// 会把“还没解码”误判为“壁纸已就绪”，导致 Splash 提前揭开、壁纸随后突兀出现。
+fn layer_pixels_decoded(l: &crate::shell::ui_state::BgLayer) -> bool {
+    l.pixels.as_ref().map_or(false, |px| {
+        let (w, h) = px.size();
+        w > 0 && h > 0
+    })
+}
+
 fn wallpaper_ready() -> bool {
     with_ui(|u| match u.bg_mode.as_str() {
         "preset" => {
             crate::shell::main_layout::PRESET_PATHS.is_empty()
-                || u.bg_layers.last().map_or(false, |l| l.pixels.is_some())
+                || u.bg_layers.last().map_or(false, layer_pixels_decoded)
         }
         "image" => {
             u.custom_bg_images.is_empty()
-                || u.bg_layers.last().map_or(false, |l| l.pixels.is_some())
+                || u.bg_layers.last().map_or(false, layer_pixels_decoded)
         }
         _ => true,
     })
-}
-
-fn hw_ready() -> bool {
-    static HW_CARD_ENABLED: OnceLock<bool> = OnceLock::new();
-    let want_hw = *HW_CARD_ENABLED
-        .get_or_init(|| crate::api::read_setting::<bool>("nexbox_home_hardware_model_enabled").unwrap_or(true));
-    if !want_hw {
-        return true;
-    }
-    crate::pages::hardware::hw_data::shared_hw().is_some()
-        || crate::pages::hardware::hw_data::hw_error().is_some()
 }
 
 /// Returns `(changed, just_finished)`. Drives an explicit three-step reveal:
@@ -210,31 +214,36 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> (bool, bool) {
 
     if main_mounted {
         let seq = MAIN_FRAME_SEQ.load(Ordering::Relaxed);
-        let lens_ok = !s.glass_on || s.lens_content.is_some();
+        let lens_ok = !s.glass_on || (s.lens_content.is_some() && crate::glass::lens_shader_ready());
         let mut drawn_after_lens = 0u64;
+        let mut need_draw_once = false;
         if lens_ok {
             let base = LENS_READY_FRAMES_BASE.load(Ordering::Relaxed);
             if base == u64::MAX {
                 LENS_READY_FRAMES_BASE.store(seq, Ordering::Relaxed);
+                need_draw_once = true;
             } else {
                 drawn_after_lens = seq.saturating_sub(base);
             }
         }
-        if (lens_ok && drawn_after_lens >= 2) || now - mount_t0 >= PRE_MOUNT_MAX_SECS {
+        if (lens_ok && drawn_after_lens >= 1) || now - mount_t0 >= PRE_MOUNT_MAX_SECS {
             with_ui_mut(|u| u.splash_fade_t0 = now);
             tx.wake_after(FADE_TICK);
             return (true, false);
         }
-        tx.wake_after(Duration::from_millis(16));
-        return (true, false);
+        // 预挂载等待期不能再每 16ms 返回 true：那会让整棵主界面视图每帧重建一次（dev-fast 下启动
+        // CPU 的主要来源之一）。只有捕获纹理刚就绪的那一帧请求一次重绘，其余帧只靠 16ms 唤醒 poll。
+        tx.wake_after(FADE_TICK);
+        return (need_draw_once, false);
     }
 
     let elapsed = now - splash_t0;
     let font_ok = FONT_READY.load(Ordering::Acquire) || elapsed >= FONT_TIMEOUT_SECS;
     let wp_ok = wallpaper_ready() || elapsed >= WALLPAPER_TIMEOUT_SECS;
     let gpu_ok = GPU_RENDERER_READY.load(Ordering::Acquire) || elapsed >= GPU_TIMEOUT_SECS;
-    let hw_ok = hw_ready() || elapsed >= HW_TIMEOUT_SECS;
-    let ready = is_first_frame_presented() && shell_inited && font_ok && wp_ok && gpu_ok && hw_ok;
+    // 主页硬件卡片不在 Splash 门禁内：硬件在后台采集/读缓存，进入主页后卡片先显示缓存或短暂加载态再静默填充，
+    // 不让 WMI / 传感器子进程启动耗时拖慢启动动画本身。
+    let ready = is_first_frame_presented() && shell_inited && font_ok && wp_ok && gpu_ok;
 
     if ready || elapsed >= SAFETY_TIMEOUT_SECS {
         LENS_READY_FRAMES_BASE.store(u64::MAX, Ordering::Relaxed);
@@ -242,11 +251,21 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> (bool, bool) {
             u.splash_main_mounted = true;
             u.splash_mount_t0 = now;
         });
+        tx.wake_after(FADE_TICK);
+        // 刚在闪屏下方挂载主界面：画一帧让主界面与侧边栏透镜捕获开始工作。
+        return (true, false);
     }
-    // OpenCode-style 16ms tick while hydrating instead of ZERO-interval busy spin, so the UI thread
-    // yields CPU for font decode / hardware IPC / GPU handover; completion still wakes via `wake_ui`.
-    tx.wake_after(Duration::from_millis(16));
-    (true, false)
+    // 16ms tick 继续检查就绪门禁；只在 logo 入场淡入（0.18s，含跨过终点的那一帧）期间要求重绘，
+    // 其余静态阶段返回 false：Rune 在 wake_after 到期时仍会调用 poll（不降低门禁响应速度），
+    // 但不会把逐字节相同的静态闪屏反复重画（消除启动期 `returned true but nothing changed` 空帧风暴）。
+    let intro_active = elapsed < 0.18;
+    let intro_just_finished = INTRO_FADE_PREV.with(|c| {
+        let prev = c.get();
+        c.set(intro_active);
+        prev && !intro_active
+    });
+    tx.wake_after(FADE_TICK);
+    (intro_active || intro_just_finished, false)
 }
 
 fn logo_pixels() -> Option<rune::Pixels> {

@@ -21,8 +21,23 @@ pub use deep_scan::DeepScanEngine;
 use parser::CleanerEntry;
 use std::sync::OnceLock;
 
-/// 编译期内嵌的原版规则库(保留完整授权头,满足 CC-BY-SA-4.0 署名要求)
-const EMBEDDED_INI: &str = include_str!("../../../resources/winapp2.ini");
+/// 编译期以 DEFLATE 压缩内嵌的原版规则库（保留完整授权头，满足 CC-BY-SA-4.0 署名要求）。
+/// 1.8MB 明文压到约 200KB 进 `.rdata`，首次读取时在后台调用链一次性解压到内存静态缓存。
+const EMBEDDED_INI_DEFLATE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/winapp2.ini.deflate"));
+
+static EMBEDDED_INI_TEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use std::io::Read;
+    let mut text = String::with_capacity(2_000_000);
+    flate2::read::DeflateDecoder::new(EMBEDDED_INI_DEFLATE)
+        .read_to_string(&mut text)
+        .expect("解压内嵌 Winapp2.ini 规则库失败");
+    text
+});
+
+pub(crate) fn embedded_ini() -> &'static str {
+    EMBEDDED_INI_TEXT.as_str()
+}
 
 static EMBEDDED_ENTRIES: OnceLock<Vec<CleanerEntry>> = OnceLock::new();
 
@@ -40,6 +55,6 @@ pub fn load_entries() -> Vec<CleanerEntry> {
     }
 
     EMBEDDED_ENTRIES
-        .get_or_init(|| parser::parse(EMBEDDED_INI))
+        .get_or_init(|| parser::parse(embedded_ini()))
         .clone()
 }
