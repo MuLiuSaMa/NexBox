@@ -4,7 +4,8 @@
 //! EA / NEAC / FACEIT 等），每个分组独立卡片，功能与 ACE 一致：
 //! 降优先级 + 锁 E 核 + 效能模式 + 注册表强制限制。
 //! 与 ACE 实现的差异：核心分配从「锁 CPU0」改为「锁到 E 核（小核）」，
-//! 通过 GetLogicalProcessorInformation 识别 1 线程核心（E 核）计算亲和性掩码。
+//! E 核掩码统一由 `cpu_scheduler` 基于 EfficiencyClass 的拓扑判定提供（与 CPU 调度页口径一致）；
+//! 非混合架构（无 E 核）返回 0，调用方回退到锁 CPU0。
 //!
 //! 复用 `optimization.rs` 的句柄打开 / 管理员判断 / 亲和性设置 / 效能模式。
 
@@ -111,47 +112,14 @@ fn group_by_key(key: &str) -> Option<&'static AcGroupDef> {
 
 // ─── E 核亲和性掩码 ───
 
-/// 用 GetLogicalProcessorInformation 识别 E 核（小核）：
-/// 1 线程的核心 = E 核，2 线程 = P 核（大核）。返回 E 核的逻辑处理器位掩码。
-/// 失败或无 E 核时返回 0（调用方回退到锁 CPU0）。
+/// E 核（小核）逻辑处理器位掩码；无 E 核或读取失败时返回 0（调用方回退到锁 CPU0）。
+///
+/// 判定统一走 `cpu_scheduler` 的 EfficiencyClass 拓扑逻辑，不再使用旧的
+/// “1 线程 = E 核”推断：无超线程的老 CPU（奔腾/赛扬/酷睿 2、关闭超线程的至强、
+/// AMD FX 等）每个核心都只有 1 个线程，按线程数会被误判成“全是 E 核”，
+/// 返回全核掩码而不是 0；Arrow Lake 等取消超线程的混合 CPU 也会中招。
 pub fn get_e_core_mask() -> u64 {
-    use windows_sys::Win32::System::SystemInformation::{
-        GetLogicalProcessorInformation, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
-    };
-    unsafe {
-        let mut len: u32 = 0;
-        // 第一次调用获取所需缓冲区大小
-        GetLogicalProcessorInformation(std::ptr::null_mut(), &mut len);
-        if len == 0 {
-            return 0;
-        }
-        let count = (len as usize) / std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>();
-        if count == 0 {
-            return 0;
-        }
-        let mut buf = vec![0u8; len as usize];
-        let ok = GetLogicalProcessorInformation(
-            buf.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
-            &mut len,
-        );
-        if ok == 0 {
-            return 0;
-        }
-        let arr = std::slice::from_raw_parts(
-            buf.as_ptr() as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
-            count,
-        );
-        let mut mask: u64 = 0;
-        for info in arr {
-            if info.Relationship == RelationProcessorCore {
-                let m = info.ProcessorMask as u64;
-                if m != 0 && m.count_ones() == 1 {
-                    mask |= m;
-                }
-            }
-        }
-        mask
-    }
+    crate::cpu_scheduler::get_e_core_mask()
 }
 
 fn e_core_mask_or_fallback() -> u64 {
