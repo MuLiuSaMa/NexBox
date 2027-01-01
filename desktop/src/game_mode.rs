@@ -58,8 +58,18 @@ const MEM_MEDIUM: i32 = 3;
 // GPU 调度优先级类
 const GPU_IDLE: i32 = 0;
 
-// 常规档 CPU 占用阈值（%）：超过才压制
+// 常规档 CPU 占用阈值（整机百分比，与任务管理器口径一致）：超过才压制
 const REGULAR_CPU_THRESHOLD: f32 = 5.0;
+
+/// 判断进程的 CPU 占用是否达到常规档压制阈值。
+///
+/// `sysinfo::Process::cpu_usage()` 在 Windows 上以单个逻辑核为 100%（内部按逻辑核数放大，
+/// 多线程进程可超过 100%），而本阈值按整机 CPU 百分比定义（与任务管理器一致）。
+/// 必须除以逻辑核数换算成整机占比，否则 8 线程机器上 5% 会变成实际 0.625%，
+/// 导致常规档把轻量后台进程也全部压到效率模式。
+fn is_regular_cpu_heavy(cpu_usage: f32, logical_cpus: usize) -> bool {
+    cpu_usage / logical_cpus.max(1) as f32 >= REGULAR_CPU_THRESHOLD
+}
 
 // ─── 数据结构 ───
 
@@ -710,6 +720,7 @@ fn sweep_loop(app: crate::host::AppContext, generation: u64) {
 
         let config = get_config();
         system.refresh_processes_specifics(ProcessRefreshKind::everything());
+        let logical_cpus = system.cpus().len().max(1);
         // 游戏运行状态与游戏家族识别：统一走通用识别（名单 + 用户游戏优化列表 + 游戏库路径 + 引擎窗口），
         // 使自动档位切换和压制豁免对名单外的游戏同样生效。
         let user_game_names = game_process_optimize::user_configured_process_names();
@@ -831,8 +842,9 @@ fn sweep_loop(app: crate::host::AppContext, generation: u64) {
             {
                 continue;
             }
-            // 常规档：只压明显占资源的
-            if effective == GameModePreset::Regular && process.cpu_usage() < REGULAR_CPU_THRESHOLD
+            // 常规档：只压明显占资源的（阈值按整机 CPU 百分比判断）
+            if effective == GameModePreset::Regular
+                && !is_regular_cpu_heavy(process.cpu_usage(), logical_cpus)
             {
                 continue;
             }
@@ -1036,5 +1048,25 @@ mod tests {
             .iter()
             .any(|(_, procs)| procs.iter().any(|p| *p == "TheCrewMotorfest"));
         assert!(found, "内置游戏名单必须包含飙酷车神：轰鸣盛典");
+    }
+
+    #[test]
+    fn regular_cpu_threshold_uses_whole_machine_usage() {
+        // 8 线程：单核 40% = 整机 5%，刚好达到阈值；39.9% 未达到
+        assert!(is_regular_cpu_heavy(40.0, 8));
+        assert!(!is_regular_cpu_heavy(39.9, 8));
+        // 4 线程：单核 20% = 整机 5%
+        assert!(is_regular_cpu_heavy(20.0, 4));
+        assert!(!is_regular_cpu_heavy(19.9, 4));
+        // 16 线程：单核 80% = 整机 5%
+        assert!(is_regular_cpu_heavy(80.0, 16));
+        assert!(!is_regular_cpu_heavy(79.9, 16));
+        // 单核机器口径不变
+        assert!(is_regular_cpu_heavy(5.0, 1));
+        assert!(!is_regular_cpu_heavy(4.9, 1));
+        // 多线程进程可超过单核 100%：4 线程满载 400% 判定为高占用
+        assert!(is_regular_cpu_heavy(400.0, 4));
+        // 防御性：逻辑核数为 0 时按 1 核处理，不出现除零
+        assert!(is_regular_cpu_heavy(5.0, 0));
     }
 }
