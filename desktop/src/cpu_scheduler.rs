@@ -127,20 +127,94 @@ fn read_u64(buf: &[u8], off: usize) -> u64 {
     ])
 }
 
+// ── 物理核原始拓扑与 P/E 核判定（与 Win32 读取解耦，便于单测）──────
+
+/// 单个物理核的原始拓扑记录（尚未判定 P/E 核），仅包含当前处理器组内逻辑处理器编号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawCore {
+    /// PROCESSOR_RELATIONSHIP.EfficiencyClass：数值越大性能越强
+    pub efficiency_class: u8,
+    /// 该核包含的逻辑处理器编号
+    pub logical_processors: Vec<u32>,
+}
+
+impl RawCore {
+    /// 该核心在亲和性掩码中的位组合
+    pub(crate) fn affinity_mask(&self) -> u64 {
+        self.logical_processors.iter().fold(0u64, |acc, &lp| {
+            if lp < 64 {
+                acc | (1u64 << lp)
+            } else {
+                acc
+            }
+        })
+    }
+}
+
+/// 按物理核原始拓扑判定 P/E 核，返回与 `cores` 下标对齐的核类型列表。
+///
+/// 规则（与官方 PROCESSOR_RELATIONSHIP 语义一致）：
+/// 1. `EfficiencyClass` 存在多个等级 → 最高等级 = P 核，其余 = E 核（权威信号；
+///    Arrow Lake 等取消超线程的平台 P/E 都只有 1 个线程，不能再靠线程数区分）；
+/// 2. 只有一个等级但同时存在 2 线程核与 1 线程核 → 2 线程 = P 核，1 线程 = E 核
+///    （兜底：旧版 Windows 10 在混合 CPU 上可能未正确上报 EfficiencyClass，全部为 0）；
+/// 3. 其余一律视为 P 核（无 E 核）。非混合架构——包括无超线程的奔腾/赛扬
+///    （如 Pentium G3258、Celeron G1840）、酷睿 2（如 Core 2 Quad Q8400）、
+///    关闭超线程的至强（如 Xeon E5-2670 v3）、AMD FX（如 FX-8350）等老 CPU——
+///    都走这里：它们每个核心都只有 1 个线程，但并不是“全是 E 核”。
+pub(crate) fn classify_cores(cores: &[RawCore]) -> Vec<CoreType> {
+    let distinct_classes: std::collections::BTreeSet<u8> =
+        cores.iter().map(|c| c.efficiency_class).collect();
+    let max_class = cores.iter().map(|c| c.efficiency_class).max();
+    let has_smt_mix = cores.iter().any(|c| c.logical_processors.len() == 2)
+        && cores.iter().any(|c| c.logical_processors.len() == 1);
+
+    cores
+        .iter()
+        .map(|core| {
+            if distinct_classes.len() > 1 {
+                if Some(core.efficiency_class) == max_class {
+                    CoreType::Performance
+                } else {
+                    CoreType::Efficiency
+                }
+            } else if has_smt_mix {
+                if core.logical_processors.len() == 2 {
+                    CoreType::Performance
+                } else {
+                    CoreType::Efficiency
+                }
+            } else {
+                CoreType::Performance
+            }
+        })
+        .collect()
+}
+
+/// 由原始拓扑计算 E 核（能效核）逻辑处理器位掩码；无 E 核返回 0。
+pub(crate) fn e_core_mask_from_cores(cores: &[RawCore]) -> u64 {
+    classify_cores(cores)
+        .iter()
+        .zip(cores)
+        .filter(|(core_type, _)| matches!(core_type, CoreType::Efficiency))
+        .fold(0u64, |acc, (_, core)| acc | core.affinity_mask())
+}
+
+/// 读取当前处理器组（组 0）内全部物理核的原始拓扑。
 #[cfg(target_os = "windows")]
-fn get_cpu_topology_win32() -> Result<CpuTopology, String> {
+fn read_raw_cores() -> Result<Vec<RawCore>, String> {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::SystemInformation::{
         GetLogicalProcessorInformationEx, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
     };
 
-    let cpu_name = get_cpu_name();
-
-    // 调用 GetLogicalProcessorInformationEx 获取核心拓扑
-    let relationship: i32 = RELATION_PROCESSOR_CORE;
     let mut buffer_size: u32 = 0;
     unsafe {
-        GetLogicalProcessorInformationEx(relationship, std::ptr::null_mut(), &mut buffer_size);
+        GetLogicalProcessorInformationEx(
+            RELATION_PROCESSOR_CORE,
+            std::ptr::null_mut(),
+            &mut buffer_size,
+        );
     }
     if buffer_size == 0 {
         return Err("无法获取CPU处理器信息".to_string());
@@ -151,7 +225,7 @@ fn get_cpu_topology_win32() -> Result<CpuTopology, String> {
     let mut buffer_aligned: Vec<u64> = vec![0u64; alloc_units];
     let success = unsafe {
         GetLogicalProcessorInformationEx(
-            relationship,
+            RELATION_PROCESSOR_CORE,
             buffer_aligned.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
             &mut buffer_size,
         )
@@ -175,7 +249,7 @@ fn get_cpu_topology_win32() -> Result<CpuTopology, String> {
     //
     // PROCESSOR_RELATIONSHIP (从 entry+8 开始):
     //   +0  Flags           BYTE   (1)
-    //   +1  EfficiencyClass BYTE   (1)  (用于区分 P/E 核：值越高 = P 核)
+    //   +1  EfficiencyClass BYTE   (1)  (值越高 = 性能越强)
     //   +2  Reserved        BYTE[20] (20)
     //   +22 GroupCount      WORD   (2)
     //   +24 GroupMask[]     GROUP_AFFINITY[] (每个 16 bytes)
@@ -185,13 +259,10 @@ fn get_cpu_topology_win32() -> Result<CpuTopology, String> {
     //   +8  Group   WORD      (2)
     //   +10 Reserved WORD[3]  (6)
     //   Total: 16 bytes
+    //
+    // 当前仅解析组 0（<64 逻辑处理器的机器只有组 0）
 
-    let mut physical_cores: Vec<PhysicalCore> = Vec::new();
-    let mut efficiency_classes: Vec<u8> = Vec::new(); // 与 physical_cores 下标对齐
-    let mut total_logical: u32 = 0;
-    let mut system_mask: u64 = 0;
-    let mut max_class: u8 = 0;
-
+    let mut cores: Vec<RawCore> = Vec::new();
     let mut offset = 0usize;
     while offset + 8 <= buf.len() {
         let rel = read_u32(buf, offset) as i32;
@@ -202,7 +273,7 @@ fn get_cpu_topology_win32() -> Result<CpuTopology, String> {
         }
 
         // 只处理 RelationProcessorCore (0)
-        if rel == 0 {
+        if rel == RELATION_PROCESSOR_CORE {
             let p = offset + 8; // union 起点
 
             // EfficiencyClass（BYTE @ +1）：值越高 = 性能越强（P 核），越低 = 越能效（E 核）。
@@ -210,13 +281,9 @@ fn get_cpu_topology_win32() -> Result<CpuTopology, String> {
             // 不能再用「线程数」判定——Arrow Lake 及以后的 Core Ultra 取消超线程，
             // P 核与 E 核都只有 1 个线程，按线程数会把所有核心误判为 E 核。
             let efficiency_class = buf[p + 1];
-            if efficiency_class > max_class {
-                max_class = efficiency_class;
-            }
-
             let group_count = read_u16(buf, p + 22) as usize;
 
-            // 读取该核心的逻辑处理器掩码
+            // 读取该核心的逻辑处理器掩码（仅组 0）
             let mut core_mask: u64 = 0;
             for g in 0..group_count {
                 let gm = p + 24 + g * 16;
@@ -238,61 +305,46 @@ fn get_cpu_topology_win32() -> Result<CpuTopology, String> {
                 }
             }
 
-            total_logical += logical_processors.len() as u32;
-            system_mask |= core_mask;
-
-            efficiency_classes.push(efficiency_class);
-            // 核心类型在循环结束后按效率等级统一赋值
-            physical_cores.push(PhysicalCore {
-                core_index: physical_cores.len() as u32,
-                core_type: CoreType::Unknown,
+            cores.push(RawCore {
+                efficiency_class,
                 logical_processors,
-                affinity_mask: core_mask,
             });
         }
 
         offset += entry_size;
     }
 
-    if physical_cores.is_empty() {
+    if cores.is_empty() {
         return Err("未能解析到任何物理核心信息".to_string());
     }
+    Ok(cores)
+}
 
-    // ── 核心类型判定（基于 EfficiencyClass）──────────────────
-    // 官方语义：EfficiencyClass 值越高 = 性能越强（P 核），越低 = 越能效（E 核）。
-    // 混合 CPU（Intel Alder Lake 及以后）存在多个效率等级：最高等级 = P 核，其余 = E 核
-    // （Arrow Lake 的低功耗 E 核也归为 E 核）。
-    // 非混合 CPU（AMD / 旧 Intel）所有核心效率等级一致 → 全部视为性能核。
-    let distinct_classes: std::collections::BTreeSet<u8> =
-        efficiency_classes.iter().copied().collect();
+#[cfg(target_os = "windows")]
+fn get_cpu_topology_win32() -> Result<CpuTopology, String> {
+    let cpu_name = get_cpu_name();
+    let raw_cores = read_raw_cores()?;
+    let core_types = classify_cores(&raw_cores);
 
-    // 次级兜底：老 Windows 10 在混合 CPU 上可能未正确上报 EfficiencyClass（全为 0），
-    // 此时若线程数出现混合（部分 2 线程、部分 1 线程），退回「线程数」启发式识别 P/E。
-    let has_smt_mix = physical_cores.iter().any(|c| c.logical_processors.len() == 2)
-        && physical_cores.iter().any(|c| c.logical_processors.len() == 1);
+    let physical_cores: Vec<PhysicalCore> = raw_cores
+        .iter()
+        .zip(core_types.iter())
+        .enumerate()
+        .map(|(idx, (raw, core_type))| PhysicalCore {
+            core_index: idx as u32,
+            core_type: core_type.clone(),
+            logical_processors: raw.logical_processors.clone(),
+            affinity_mask: raw.affinity_mask(),
+        })
+        .collect();
 
-    let has_hybrid = distinct_classes.len() > 1 || has_smt_mix;
-
-    for (core, &class) in physical_cores.iter_mut().zip(&efficiency_classes) {
-        if distinct_classes.len() > 1 {
-            // EfficiencyClass 是权威信号：最高效率等级 = P 核，其余 = E 核
-            core.core_type = if class == max_class {
-                CoreType::Performance
-            } else {
-                CoreType::Efficiency
-            };
-        } else if has_smt_mix {
-            // 按线程数启发式：2 线程（超线程）= P 核，1 线程 = E 核
-            core.core_type = if core.logical_processors.len() == 2 {
-                CoreType::Performance
-            } else {
-                CoreType::Efficiency
-            };
-        } else {
-            core.core_type = CoreType::Performance;
-        }
-    }
-
+    let total_logical: u32 = physical_cores
+        .iter()
+        .map(|c| c.logical_processors.len() as u32)
+        .sum();
+    let system_mask = physical_cores
+        .iter()
+        .fold(0u64, |acc, c| acc | c.affinity_mask);
     let p_count = physical_cores
         .iter()
         .filter(|c| c.core_type == CoreType::Performance)
@@ -301,6 +353,11 @@ fn get_cpu_topology_win32() -> Result<CpuTopology, String> {
         .iter()
         .filter(|c| c.core_type == CoreType::Efficiency)
         .count();
+    // 存在 E 核 ⇔ 混合架构；非混合 CPU（含所有老 CPU）全部判为 P 核
+    let has_hybrid = e_count > 0;
+    let distinct_classes: std::collections::BTreeSet<u8> =
+        raw_cores.iter().map(|c| c.efficiency_class).collect();
+
     log::info!(
         "[CPU拓扑] {} | 物理核 {} | P核 {} | E核 {} | 混合架构: {} | 效率等级: {:?}",
         cpu_name,
@@ -337,6 +394,46 @@ fn get_cpu_name() -> String {
 
 pub async fn get_cpu_topology() -> Result<CpuTopology, String> {
     get_cpu_topology_win32()
+}
+
+/// E 核（小核）逻辑处理器位掩码；无 E 核或读取失败返回 0。
+///
+/// 与 CPU 调度页共用同一套判定，避免 `anticheat::get_e_core_mask` 旧的
+/// “1 线程 = E 核”推断把无超线程的老 CPU（奔腾/赛扬/酷睿 2/关闭超线程的至强等）
+/// 误判成“全是 E 核”。混合架构返回 E 核掩码，由调用方自行决定如何使用。
+pub(crate) fn get_e_core_mask() -> u64 {
+    #[cfg(target_os = "windows")]
+    {
+        match read_raw_cores() {
+            Ok(cores) => e_core_mask_from_cores(&cores),
+            Err(e) => {
+                log::warn!("[CPU拓扑] 读取物理核拓扑失败，按无 E 核处理: {}", e);
+                0
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        0
+    }
+}
+
+/// 当前处理器组（组 0）全部可用逻辑处理器的亲和性掩码；读取失败或非 Windows 返回 0。
+pub(crate) fn system_affinity_mask() -> u64 {
+    #[cfg(target_os = "windows")]
+    {
+        read_raw_cores()
+            .map(|cores| {
+                cores
+                    .iter()
+                    .fold(0u64, |acc, core| acc | core.affinity_mask())
+            })
+            .unwrap_or(0)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        0
+    }
 }
 
 // ── 进程列表 ────────────────────────────────────────────────
@@ -1110,5 +1207,104 @@ async fn apply_auto_isolation_rules(app: &crate::host::AppContext) {
 
     if applied > 0 {
         log::info!("[核心隔离] 启动时自动应用完成: {} 条隔离规则", applied);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core(efficiency_class: u8, lps: &[u32]) -> RawCore {
+        RawCore {
+            efficiency_class,
+            logical_processors: lps.to_vec(),
+        }
+    }
+
+    /// 老奔腾/赛扬（无超线程，如 Pentium G3258、Celeron G1840）、酷睿 2（如 Q8400）、
+    /// 关闭超线程的至强（如 E5-2670 v3）：每个核心只有 1 个线程 → 不是 E 核，掩码必须为 0。
+    /// 旧实现按“1 线程 = E 核”会返回全核掩码，导致默认核心优化掩码变成 0、竞技档隔离失效。
+    #[test]
+    fn no_smt_legacy_cpu_has_no_e_cores() {
+        let cores: Vec<RawCore> = (0..4).map(|i| core(0, &[i])).collect();
+        let types = classify_cores(&cores);
+        assert!(types.iter().all(|t| *t == CoreType::Performance));
+        assert_eq!(e_core_mask_from_cores(&cores), 0);
+    }
+
+    /// 带超线程的老至强（如 E5-2673 v3：12 核 24 线程）全部核心都是 2 线程且效率等级一致
+    /// → 非混合架构，无 E 核。
+    #[test]
+    fn legacy_xeon_with_ht_has_no_e_cores() {
+        let cores: Vec<RawCore> = (0..12).map(|i| core(0, &[i * 2, i * 2 + 1])).collect();
+        let types = classify_cores(&cores);
+        assert_eq!(types.len(), 12);
+        assert!(types.iter().all(|t| *t == CoreType::Performance));
+        assert_eq!(e_core_mask_from_cores(&cores), 0);
+    }
+
+    /// 混合架构（如 12 代/13 代酷睿）：EfficiencyClass 多等级，最高等级为 P 核，其余为 E 核。
+    #[test]
+    fn hybrid_uses_efficiency_class() {
+        // 2 个 P 核（各 2 线程：LP 0..3），4 个 E 核（各 1 线程：LP 4..7）
+        let cores = vec![
+            core(1, &[0, 1]),
+            core(1, &[2, 3]),
+            core(0, &[4]),
+            core(0, &[5]),
+            core(0, &[6]),
+            core(0, &[7]),
+        ];
+        let types = classify_cores(&cores);
+        assert_eq!(types[0], CoreType::Performance);
+        assert_eq!(types[1], CoreType::Performance);
+        assert!(types[2..].iter().all(|t| *t == CoreType::Efficiency));
+        assert_eq!(e_core_mask_from_cores(&cores), 0b1111_0000);
+    }
+
+    /// 旧版 Windows 10 在混合 CPU 上可能把所有 EfficiencyClass 报成 0
+    /// → 退回“2 线程 = P 核、1 线程 = E 核”的启发式。
+    #[test]
+    fn hybrid_on_old_win10_falls_back_to_smt_mix() {
+        let cores = vec![
+            core(0, &[0, 1]),
+            core(0, &[2, 3]),
+            core(0, &[4]),
+            core(0, &[5]),
+            core(0, &[6]),
+            core(0, &[7]),
+        ];
+        let types = classify_cores(&cores);
+        assert_eq!(types[0], CoreType::Performance);
+        assert_eq!(types[1], CoreType::Performance);
+        assert!(types[2..].iter().all(|t| *t == CoreType::Efficiency));
+        assert_eq!(e_core_mask_from_cores(&cores), 0b1111_0000);
+    }
+
+    /// Arrow Lake 等取消超线程的混合 CPU：P/E 都只有 1 个线程，
+    /// 仍应由 EfficiencyClass 正确区分，不能因“全是 1 线程”被当成全 E 核。
+    #[test]
+    fn arrow_lake_no_smt_hybrid_uses_efficiency_class() {
+        let cores = vec![
+            core(1, &[0]),
+            core(1, &[1]),
+            core(0, &[2]),
+            core(0, &[3]),
+            core(0, &[4]),
+            core(0, &[5]),
+        ];
+        let types = classify_cores(&cores);
+        assert_eq!(types[0], CoreType::Performance);
+        assert_eq!(types[1], CoreType::Performance);
+        assert!(types[2..].iter().all(|t| *t == CoreType::Efficiency));
+        assert_eq!(e_core_mask_from_cores(&cores), 0b11_1100);
+    }
+
+    /// 空输入不应 panic，掩码为 0。
+    #[test]
+    fn empty_topology_yields_zero_mask() {
+        let cores: Vec<RawCore> = Vec::new();
+        assert!(classify_cores(&cores).is_empty());
+        assert_eq!(e_core_mask_from_cores(&cores), 0);
     }
 }

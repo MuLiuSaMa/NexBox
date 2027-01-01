@@ -222,7 +222,7 @@ async fn save_persisted_configs(app: &crate::host::AppContext, configs: &[GameOp
     }
 }
 
-/// 首次运行预置的默认游戏（三角洲行动，与旧版一致：实时优先级 + 除 CPU0 外全部核心）
+/// 首次运行预置的默认游戏（三角洲行动，与旧版一致：实时优先级 + 默认核心掩码，见 `resolve_affinity_mask`）
 fn default_configs() -> Vec<GameOptimizeConfig> {
     vec![GameOptimizeConfig {
         id: DEFAULT_GAME_ID.to_string(),
@@ -309,18 +309,26 @@ fn set_process_priority(pid: u32, level: PriorityLevel) -> bool {
 
 /// 解析亲和性掩码：`Some(m)` 且 `m>0` 用指定掩码，否则：
 /// - 有 E 核（大小核 CPU）时排除 E 核，让游戏跑在 P 核
-/// - 无 E 核时使用全部核心
+/// - 无 E 核（非混合架构，含奔腾/至强等老 CPU）时使用全部核心
+///
+/// 全核掩码优先取 Win32 拓扑的实际系统掩码（位序与核心编号一致）；
+/// 非 Windows 或读取失败时才按逻辑核数推算。
 fn resolve_affinity_mask(mask: Option<u64>) -> u64 {
     match mask {
         Some(m) if m > 0 => m,
         _ => {
-            let num_cores = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4);
-            let all_cores_mask: u64 = if num_cores >= 64 {
-                u64::MAX
+            let all_cores_mask = crate::cpu_scheduler::system_affinity_mask();
+            let all_cores_mask = if all_cores_mask != 0 {
+                all_cores_mask
             } else {
-                (1u64 << num_cores) - 1
+                let num_cores = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4);
+                if num_cores >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << num_cores) - 1
+                }
             };
             let e_mask = crate::anticheat::get_e_core_mask();
             if e_mask != 0 {
