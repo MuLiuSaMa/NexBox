@@ -212,9 +212,79 @@ fn registry_key_exists(path: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+fn read_registry_string(path: &str, value_name: &str) -> Option<String> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    hklm.open_subkey(path)
+        .ok()?
+        .get_value::<String, _>(value_name)
+        .ok()
+}
+
+/// 解析服务注册表中的 ImagePath，兼容 `%SystemRoot%`、`\SystemRoot\` 和带引号的写法。
+#[cfg(target_os = "windows")]
+fn resolve_security_health_image_path(raw: &str, sysroot: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let candidate = if let Some(rest) = raw.strip_prefix('"') {
+        rest.split('"').next().unwrap_or(rest).trim()
+    } else {
+        match raw.to_ascii_lowercase().find(".exe") {
+            Some(idx) => raw[..idx + 4].trim(),
+            None => raw.split_whitespace().next().unwrap_or(raw).trim(),
+        }
+    };
+    if candidate.is_empty() {
+        return None;
+    }
+    let lower = candidate.to_ascii_lowercase();
+    let sysroot = sysroot.trim_end_matches(|c| c == '\\' || c == '/');
+    let path = if lower.starts_with("%systemroot%") {
+        format!("{}{}", sysroot, &candidate["%systemroot%".len()..])
+    } else if let Some(rest) = lower
+        .starts_with(r"\systemroot\")
+        .then(|| &candidate[r"\systemroot\".len()..])
+    {
+        format!("{}\\{}", sysroot, rest)
+    } else {
+        candidate.to_string()
+    };
+    // 只接受绝对路径，避免异常注册表值把相对路径当成有效可执行文件。
+    if path.len() >= 2 && path.as_bytes()[1] == b':' {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn security_health_executable_exists() -> bool {
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    std::path::Path::new(&format!(r"{}\System32\SecurityHealthService.exe", sysroot)).exists()
+    // 新版 Windows 11 可能把可执行文件放在 System32\SecurityHealth\<version>\ 下，
+    // 优先按服务实际配置的 ImagePath 判断，避免固定路径造成误报不可用。
+    if let Some(raw) = read_registry_string(
+        r"SYSTEM\CurrentControlSet\Services\SecurityHealthService",
+        "ImagePath",
+    ) {
+        if let Some(path) = resolve_security_health_image_path(&raw, &sysroot) {
+            return std::path::Path::new(&path).exists();
+        }
+    }
+    if std::path::Path::new(&format!(r"{}\System32\SecurityHealthService.exe", sysroot)).exists() {
+        return true;
+    }
+    let version_root = std::path::Path::new(&sysroot)
+        .join("System32")
+        .join("SecurityHealth");
+    if let Ok(entries) = std::fs::read_dir(version_root) {
+        for entry in entries.flatten() {
+            if entry.path().join("SecurityHealthService.exe").is_file() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(target_os = "windows")]
@@ -590,5 +660,31 @@ mod tests {
             Some("huorong")
         );
         assert_eq!(classify_vendor("Some Other AV", r"C:\Other\avp.exe"), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn security_health_image_path_resolution_handles_env_and_quotes() {
+        assert_eq!(
+            resolve_security_health_image_path(
+                r#""%SystemRoot%\System32\SecurityHealth\2.0.1.0\SecurityHealthService.exe""#,
+                r"C:\Windows"
+            ),
+            Some(r"C:\Windows\System32\SecurityHealth\2.0.1.0\SecurityHealthService.exe".into())
+        );
+        assert_eq!(
+            resolve_security_health_image_path(
+                r"\SystemRoot\System32\SecurityHealthService.exe",
+                r"C:\Windows\"
+            ),
+            Some(r"C:\Windows\System32\SecurityHealthService.exe".into())
+        );
+        assert_eq!(
+            resolve_security_health_image_path(
+                r"C:\Windows\System32\SecurityHealthService.exe -k foo",
+                r"C:\Windows"
+            ),
+            Some(r"C:\Windows\System32\SecurityHealthService.exe".into())
+        );
     }
 }

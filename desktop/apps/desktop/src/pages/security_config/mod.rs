@@ -126,6 +126,13 @@ fn set_enabled(s: &mut AppState, on: bool) {
     }
 }
 
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn format_checked_at(ms: i64) -> String {
     use chrono::TimeZone;
     chrono::Local
@@ -549,32 +556,48 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
 
     let tag = s.pages.security_config.active_tag.clone();
+    let mut refresh_after_queued = false;
     if !tag.is_empty() {
         if let Some(res) = s.take_query(&tag) {
             let st = &mut s.pages.security_config;
             st.active_tag.clear();
             st.loading = false;
-            st.last_check_mono = now;
             if st.enabled {
                 match res {
                     Ok(v) => match serde_json::from_value::<Snapshot>(v) {
                         Ok(snapshot) => {
+                            let age_secs =
+                                (unix_now_ms() - snapshot.checked_at).max(0) as f64 / 1000.0;
+                            st.last_check_mono = now - age_secs;
+                            // 结果可能在离开页面期间才返回；回来时若结果已超过缓存时长，
+                            // 不能把它当作刚刚检查的状态，应立刻再查询一次。
+                            if was_away && age_secs >= CACHE_TTL_SEC {
+                                refresh_after_queued = true;
+                            }
                             st.snapshot = Some(snapshot);
                             st.error = None;
                         }
                         Err(e) => {
+                            st.last_check_mono = now;
                             st.snapshot = None;
                             st.error = Some(format!("解析安全状态数据失败：{e}"));
                         }
                     },
                     Err(e) => {
+                        st.last_check_mono = now;
                         st.snapshot = None;
                         st.error = Some(e);
                     }
                 }
+            } else {
+                st.last_check_mono = now;
             }
             changed = true;
         }
+    }
+    if refresh_after_queued {
+        start_check(s);
+        changed = true;
     }
 
     if s.pages.security_config.loading {
