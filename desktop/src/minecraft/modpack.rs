@@ -939,12 +939,14 @@ async fn install_modpack_archive(
         },
     };
     let mut new_cfg = config::load_config(&data_dir);
+    let isolated_default = new_cfg.isolated;
     new_cfg.instance_settings.insert(
         instance_name.clone(),
         config::InstanceSettings {
             use_spec: true,
             starred: false,
-            isolated: true,
+            isolated: isolated_default,
+            isolated_custom: true,
             java_auto: cfg.java_auto,
             java_path: cfg.java_path.clone(),
             memory_mode: cfg.memory_mode.clone(),

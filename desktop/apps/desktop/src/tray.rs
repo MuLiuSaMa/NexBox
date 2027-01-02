@@ -372,6 +372,7 @@ fn ensure_main_onscreen(app: &AppContext) {
 
 /// Mirrors `nexbox_lib::tray::show_main_window` using public host APIs.
 pub(crate) fn show_main_from_tray(app: &AppContext) {
+    nexbox_lib::tray::cancel_minimize_to_tray_pending();
     if nexbox_lib::AUTOSTART_PREWARM_PENDING.swap(false, Ordering::SeqCst) {
         nexbox_lib::AUTOSTART_MODE.store(false, Ordering::SeqCst);
         nexbox_lib::main_window::discard_main_window(app);

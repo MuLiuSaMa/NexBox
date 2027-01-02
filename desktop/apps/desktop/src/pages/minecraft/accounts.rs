@@ -602,7 +602,7 @@ fn delete_confirm_modal(s: &AppState) -> Option<El> {
     let scrim = el()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(rgba(0, 0, 0, 0.50))
-        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(6.0)))
+        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(1.0)))
         .transition(rune::Transition::none())
         .inert();
     let mut card = modal_glass(col().w(380.0).max_w_frac(0.92), s, 20.0)

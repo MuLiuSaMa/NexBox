@@ -65,6 +65,11 @@ pub(crate) fn start_launch(
     let mc = &mut s.pages.minecraft;
     mc.java_prompt = None;
     mc.java_download_error = None;
+    mc.error_report = None;
+    mc.error_loading = false;
+    mc.error_output_open = false;
+    mc.error_exporting = false;
+    mc.error_exported = None;
     mc.launch_modal_open = true;
     mc.launch_modal_until = 0.0;
     mc.launch = LaunchState {
@@ -154,18 +159,168 @@ pub(crate) fn handle_launch_error(s: &mut AppState, err: String) {
         return;
     }
     s.pages.minecraft.launching = false;
-    if s.pages.minecraft.launch_modal_open {
-        s.pages.minecraft.launch.status = "error".to_string();
-        if s.pages.minecraft.launch.error.is_none() {
-            s.pages.minecraft.launch.error = Some(err.clone());
-        }
-        if s.pages.minecraft.launch.stage.is_empty()
-            || s.pages.minecraft.launch.stage == "running"
-        {
-            s.pages.minecraft.launch.stage = "prepare".to_string();
-        }
+    s.pages.minecraft.launch_modal_open = false;
+    s.pages.minecraft.launch_modal_until = 0.0;
+    s.pages.minecraft.launch.status = "error".to_string();
+    if s.pages.minecraft.launch.error.is_none() {
+        s.pages.minecraft.launch.error = Some(err);
     }
-    s.toast("error", err);
+    request_crash_report(s);
+}
+
+pub(crate) fn request_crash_report(s: &mut AppState) {
+    let mc = &mut s.pages.minecraft;
+    if mc.error_loading || mc.error_report.is_some() {
+        return;
+    }
+    mc.error_loading = true;
+    mc.error_output_open = false;
+    mc.error_exporting = false;
+    mc.error_exported = None;
+    crate::api::spawn_call("mc.error_report", "mc_get_crash_report", json!({}));
+}
+
+fn close_crash_report(s: &mut AppState, _tx: &mut Tx) {
+    let mc = &mut s.pages.minecraft;
+    mc.error_report = None;
+    mc.error_loading = false;
+    mc.error_output_open = false;
+    mc.error_exporting = false;
+    mc.error_exported = None;
+}
+
+pub(crate) fn crash_error_modal(s: &AppState) -> El {
+    let pal = s.pal();
+    let mc = &s.pages.minecraft;
+    let title = mc
+        .error_report
+        .as_ref()
+        .map(|r| r.title.trim())
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| m("error.title"));
+    let mut body = col().w_full().gap(10.0).items_start();
+    if let Some(report) = &mc.error_report {
+        let msg = report.message.trim();
+        if !msg.is_empty() {
+            body = body.child(
+                text(msg.to_string())
+                    .font(ts_lh(13.5, 400.0, 21.0))
+                    .color(body_c(&pal))
+                    .wrap(),
+            );
+        }
+        let detail = report.detail.trim();
+        if !detail.is_empty() {
+            body = body.child(
+                text(detail.to_string())
+                    .font(ts_lh(12.0, 400.0, 18.0))
+                    .color(sub_c(&pal))
+                    .wrap(),
+            );
+        }
+        if let Some(path) = &mc.error_exported {
+            let note = mf("error.exportedPath", &[("path", path)]);
+            body = body.child(alert_inline("success", &note, s));
+        }
+        if mc.error_output_open {
+            let output = if report.log_tail.is_empty() {
+                m("error.noOutput")
+            } else {
+                report.log_tail.join("
+")
+            };
+            body = body.child(
+                col().w_full().max_h(220.0).child(
+                    col()
+                        .w_full()
+                        .min_h(0.0)
+                        .shrink()
+                        .scroll(ScrollSpec { stick_bottom: true })
+                        .child(
+                            text(output)
+                                .font(ts_lh(11.0, 400.0, 16.0))
+                                .color(sub_c(&pal))
+                                .wrap(),
+                        ),
+                ),
+            );
+        }
+    } else {
+        body = body.child(
+            text(m("error.analyzing"))
+                .font(ts(13.0, 400.0))
+                .color(sub_c(&pal))
+                .wrap(),
+        );
+    }
+    let mut footer = row().items_center().justify_end().gap(8.0);
+    footer = footer.child(mc_btn(
+        m("error.confirm"),
+        None,
+        BtnKind::Accent,
+        true,
+        false,
+        false,
+        false,
+        s,
+        |s: &mut AppState, tx: &mut Tx| close_crash_report(s, tx),
+    ));
+    if mc.error_report.is_some() {
+        footer = footer.child(mc_btn(
+            if mc.error_output_open {
+                m("error.hideOutput")
+            } else {
+                m("error.viewOutput")
+            },
+            None,
+            BtnKind::Outline,
+            true,
+            false,
+            false,
+            false,
+            s,
+            |s: &mut AppState, _tx: &mut Tx| {
+                s.pages.minecraft.error_output_open = !s.pages.minecraft.error_output_open;
+            },
+        ));
+        let exporting = mc.error_exporting;
+        footer = footer.child(mc_btn(
+            if exporting {
+                m("error.exporting")
+            } else {
+                m("error.export")
+            },
+            None,
+            BtnKind::Outline,
+            true,
+            exporting,
+            exporting,
+            false,
+            s,
+            |s: &mut AppState, _tx: &mut Tx| {
+                if s.pages.minecraft.error_exporting {
+                    return;
+                }
+                s.pages.minecraft.error_exporting = true;
+                s.pages.minecraft.error_exported = None;
+                crate::api::spawn_call("mc.error_export", "mc_export_crash_report", json!({}));
+            },
+        ));
+    }
+    ui::modal_styled(
+        &title,
+        body,
+        Some(footer),
+        s,
+        ui::ModalOpts {
+            max_w: 600.0,
+            dismissable: true,
+            show_close: true,
+            ..Default::default()
+        },
+        |s: &mut AppState, tx: &mut Tx| close_crash_report(s, tx),
+    )
 }
 
 fn cancel_java_prompt(s: &mut AppState, _tx: &mut Tx) {
@@ -1103,7 +1258,7 @@ pub(crate) fn add_account_modal(s: &AppState) -> Option<El> {
     let scrim = el()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(rgba(0, 0, 0, 0.50))
-        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(6.0)))
+        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(1.0)))
         .transition(rune::Transition::none())
         .inert();
 
@@ -1315,18 +1470,19 @@ fn account_menu(s: &AppState) -> El {
         list = list.child(row_el);
     }
     let mut body = col().w(292.0).padding(8.0);
-    if mc.accounts.len() > 3 {
-        body = body.child(
-            el()
-                .w_full()
-                .max_h(132.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(list),
-        );
-    } else {
-        body = body.child(list);
-    }
+    body = body.child(
+        col()
+            .w_full()
+            .max_h(132.0)
+            .child(
+                col()
+                    .w_full()
+                    .min_h(0.0)
+                    .shrink()
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .child(list),
+            ),
+    );
     body
 }
 
@@ -1343,6 +1499,7 @@ fn version_menu(s: &AppState) -> El {
             format!("{} · {}", loader_label(&v.loader), v.base_version)
         };
         let mut title = row()
+            .w_full()
             .items_center()
             .gap(5.0)
             .min_w(0.0)
@@ -1350,6 +1507,8 @@ fn version_menu(s: &AppState) -> El {
                 text(instance_display_name(v))
                     .font(ts(13.0, 500.0))
                     .color(heading_c(&pal))
+                    .grow(1.0)
+                    .min_w(0.0)
                     .truncate()
                     .help(instance_display_name(v)),
             );
@@ -1387,24 +1546,33 @@ fn version_menu(s: &AppState) -> El {
                     .items_start()
                     .gap(0.0)
                     .child(title)
-                    .child(text(sub).font(ts(10.0, 400.0)).color(sub_c(&pal)).truncate()),
+                    .child(
+                        text(sub)
+                            .font(ts(10.0, 400.0))
+                            .color(sub_c(&pal))
+                            .w_full()
+                            .truncate(),
+                    ),
             );
         list = list.child(row_el);
     }
     let mut body = col().w(272.0).padding(8.0).gap(2.0);
     if mc.installed.is_empty() {
         body = body.child(text(m("launch.noInstalled")).font(ts(11.0, 400.0)).color(sub_c(&pal)).wrap());
-    } else if mc.installed.len() > 4 {
+    } else {
         body = body.child(
-            el()
+            col()
                 .w_full()
                 .max_h(190.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(list),
+                .child(
+                    col()
+                        .w_full()
+                        .min_h(0.0)
+                        .shrink()
+                        .scroll(ScrollSpec { stick_bottom: false })
+                        .child(list),
+                ),
         );
-    } else {
-        body = body.child(list);
     }
     body
 }
@@ -1773,6 +1941,64 @@ pub(crate) fn handle_query(s: &mut AppState, _now: f64) -> bool {
         changed = true;
         if let Err(e) = res {
             s.toast("error", e);
+        }
+    }
+    if let Some(res) = s.take_query("mc.error_report") {
+        changed = true;
+        s.pages.minecraft.error_loading = false;
+        let fallback_error = s.pages.minecraft.launch.error.clone();
+        match res {
+            Ok(v) => match serde_json::from_value::<CrashReport>(v) {
+                Ok(mut report) => {
+                    if report.detail.trim().is_empty() {
+                        if let Some(err) = fallback_error {
+                            if !err.trim().is_empty() {
+                                report.detail = format!("错误信息：{}", err.trim());
+                            }
+                        }
+                    }
+                    s.pages.minecraft.error_report = Some(report);
+                    s.pages.minecraft.error_output_open = false;
+                    s.pages.minecraft.error_exported = None;
+                }
+                Err(e) => {
+                    s.pages.minecraft.error_report = Some(CrashReport {
+                        title: m("error.title"),
+                        message: m("error.analyzeFailed"),
+                        detail: e.to_string(),
+                        ..Default::default()
+                    });
+                }
+            },
+            Err(e) => {
+                s.pages.minecraft.error_report = Some(CrashReport {
+                    title: m("error.title"),
+                    message: m("error.analyzeFailed"),
+                    detail: e,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    if let Some(res) = s.take_query("mc.error_export") {
+        changed = true;
+        s.pages.minecraft.error_exporting = false;
+        let mut exported_path: Option<String> = None;
+        let mut export_err: Option<String> = None;
+        match res {
+            Ok(v) => {
+                let path = v.as_str().unwrap_or("").trim().to_string();
+                if !path.is_empty() {
+                    s.pages.minecraft.error_exported = Some(path.clone());
+                    exported_path = Some(path);
+                }
+            }
+            Err(e) => export_err = Some(e),
+        }
+        if exported_path.is_some() {
+            s.toast("success", m("error.exported"));
+        } else if let Some(e) = export_err {
+            s.toast("error", format!("{}: {e}", m("error.exportFailed")));
         }
     }
     changed

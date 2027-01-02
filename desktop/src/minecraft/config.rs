@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_CLIENT_ID: &str = "b2468fd2-7996-4f42-8857-5b65d834ef5c";
 pub const DEFAULT_CONCURRENCY: u32 = 64;
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 pub const LITTLESKIN_AUTH_SERVER: &str = "https://littleskin.cn/api/yggdrasil";
 
 /// 统一路径分隔符：Windows 下把正斜线规范为反斜线，避免 `D:/JDK/17/bin\javaw.exe` 这类混合分隔符。
@@ -79,6 +79,8 @@ pub struct InstanceSettings {
     pub use_spec: bool,
     pub starred: bool,
     pub isolated: bool,
+    #[serde(default)]
+    pub isolated_custom: bool,
     pub java_auto: bool,
     pub java_path: String,
     pub memory_mode: String,
@@ -96,7 +98,8 @@ impl Default for InstanceSettings {
         Self {
             use_spec: false,
             starred: false,
-            isolated: false,
+            isolated: true,
+            isolated_custom: false,
             java_auto: true,
             java_path: String::new(),
             memory_mode: "auto".to_string(),
@@ -150,7 +153,7 @@ impl Default for McConfig {
             fullscreen: false,
             custom_title: String::new(),
             custom_info: String::new(),
-            isolated: false,
+            isolated: true,
             process_priority: "normal".to_string(),
             launcher_visibility: "startHidden".to_string(),
             auto_join: false,
@@ -216,7 +219,23 @@ impl McConfig {
             if self.concurrency == 32 {
                 self.concurrency = DEFAULT_CONCURRENCY;
             }
+            // 对齐 PCL2：新默认隔离所有版本，旧配置一次性迁移为默认开启。
+            self.isolated = true;
+            for inst in self.instance_settings.values_mut() {
+                if inst.isolated {
+                    inst.isolated_custom = true;
+                } else {
+                    inst.isolated_custom = false;
+                    inst.isolated = true;
+                }
+            }
             self.config_version = CONFIG_VERSION;
+        }
+        for inst in self.instance_settings.values_mut() {
+            if !inst.isolated_custom {
+                inst.isolated = self.isolated;
+                inst.isolated_custom = true;
+            }
         }
         self.concurrency = self.concurrency.clamp(1, 128);
         self.download_retries = self.download_retries.clamp(1, 10);
@@ -291,17 +310,21 @@ impl McConfig {
         self
     }
 
-    /// 应用某个实例的特定游戏设置（未启用时直接返回全局配置）。
+    /// 应用某个实例的特定游戏设置。版本隔离独立于「使用独立设置」开关生效。
     pub fn with_instance_settings(&self, version_id: &str) -> McConfig {
         let mut cfg = self.clone();
         let Some(inst) = self.instance_settings.get(version_id.trim()) else {
             return cfg;
         };
+        let inst = inst.clone().normalize();
+        cfg.isolated = if inst.isolated_custom {
+            inst.isolated
+        } else {
+            self.isolated
+        };
         if !inst.use_spec {
             return cfg;
         }
-        let inst = inst.clone().normalize();
-        cfg.isolated = inst.isolated;
         cfg.java_auto = inst.java_auto;
         cfg.java_path = inst.java_path;
         cfg.memory_mode = inst.memory_mode;
@@ -416,12 +439,61 @@ impl McConfig {
         self.game_dir_path().join("assets")
     }
 
-    /// 版本隔离开启时，每个版本使用独立游戏目录 `versions/<id>/game`。
+    /// 版本隔离开启时，按 PCL2 约定直接使用版本文件夹 `versions/<id>` 作为游戏目录。
     pub fn effective_game_dir(&self, version_id: &str) -> PathBuf {
         if self.isolated {
-            self.version_dir(version_id).join("game")
+            let version = self.version_dir(version_id);
+            migrate_legacy_isolated_game_dir(&version);
+            version
         } else {
             self.game_dir_path()
+        }
+    }
+}
+
+/// 旧版 NexBox 把隔离目录放在 `versions/<id>/game`，首次使用时把内容合并回版本文件夹。
+fn migrate_legacy_isolated_game_dir(version_dir: &Path) {
+    let legacy = version_dir.join("game");
+    if !legacy.is_dir() {
+        return;
+    }
+    merge_legacy_dir(&legacy, version_dir);
+    let _ = fs::remove_dir(&legacy);
+}
+
+fn merge_legacy_dir(src: &Path, dst: &Path) {
+    let Ok(entries) = fs::read_dir(src) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            if fs::create_dir_all(&to).is_ok() {
+                merge_legacy_dir(&from, &to);
+                let _ = fs::remove_dir(&from);
+            }
+        } else if from.is_file() {
+            let move_it = if !to.exists() {
+                true
+            } else {
+                let src_time = entry.metadata().ok().and_then(|m| m.modified().ok());
+                let dst_time = fs::metadata(&to).ok().and_then(|m| m.modified().ok());
+                match (src_time, dst_time) {
+                    (Some(a), Some(b)) => a > b,
+                    _ => false,
+                }
+            };
+            if move_it {
+                if to.exists() {
+                    let _ = fs::remove_file(&to);
+                }
+                if fs::rename(&from, &to).is_err() && fs::copy(&from, &to).is_ok() {
+                    let _ = fs::remove_file(&from);
+                }
+            } else {
+                let _ = fs::remove_file(&from);
+            }
         }
     }
 }

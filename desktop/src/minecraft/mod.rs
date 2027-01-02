@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod crash;
 pub mod download;
 pub mod install;
 pub mod instance;
@@ -1167,6 +1168,35 @@ pub async fn mc_kill_game() -> Result<(), String> {
 
 pub async fn mc_cancel_launch(app: crate::host::AppContext) -> Result<(), String> {
     launch::cancel_launch(Some(&app))
+}
+
+pub async fn mc_get_crash_report(
+    app: crate::host::AppContext,
+) -> Result<crash::CrashReport, String> {
+    let dir = data_dir(&app);
+    let cfg = config::load_config(&dir);
+    let state = launch::launch_state();
+    let version = state.version.trim().to_string();
+    let resolved = if version.is_empty() {
+        cfg
+    } else {
+        cfg.for_instance(&version).with_instance_settings(&version)
+    };
+    Ok(crash::analyze(&resolved, &version, &state))
+}
+
+pub async fn mc_export_crash_report(app: crate::host::AppContext) -> Result<String, String> {
+    let dir = data_dir(&app);
+    let cfg = config::load_config(&dir);
+    let state = launch::launch_state();
+    let version = state.version.trim().to_string();
+    let resolved = if version.is_empty() {
+        cfg
+    } else {
+        cfg.for_instance(&version).with_instance_settings(&version)
+    };
+    let report = crash::analyze(&resolved, &version, &state);
+    crash::export_report(&dir, &resolved, &version, &state, &report)
 }
 
 pub async fn mc_servers_list(app: crate::host::AppContext) -> Result<Vec<ServerEntry>, String> {

@@ -4927,6 +4927,18 @@ pub async fn invoke(
         let out = out.map_err(|e| json_err(&e))?;
         serde_json::to_value(out).map_err(|e| e.to_string())
     },
+        "mc_get_crash_report" | "minecraft::mc_get_crash_report" | "crate::minecraft::mc_get_crash_report" => {
+        let v_arg_0 = ctx_owned.clone();
+        let out = (crate::minecraft::mc_get_crash_report(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_export_crash_report" | "minecraft::mc_export_crash_report" | "crate::minecraft::mc_export_crash_report" => {
+        let v_arg_0 = ctx_owned.clone();
+        let out = (crate::minecraft::mc_export_crash_report(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
         "mc_servers_list" | "minecraft::mc_servers_list" | "crate::minecraft::mc_servers_list" => {
         let v_arg_0 = ctx_owned.clone();
         let out = (crate::minecraft::mc_servers_list(v_arg_0)).await;
@@ -5798,6 +5810,8 @@ pub fn supported_commands() -> Vec<&'static str> {
         "minecraft::mc_get_launch_state",
         "minecraft::mc_kill_game",
         "minecraft::mc_cancel_launch",
+        "minecraft::mc_get_crash_report",
+        "minecraft::mc_export_crash_report",
         "minecraft::mc_servers_list",
         "minecraft::mc_server_add",
         "minecraft::mc_server_update",

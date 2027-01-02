@@ -226,6 +226,8 @@ pub trait WindowHandleOps: Send + Sync {
     fn set_title(&self, _title: &str) -> HostResult<()> { Err("set_title not supported".into()) }
     fn set_always_on_top(&self, _on: bool) -> HostResult<()> { Err("set_always_on_top not supported".into()) }
     fn set_skip_taskbar(&self, _skip: bool) -> HostResult<()> { Err("set_skip_taskbar not supported".into()) }
+    fn set_concealed(&self, _concealed: bool) -> bool { false }
+    fn is_concealed(&self) -> bool { false }
     fn set_ignore_cursor_events(&self, _ignore: bool) -> HostResult<()> { Err("set_ignore_cursor_events not supported".into()) }
     fn set_decorations(&self, _deco: bool) -> HostResult<()> { Err("set_decorations not supported".into()) }
     fn set_resizable(&self, _res: bool) -> HostResult<()> { Err("set_resizable not supported".into()) }
@@ -293,6 +295,8 @@ impl HostWindow {
     pub fn set_title(&self, title: &str) -> HostResult<()> { self.ops.set_title(title) }
     pub fn set_always_on_top(&self, on: bool) -> HostResult<()> { self.ops.set_always_on_top(on) }
     pub fn set_skip_taskbar(&self, skip: bool) -> HostResult<()> { self.ops.set_skip_taskbar(skip) }
+    pub fn set_concealed(&self, concealed: bool) -> bool { self.ops.set_concealed(concealed) }
+    pub fn is_concealed(&self) -> bool { self.ops.is_concealed() }
     pub fn set_ignore_cursor_events(&self, ignore: bool) -> HostResult<()> { self.ops.set_ignore_cursor_events(ignore) }
     pub fn set_decorations(&self, deco: bool) -> HostResult<()> { self.ops.set_decorations(deco) }
     pub fn set_resizable(&self, res: bool) -> HostResult<()> { self.ops.set_resizable(res) }

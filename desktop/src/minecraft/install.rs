@@ -496,10 +496,11 @@ async fn install_assets(
     Ok(())
 }
 
-async fn download_vanilla_base(
+async fn download_vanilla_client(
     dl: &Arc<Downloader>,
     cfg: &McConfig,
     version: &VersionJson,
+    target_id: &str,
 ) -> Result<(), String> {
     dl.begin_stage("client");
     let res: Result<(), String> = async {
@@ -510,13 +511,26 @@ async fn download_vanilla_base(
         if version.main_class.is_empty() && version.inherits_from.is_none() {
             return Err(format!("版本 {id} 缺少 mainClass，版本 JSON 无效"));
         }
-        write_version_json(cfg, &id, version)?;
         let Some(client) = version.downloads.as_ref().and_then(|d| d.client.as_ref()) else {
             return Err(format!("版本 {id} 缺少客户端下载信息"));
         };
+        let dest_id = target_id.trim();
+        let dest_id = if dest_id.is_empty() { id.as_str() } else { dest_id };
+        prepare_version_dir(cfg, dest_id)?;
+        let dest_dir = cfg.version_dir(dest_id);
+        let dest_jar = dest_dir.join(format!("{dest_id}.jar"));
+        if dest_jar.is_file() && dest_id != id {
+            return Ok(());
+        }
+        let base_jar = cfg.version_dir(&id).join(format!("{id}.jar"));
+        if dest_id != id && base_jar.is_file() {
+            std::fs::copy(&base_jar, &dest_jar)
+                .map_err(|e| format!("复制客户端 jar 失败: {e}"))?;
+            return Ok(());
+        }
         let client_item = DownloadItem::new(
             client.url.clone(),
-            cfg.version_dir(&id).join(format!("{id}.jar")),
+            dest_jar,
             client.sha1.clone(),
             client.size,
         );
@@ -528,6 +542,22 @@ async fn download_vanilla_base(
         dl.complete_stage("client");
     }
     res
+}
+
+async fn download_vanilla_base(
+    dl: &Arc<Downloader>,
+    cfg: &McConfig,
+    version: &VersionJson,
+) -> Result<(), String> {
+    let id = version.id.clone();
+    if id.trim().is_empty() {
+        return Err("版本 ID 为空".to_string());
+    }
+    if version.main_class.is_empty() && version.inherits_from.is_none() {
+        return Err(format!("版本 {id} 缺少 mainClass，版本 JSON 无效"));
+    }
+    write_version_json(cfg, &id, version)?;
+    download_vanilla_client(dl, cfg, version, &id).await
 }
 
 async fn download_vanilla_libraries(
@@ -572,36 +602,37 @@ pub async fn install_vanilla(
     Ok(())
 }
 
-async fn install_loader_profile(
+async fn install_loader_profile_merged(
     dl: &Arc<Downloader>,
     cfg: &McConfig,
     profile_url: &str,
-    mc_version: &str,
-    target_id: Option<&str>,
+    base_json: &VersionJson,
+    target_id: &str,
 ) -> Result<String, String> {
     dl.begin_stage("loader");
     let res: Result<String, String> = async {
+        let target = target_id.trim();
+        if target.is_empty() {
+            return Err("实例 ID 为空".to_string());
+        }
         let text = dl.get_text(profile_url).await?;
         dl.mark_stage("loader", 10.0);
-        let mut profile: VersionJson =
+        let profile: VersionJson =
             serde_json::from_str(&text).map_err(|e| format!("解析加载器配置失败: {e}"))?;
         if profile.id.trim().is_empty() {
             return Err("加载器未返回版本 ID".to_string());
         }
-        if profile.inherits_from.is_none() {
-            profile.inherits_from = Some(mc_version.to_string());
-        }
         if profile.main_class.is_empty() {
             return Err("加载器配置缺少 mainClass".to_string());
         }
-        if let Some(target) = target_id.map(str::trim).filter(|s| !s.is_empty()) {
-            profile.id = target.to_string();
-        }
-        write_version_json(cfg, &profile.id, &profile)?;
+        let mut merged = merge_version_json(base_json, &profile);
+        merged.id = target.to_string();
+        merged.inherits_from = None;
         let ctx = RuleContext::windows(HashMap::new());
         let items = library_download_items(cfg, &profile, &ctx);
         dl.download_many_in("loader", items).await?;
-        Ok(profile.id)
+        write_version_json(cfg, target, &merged)?;
+        Ok(target.to_string())
     }
     .await;
     if res.is_ok() {
@@ -614,56 +645,30 @@ fn write_loader_target_json(
     cfg: &McConfig,
     base_json: &VersionJson,
     loader_json: &VersionJson,
-    mc_version: &str,
     target_id: &str,
 ) -> Result<(), String> {
-    let mut out = loader_json.clone();
+    let mut out = merge_version_json(base_json, loader_json);
     out.id = target_id.to_string();
-    if target_id == mc_version {
-        out = merge_version_json(base_json, &out);
-        out.id = target_id.to_string();
-        out.inherits_from = None;
-    } else {
-        out.inherits_from = Some(mc_version.to_string());
-    }
+    out.inherits_from = None;
     write_version_json(cfg, target_id, &out)?;
     Ok(())
 }
 
-async fn install_loader_profile_in_place(
-    dl: &Arc<Downloader>,
-    cfg: &McConfig,
-    profile_url: &str,
-    mc_version: &str,
-    base_json: &VersionJson,
-    target_id: &str,
-) -> Result<(), String> {
-    dl.begin_stage("loader");
-    let res: Result<(), String> = async {
-        let text = dl.get_text(profile_url).await?;
-        dl.mark_stage("loader", 10.0);
-        let mut profile: VersionJson =
-            serde_json::from_str(&text).map_err(|e| format!("解析加载器配置失败: {e}"))?;
-        if profile.id.trim().is_empty() {
-            return Err("加载器未返回版本 ID".to_string());
-        }
-        if profile.main_class.is_empty() {
-            return Err("加载器配置缺少 mainClass".to_string());
-        }
-        if profile.inherits_from.is_none() {
-            profile.inherits_from = Some(mc_version.to_string());
-        }
-        let ctx = RuleContext::windows(HashMap::new());
-        let items = library_download_items(cfg, &profile, &ctx);
-        dl.download_many_in("loader", items).await?;
-        write_loader_target_json(cfg, base_json, &profile, mc_version, target_id)?;
-        Ok(())
+fn ensure_client_jar(cfg: &McConfig, base_id: &str, target_id: &str) -> Result<(), String> {
+    let dest_dir = cfg.version_dir(target_id);
+    let dest = dest_dir.join(format!("{target_id}.jar"));
+    if dest.is_file() {
+        return Ok(());
     }
-    .await;
-    if res.is_ok() {
-        dl.complete_stage("loader");
+    let src = cfg.version_dir(base_id).join(format!("{base_id}.jar"));
+    if !src.is_file() {
+        return Err(format!(
+            "缺少客户端 jar（versions/{base_id}/{base_id}.jar），请重新下载安装该版本"
+        ));
     }
-    res
+    std::fs::create_dir_all(&dest_dir).map_err(|e| format!("创建版本目录失败: {e}"))?;
+    std::fs::copy(&src, &dest).map_err(|e| format!("复制客户端 jar 失败: {e}"))?;
+    Ok(())
 }
 
 fn ensure_launcher_profiles(cfg: &McConfig) -> Result<(), String> {
@@ -1210,6 +1215,7 @@ async fn prepare_optifine(
     base_json: &VersionJson,
     mc_version: &str,
     optifine_id: &str,
+    base_jar: &Path,
 ) -> Result<(String, Vec<Library>), String> {
     dl.begin_stage("optifine");
     let res: Result<(String, Vec<Library>), String> = async {
@@ -1274,14 +1280,14 @@ async fn prepare_optifine(
         }
         dl.mark_stage("optifine", 60.0);
         if has_patcher {
-            let base_jar = cfg.version_dir(mc_version).join(format!("{mc_version}.jar"));
             if !base_jar.is_file() {
                 return Err(format!(
-                    "未找到原版客户端 jar（versions/{mc_version}/{mc_version}.jar），无法安装 OptiFine"
+                    "未找到客户端 jar（{}），无法安装 OptiFine",
+                    base_jar.display()
                 ));
             }
             let java_major = base_json.java_version.as_ref().map(|j| j.major_version);
-            run_optifine_patcher(cfg, java_major, &installer_path, &base_jar, &runtime_path).await?;
+            run_optifine_patcher(cfg, java_major, &installer_path, base_jar, &runtime_path).await?;
         } else {
             std::fs::copy(&installer_path, &runtime_path)
                 .map_err(|e| format!("写入 OptiFine 文件失败: {e}"))?;
@@ -1313,25 +1319,23 @@ async fn install_optifine_standalone(
     base_json: &VersionJson,
     mc_version: &str,
     optifine_id: &str,
-    target_id: Option<&str>,
+    target_id: &str,
 ) -> Result<String, String> {
+    let base_jar = cfg.version_dir(target_id).join(format!("{target_id}.jar"));
     let (_filename, libraries) =
-        prepare_optifine(dl, cfg, base_json, mc_version, optifine_id).await?;
-    let id = target_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{mc_version}-OptiFine"));
+        prepare_optifine(dl, cfg, base_json, mc_version, optifine_id, &base_jar).await?;
     let mut v = VersionJson::default();
-    v.id = id.clone();
+    v.id = target_id.to_string();
     v.kind = base_json.kind.clone();
     v.main_class = "net.minecraft.launchwrapper.Launch".to_string();
-    v.inherits_from = Some(mc_version.to_string());
     v.java_version = base_json.java_version.clone();
     v.libraries = libraries;
     add_optifine_args(&mut v, base_json, "optifine.OptiFineTweaker");
-    write_version_json(cfg, &id, &v)?;
-    Ok(id)
+    let mut merged = merge_version_json(base_json, &v);
+    merged.id = target_id.to_string();
+    merged.inherits_from = None;
+    write_version_json(cfg, target_id, &merged)?;
+    Ok(target_id.to_string())
 }
 
 async fn install_optifine_forge(
@@ -1342,8 +1346,9 @@ async fn install_optifine_forge(
     forge_id: &str,
     optifine_id: &str,
 ) -> Result<(), String> {
+    let base_jar = cfg.version_dir(mc_version).join(format!("{mc_version}.jar"));
     let (_filename, libraries) =
-        prepare_optifine(dl, cfg, base_json, mc_version, optifine_id).await?;
+        prepare_optifine(dl, cfg, base_json, mc_version, optifine_id, &base_jar).await?;
     let path = cfg.version_dir(forge_id).join(format!("{forge_id}.json"));
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("读取 Forge 版本配置失败: {e}"))?;
@@ -1648,34 +1653,45 @@ async fn install_version_inner(
         }
 
         if loader_kind.is_empty() || loader_kind == "vanilla" {
-            tokio::try_join!(
-                download_vanilla_base(&dl, &cfg, &base_json),
-                download_vanilla_libraries(&dl, &cfg, &base_json),
-                download_vanilla_assets(&dl, &cfg, &base_json),
-            )?;
             if let Some(of) = &optifine_id {
+                let opti_id = custom_name
+                    .clone()
+                    .unwrap_or_else(|| format!("{version_id}-OptiFine"));
+                tokio::try_join!(
+                    download_vanilla_client(&dl, &cfg, &base_json, &opti_id),
+                    download_vanilla_libraries(&dl, &cfg, &base_json),
+                    download_vanilla_assets(&dl, &cfg, &base_json),
+                )?;
                 let opti_id = install_optifine_standalone(
                     &dl,
                     &cfg,
                     &base_json,
                     &version_id,
                     of,
-                    custom_name.as_deref(),
+                    &opti_id,
                 )
                 .await?;
                 return Ok((opti_id, Vec::new()));
             }
             if let Some(target) = custom_name.as_deref() {
                 if target != base_id {
-                    let mut child = VersionJson::default();
-                    child.id = target.to_string();
-                    child.kind = base_json.kind.clone();
-                    child.java_version = base_json.java_version.clone();
-                    child.inherits_from = Some(base_id.clone());
-                    write_version_json(&cfg, target, &child)?;
+                    let mut v = base_json.clone();
+                    v.id = target.to_string();
+                    v.inherits_from = None;
+                    tokio::try_join!(
+                        download_vanilla_client(&dl, &cfg, &base_json, target),
+                        download_vanilla_libraries(&dl, &cfg, &base_json),
+                        download_vanilla_assets(&dl, &cfg, &base_json),
+                    )?;
+                    write_version_json(&cfg, target, &v)?;
                     return Ok((target.to_string(), Vec::new()));
                 }
             }
+            tokio::try_join!(
+                download_vanilla_base(&dl, &cfg, &base_json),
+                download_vanilla_libraries(&dl, &cfg, &base_json),
+                download_vanilla_assets(&dl, &cfg, &base_json),
+            )?;
             return Ok((base_id.clone(), Vec::new()));
         }
         if loader_version.is_empty() {
@@ -1683,33 +1699,35 @@ async fn install_version_inner(
         }
         if in_place {
             let target = target_id.clone().unwrap_or_default();
+            if matches!(loader_kind.as_str(), "fabric" | "quilt") {
+                let url = if loader_kind == "fabric" {
+                    format!(
+                        "https://meta.fabricmc.net/v2/versions/loader/{version_id}/{loader_version}/profile/json"
+                    )
+                } else {
+                    format!(
+                        "https://meta.quiltmc.org/v3/versions/loader/{version_id}/{loader_version}/profile/json"
+                    )
+                };
+                tokio::try_join!(
+                    async {
+                        tokio::try_join!(
+                            download_vanilla_client(&dl, &cfg, &base_json, &target),
+                            download_vanilla_libraries(&dl, &cfg, &base_json),
+                            download_vanilla_assets(&dl, &cfg, &base_json),
+                        )?;
+                        Ok::<(), String>(())
+                    },
+                    install_loader_profile_merged(&dl, &cfg, &url, &base_json, &target),
+                )?;
+                return Ok((target, Vec::new()));
+            }
             tokio::try_join!(
                 download_vanilla_base(&dl, &cfg, &base_json),
                 download_vanilla_libraries(&dl, &cfg, &base_json),
                 download_vanilla_assets(&dl, &cfg, &base_json),
             )?;
             match loader_kind.as_str() {
-                "fabric" | "quilt" => {
-                    let url = if loader_kind == "fabric" {
-                        format!(
-                            "https://meta.fabricmc.net/v2/versions/loader/{version_id}/{loader_version}/profile/json"
-                        )
-                    } else {
-                        format!(
-                            "https://meta.quiltmc.org/v3/versions/loader/{version_id}/{loader_version}/profile/json"
-                        )
-                    };
-                    install_loader_profile_in_place(
-                        &dl,
-                        &cfg,
-                        &url,
-                        &version_id,
-                        &base_json,
-                        &target,
-                    )
-                    .await?;
-                    return Ok((target, Vec::new()));
-                }
                 "forge" | "neoforge" => {
                     let installed_id = if loader_kind == "forge" {
                         install_forge(
@@ -1739,13 +1757,8 @@ async fn install_version_inner(
                         .map_err(|_| format!("未找到 {loader_kind} 生成的版本配置"))?;
                     let gen_json: VersionJson = serde_json::from_str(&gen_text)
                         .map_err(|e| format!("解析 {loader_kind} 版本配置失败: {e}"))?;
-                    write_loader_target_json(
-                        &cfg,
-                        &base_json,
-                        &gen_json,
-                        &version_id,
-                        &target,
-                    )?;
+                    write_loader_target_json(&cfg, &base_json, &gen_json, &target)?;
+                    ensure_client_jar(&cfg, &base_id, &target)?;
                     return Ok((target, Vec::new()));
                 }
                 _ => return Err(format!("不支持的加载器类型: {loader_kind}")),
@@ -1762,22 +1775,19 @@ async fn install_version_inner(
                         "https://meta.quiltmc.org/v3/versions/loader/{version_id}/{loader_version}/profile/json"
                     )
                 };
+                let target = custom_name
+                    .clone()
+                    .unwrap_or_else(|| format!("{loader_kind}-loader-{loader_version}-{version_id}"));
                 let ((), installed_id) = tokio::try_join!(
                     async {
                         tokio::try_join!(
-                            download_vanilla_base(&dl, &cfg, &base_json),
+                            download_vanilla_client(&dl, &cfg, &base_json, &target),
                             download_vanilla_libraries(&dl, &cfg, &base_json),
                             download_vanilla_assets(&dl, &cfg, &base_json),
                         )?;
                         Ok::<(), String>(())
                     },
-                    install_loader_profile(
-                        &dl,
-                        &cfg,
-                        &url,
-                        &version_id,
-                        custom_name.as_deref(),
-                    ),
+                    install_loader_profile_merged(&dl, &cfg, &url, &base_json, &target),
                 )?;
                 Ok((installed_id, Vec::new()))
             }
@@ -1834,30 +1844,23 @@ async fn install_version_inner(
                     },
                 )?;
                 let mut extra_hidden: Vec<String> = Vec::new();
-                let final_id = if let Some(target) = custom_name.as_deref() {
-                    if target != installed_id {
-                        let gen_path = cfg
-                            .version_dir(&installed_id)
-                            .join(format!("{installed_id}.json"));
-                        let gen_text = std::fs::read_to_string(&gen_path)
-                            .map_err(|_| format!("未找到 {loader_kind} 生成的版本配置"))?;
-                        let gen_json: VersionJson = serde_json::from_str(&gen_text)
-                            .map_err(|e| format!("解析 {loader_kind} 版本配置失败: {e}"))?;
-                        write_loader_target_json(
-                            &cfg,
-                            &base_json,
-                            &gen_json,
-                            &version_id,
-                            target,
-                        )?;
+                let gen_path = cfg
+                    .version_dir(&installed_id)
+                    .join(format!("{installed_id}.json"));
+                let gen_text = std::fs::read_to_string(&gen_path)
+                    .map_err(|_| format!("未找到 {loader_kind} 生成的版本配置"))?;
+                let gen_json: VersionJson = serde_json::from_str(&gen_text)
+                    .map_err(|e| format!("解析 {loader_kind} 版本配置失败: {e}"))?;
+                let final_id = custom_name
+                    .clone()
+                    .unwrap_or_else(|| installed_id.clone());
+                write_loader_target_json(&cfg, &base_json, &gen_json, &final_id)?;
+                ensure_client_jar(&cfg, &base_id, &final_id)?;
+                if final_id != installed_id && !before_dirs.contains(&installed_id) {
+                    if std::fs::remove_dir_all(cfg.version_dir(&installed_id)).is_err() {
                         extra_hidden.push(installed_id.clone());
-                        target.to_string()
-                    } else {
-                        installed_id
                     }
-                } else {
-                    installed_id
-                };
+                }
                 Ok((final_id, extra_hidden))
             }
             _ => Err(format!("不支持的加载器类型: {loader_kind}")),
@@ -1872,10 +1875,6 @@ async fn install_version_inner(
                 let target = target_id.clone().unwrap_or_else(|| id.clone());
                 let mut keep = HashSet::new();
                 keep.insert(target.clone());
-                keep.insert(base_id.clone());
-                if base_id != target && !before_dirs.contains(&base_id) {
-                    mark_version_hidden(&cfg, &base_id);
-                }
                 cleanup_new_version_dirs_except(&cfg, &before_dirs, &keep);
                 remove_version_marker(&cfg, &target);
                 write_instance_meta(&cfg, &target, &base_id, &loader_version);
@@ -1889,9 +1888,18 @@ async fn install_version_inner(
             } else {
                 let mut keep_hidden = HashSet::new();
                 if id != base_id && !before_dirs.contains(&base_id) {
-                    // 原版本体只是本次安装的依赖（如 1.20.1 + OptiFine），不单独显示为实例。
-                    keep_hidden.insert(base_id.clone());
-                    mark_version_hidden(&cfg, &base_id);
+                    if version_base_in_use(&cfg, &base_id) {
+                        keep_hidden.insert(base_id.clone());
+                        mark_version_hidden(&cfg, &base_id);
+                    } else {
+                        let base_dir = cfg.version_dir(&base_id);
+                        if base_dir.is_dir()
+                            && std::fs::remove_dir_all(&base_dir).is_err()
+                        {
+                            keep_hidden.insert(base_id.clone());
+                            mark_version_hidden(&cfg, &base_id);
+                        }
+                    }
                 }
                 for extra in &extra_hidden {
                     keep_hidden.insert(extra.clone());
@@ -1928,6 +1936,34 @@ async fn install_version_inner(
             return Err(e);
         }
     };
+    if id != base_id && matches!(loader_kind.as_str(), "fabric" | "quilt") {
+        cleanup_orphan_hidden_version(&cfg, &base_id);
+    }
+    {
+        let mut saved = config::load_config(&data_dir);
+        if !saved.instance_settings.contains_key(&id) {
+            saved.instance_settings.insert(
+                id.clone(),
+                config::InstanceSettings {
+                    use_spec: false,
+                    starred: false,
+                    isolated: cfg.isolated,
+                    isolated_custom: true,
+                    java_auto: cfg.java_auto,
+                    java_path: cfg.java_path.clone(),
+                    memory_mode: cfg.memory_mode.clone(),
+                    memory_mb: cfg.memory_mb,
+                    gc_mode: cfg.gc_mode.clone(),
+                    jvm_args: cfg.jvm_args.clone(),
+                    game_args: cfg.game_args.clone(),
+                    width: cfg.width,
+                    height: cfg.height,
+                    fullscreen: cfg.fullscreen,
+                },
+            );
+            let _ = config::save_config(&data_dir, &saved);
+        }
+    }
     let mut found = scan_installed(&cfg)
         .into_iter()
         .find(|v| v.id == id)
@@ -2176,6 +2212,21 @@ fn version_base_in_use(cfg: &McConfig, base: &str) -> bool {
         }
     }
     false
+}
+
+fn cleanup_orphan_hidden_version(cfg: &McConfig, id: &str) {
+    let id = id.trim();
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return;
+    }
+    let dir = cfg.version_dir(id);
+    if !dir.is_dir() || !dir.join(VERSION_MARKER).exists() {
+        return;
+    }
+    if version_base_in_use(cfg, id) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 pub fn uninstall_version(cfg: &McConfig, id: &str) -> Result<(), String> {

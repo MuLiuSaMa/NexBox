@@ -140,7 +140,7 @@ impl Pal {
             (hex(0xFFFFFF), rgba(0, 0, 0, 0.10))
         };
 
-        let dropdown_blur_pt = if glass_on { glass_blur_pt.max(14.0) } else { 14.0 };
+        let dropdown_blur_pt = if glass_on { glass_blur_pt.max(1.0) } else { 14.0 };
 
         if dark {
             Self {

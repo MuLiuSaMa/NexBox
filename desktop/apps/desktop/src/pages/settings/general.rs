@@ -50,6 +50,7 @@ const BOOL_TOGGLES: [(&str, &str); 15] = [
 ];
 
 const NAV_REORDER_SPRING: Spring = Spring::new(0.2, 0.0);
+const NAV_ROW_FALLBACK_H: f32 = 45.0;
 
 struct NavDrag {
     path: String,
@@ -58,6 +59,11 @@ struct NavDrag {
     cur_idx: usize,
     dy: f32,
     slot_tops: Vec<f32>,
+    slot_centers: Vec<f32>,
+    scroll_base: f32,
+    scroll_ds: f32,
+    ptr_win_y: f32,
+    last_auto_t: f64,
     armed: bool,
 }
 
@@ -69,6 +75,85 @@ fn nav_moved_index(orig_idx: usize, from: usize, to: usize) -> usize {
     } else {
         orig_idx
     }
+}
+
+/// Nearest slot center to the dragged row's center (`closestCenter`), compensating any page
+/// scroll since the drag snapshot.
+fn nav_update_target(st: &mut NavDrag) {
+    let Some(start_center) = st.slot_centers.get(st.start_idx).copied() else { return };
+    let py = start_center + st.dy + st.scroll_ds;
+    let mut best_idx = st.start_idx;
+    let mut best_dist = f32::MAX;
+    for (i, c) in st.slot_centers.iter().enumerate() {
+        let dist = (c - py).abs();
+        if dist < best_dist {
+            best_dist = dist;
+            best_idx = i;
+        }
+    }
+    st.cur_idx = best_idx;
+}
+
+/// Vertical slot geometry (`(tops, centers)`) for the rows in layout order. Uses the live layout
+/// rects when they are complete and adjacent; otherwise (a rect left stale by a reorder or a
+/// culled scroll) rebuilds a uniform grid anchored at the dragged row's own rect.
+fn nav_slot_snapshot(
+    rects: &HashMap<String, [f32; 4]>,
+    orig_paths: &[String],
+    start_idx: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    let n = orig_paths.len();
+    let live: Vec<Option<[f32; 4]>> = orig_paths
+        .iter()
+        .map(|id| rects.get(id).copied().filter(|r| r[2] > 0.0 && r[3] > 0.0))
+        .collect();
+    let consistent = live.iter().all(|r| r.is_some())
+        && live.windows(2).all(|w| match (w[0], w[1]) {
+            (Some(a), Some(b)) => ((b[1] - a[1]) - a[3]).abs() <= 1.0,
+            _ => false,
+        });
+    if consistent {
+        let tops: Vec<f32> = live.iter().filter_map(|r| r.map(|r| r[1])).collect();
+        let centers: Vec<f32> = live.iter().filter_map(|r| r.map(|r| r[1] + r[3] * 0.5)).collect();
+        return (tops, centers);
+    }
+    let (anchor_top, h) = match live.get(start_idx).copied().flatten() {
+        Some(r) => (r[1] - start_idx as f32 * r[3], r[3]),
+        None => (0.0, NAV_ROW_FALLBACK_H),
+    };
+    let tops: Vec<f32> = (0..n).map(|i| anchor_top + i as f32 * h).collect();
+    let centers: Vec<f32> = (0..n).map(|i| anchor_top + (i as f32 + 0.5) * h).collect();
+    (tops, centers)
+}
+
+/// Reordered paths plus FLIP settle offsets (`path -> [0, oy]`) for a dropped row; `None` when
+/// the drop did not move it.
+fn nav_drop_result(st: &NavDrag) -> Option<(Vec<String>, HashMap<String, [f32; 2]>)> {
+    if !st.armed || st.cur_idx == st.start_idx || st.start_idx >= st.orig_paths.len() {
+        return None;
+    }
+    let mut order = st.orig_paths.clone();
+    let item = order.remove(st.start_idx);
+    let to = st.cur_idx.min(order.len());
+    order.insert(to, item);
+
+    let mut map = HashMap::new();
+    for (new_pos, p) in order.iter().enumerate() {
+        let Some(orig_idx) = st.orig_paths.iter().position(|x| x == p) else { continue };
+        let old_top = st.slot_tops.get(orig_idx).copied().unwrap_or(orig_idx as f32 * NAV_ROW_FALLBACK_H);
+        let new_top = st.slot_tops.get(new_pos).copied().unwrap_or(new_pos as f32 * NAV_ROW_FALLBACK_H);
+        let cur_visual_y = if p == &st.path {
+            old_top + st.dy + st.scroll_ds
+        } else {
+            let m_idx = nav_moved_index(orig_idx, st.start_idx, st.cur_idx);
+            st.slot_tops.get(m_idx).copied().unwrap_or(new_top)
+        };
+        let oy = cur_visual_y - new_top;
+        if oy.abs() > 0.01 {
+            map.insert(p.clone(), [0.0, oy]);
+        }
+    }
+    Some((order, map))
 }
 
 pub struct GeneralState {
@@ -347,11 +432,11 @@ fn nav_item_row(path: &str, s: &AppState) -> El {
         if d.armed {
             if let Some(orig_idx) = d.orig_paths.iter().position(|x| x == path) {
                 if d.path == path {
-                    (d.dy, true)
+                    (d.dy + d.scroll_ds, true)
                 } else {
                     let new_idx = nav_moved_index(orig_idx, d.start_idx, d.cur_idx);
-                    let new_top = d.slot_tops.get(new_idx).copied().unwrap_or(new_idx as f32 * 45.0);
-                    let old_top = d.slot_tops.get(orig_idx).copied().unwrap_or(orig_idx as f32 * 45.0);
+                    let new_top = d.slot_tops.get(new_idx).copied().unwrap_or(new_idx as f32 * NAV_ROW_FALLBACK_H);
+                    let old_top = d.slot_tops.get(orig_idx).copied().unwrap_or(orig_idx as f32 * NAV_ROW_FALLBACK_H);
                     (new_top - old_top, false)
                 }
             } else {
@@ -382,11 +467,8 @@ fn nav_item_row(path: &str, s: &AppState) -> El {
                     let g = &mut s.pages.settings.general;
                     let orig_paths = g.nav_order.clone();
                     let start_idx = orig_paths.iter().position(|x| x == &p_drag).unwrap_or(0);
-                    let slot_tops: Vec<f32> = orig_paths
-                        .iter()
-                        .enumerate()
-                        .map(|(i, id)| g.nav_row_rects.get(id).map(|r| r[1]).unwrap_or(i as f32 * 45.0))
-                        .collect();
+                    let (slot_tops, slot_centers) = nav_slot_snapshot(&g.nav_row_rects, &orig_paths, start_idx);
+                    let scroll_base = crate::shell::with_ui(|u| u.sb_offset);
                     g.nav_settle_offsets = None;
                     g.nav_settle_clear_at = 0.0;
                     g.nav_drag = Some(NavDrag {
@@ -396,6 +478,11 @@ fn nav_item_row(path: &str, s: &AppState) -> El {
                         cur_idx: start_idx,
                         dy: 0.0,
                         slot_tops,
+                        slot_centers,
+                        scroll_base,
+                        scroll_ds: 0.0,
+                        ptr_win_y: d.window[1],
+                        last_auto_t: 0.0,
                         armed: false,
                     });
                     tx.live_only();
@@ -415,21 +502,17 @@ fn nav_item_row(path: &str, s: &AppState) -> El {
                         tx.animated();
                         return;
                     }
-                    let prev = (st.armed, st.cur_idx, st.dy.to_bits());
+                    st.ptr_win_y = d.window[1];
+                    st.scroll_ds = crate::shell::with_ui(|u| u.sb_offset) - st.scroll_base;
+                    let prev = (st.armed, st.cur_idx, st.dy.to_bits(), st.scroll_ds.to_bits());
                     if !st.armed && d.dx * d.dx + d.dy * d.dy >= 16.0 {
                         st.armed = true;
                     }
                     if st.armed {
                         st.dy = d.dy;
-                        let n = st.slot_tops.len();
-                        if n > 1 {
-                            let last = n - 1;
-                            let measured = (st.slot_tops[last] - st.slot_tops[0]).abs() / last as f32;
-                            let stride = if measured.is_finite() && measured > 4.0 { measured } else { 45.0 };
-                            st.cur_idx = ((st.start_idx as f32 + d.dy / stride).round().max(0.0) as usize).min(n - 1);
-                        }
+                        nav_update_target(&mut st);
                     }
-                    let next = (st.armed, st.cur_idx, st.dy.to_bits());
+                    let next = (st.armed, st.cur_idx, st.dy.to_bits(), st.scroll_ds.to_bits());
                     g.nav_drag = Some(st);
                     if next != prev {
                         tx.animated();
@@ -438,45 +521,33 @@ fn nav_item_row(path: &str, s: &AppState) -> El {
                     }
                 }
                 Phase::Up => {
-                    let Some(st) = s.pages.settings.general.nav_drag.take() else {
+                    let Some(mut st) = s.pages.settings.general.nav_drag.take() else {
                         tx.live_only();
                         return;
                     };
-                    if st.armed && !d.cancelled && !d.escaped && st.cur_idx != st.start_idx {
-                        let mut order = st.orig_paths.clone();
-                        let item = order.remove(st.start_idx);
-                        let to = st.cur_idx.min(order.len());
-                        order.insert(to, item);
-
-                        let mut map = HashMap::new();
-                        for (new_pos, p) in order.iter().enumerate() {
-                            if let Some(orig_idx) = st.orig_paths.iter().position(|x| x == p) {
-                                let old_top = st.slot_tops.get(orig_idx).copied().unwrap_or(orig_idx as f32 * 45.0);
-                                let new_top = st.slot_tops.get(new_pos).copied().unwrap_or(new_pos as f32 * 45.0);
-                                let cur_visual_y = if p == &st.path {
-                                    old_top + st.dy
-                                } else {
-                                    let m_idx = nav_moved_index(orig_idx, st.start_idx, st.cur_idx);
-                                    st.slot_tops.get(m_idx).copied().unwrap_or(new_top)
-                                };
-                                let oy = cur_visual_y - new_top;
-                                if oy.abs() > 0.01 {
-                                    map.insert(p.clone(), [0.0, oy]);
-                                }
+                    st.scroll_ds = crate::shell::with_ui(|u| u.sb_offset) - st.scroll_base;
+                    if !d.cancelled && !d.escaped {
+                        if !st.armed && d.dx * d.dx + d.dy * d.dy >= 16.0 {
+                            st.armed = true;
+                        }
+                        if st.armed {
+                            st.dy = d.dy;
+                            nav_update_target(&mut st);
+                        }
+                        if let Some((order, map)) = nav_drop_result(&st) {
+                            {
+                                let g = &mut s.pages.settings.general;
+                                g.nav_order = order;
+                                g.nav_settle_offsets = Some(map);
+                                g.nav_settle_clear_at = tx.clock() + 0.02;
                             }
+                            persist_nav_order(s);
+                            tx.animated();
+                            tx.wake_after(Duration::from_millis(8));
+                            return;
                         }
-                        {
-                            let g = &mut s.pages.settings.general;
-                            g.nav_order = order;
-                            g.nav_settle_offsets = Some(map);
-                            g.nav_settle_clear_at = tx.clock() + 0.02;
-                        }
-                        persist_nav_order(s);
-                        tx.animated();
-                        tx.wake_after(Duration::from_millis(8));
-                    } else {
-                        tx.animated();
                     }
+                    tx.animated();
                 }
             }
         })
@@ -517,10 +588,9 @@ fn nav_item_row(path: &str, s: &AppState) -> El {
         .offset(0.0, offset_y)
         .offset_motion(if instant { rune::Anim::INSTANT } else { rune::Anim::from(NAV_REORDER_SPRING) })
         .on_layout_tx(move |s: &mut AppState, rect: [f32; 4], tx: &mut Tx| {
-            let g = &mut s.pages.settings.general;
-            if g.nav_drag.is_none() && g.nav_settle_offsets.is_none() {
-                g.nav_row_rects.insert(lay_id.clone(), rect);
-            }
+            // 布局矩形不受 drag/settle 的视觉 offset 影响；始终记录，否则重排后 rect 仍是旧顺序，
+            // 下一次拖拽会拿错位的 slot 位置算偏移。
+            s.pages.settings.general.nav_row_rects.insert(lay_id.clone(), rect);
             tx.live_only();
         })
         .child(c::divider(&pal))
@@ -865,6 +935,82 @@ fn pick_splash_logo_thread() {
     });
 }
 
+/// Edge auto-scroll of `#app-main-scroll` while a nav row is being dragged (Rune's native drag
+/// edge scroll only covers payload drags), plus `scroll_ds` compensation for the drag snapshot.
+fn nav_autoscroll_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let armed = s.pages.settings.general.nav_drag.as_ref().is_some_and(|st| st.armed);
+    if !armed {
+        if let Some(st) = s.pages.settings.general.nav_drag.as_mut() {
+            st.last_auto_t = now;
+        }
+        return false;
+    }
+    let (cur_y, max_y, view_h, edge_top) = crate::shell::with_ui(|u| {
+        let edge_top = if u.nav_position == "top" { 120.0 } else { 56.0 };
+        (u.sb_offset, u.sb_max, u.sb_view_h, edge_top)
+    });
+    if view_h < edge_top + 80.0 || max_y <= 1.0 {
+        return false;
+    }
+    let edge_bottom = view_h;
+    let (ptr_y, prev_auto_t) = match s.pages.settings.general.nav_drag.as_ref() {
+        Some(st) => (st.ptr_win_y, st.last_auto_t),
+        None => return false,
+    };
+    let speed = rune::DragAutoScroll::new(64.0, 900.0).speed(ptr_y, edge_top, edge_bottom);
+    if let Some(st) = s.pages.settings.general.nav_drag.as_mut() {
+        st.last_auto_t = now;
+    }
+    let has_room = if speed > 0.0 {
+        cur_y < max_y - 0.05
+    } else if speed < 0.0 {
+        cur_y > 0.05
+    } else {
+        false
+    };
+    let mut auto_scrolling = false;
+    let mut next_y = cur_y;
+    if speed != 0.0 && has_room {
+        let dt: f32 = if prev_auto_t > 0.0 {
+            ((now - prev_auto_t) as f32).clamp(0.001, 0.05)
+        } else {
+            1.0 / 60.0
+        };
+        let cand = (cur_y + speed * dt).clamp(0.0, max_y);
+        if (cand - cur_y).abs() > 1e-4 {
+            next_y = cand;
+            auto_scrolling = true;
+        }
+    }
+
+    let mut ds_changed = false;
+    if let Some(st) = s.pages.settings.general.nav_drag.as_mut() {
+        let next_ds = next_y - st.scroll_base;
+        if (next_ds - st.scroll_ds).abs() > 0.01 {
+            st.scroll_ds = next_ds;
+            nav_update_target(st);
+            ds_changed = true;
+        }
+    }
+    if auto_scrolling {
+        tx.scroll_to_instant_f64("app-main-scroll", 0.0, f64::from(next_y));
+        if !ds_changed {
+            if let Some(st) = s.pages.settings.general.nav_drag.as_mut() {
+                st.scroll_ds = next_y - st.scroll_base;
+                nav_update_target(st);
+            }
+        }
+    }
+    if !auto_scrolling && !ds_changed {
+        return false;
+    }
+    tx.animated();
+    if auto_scrolling {
+        tx.wake_after(Duration::ZERO);
+    }
+    true
+}
+
 pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if s.pages.settings.general.nav_settle_offsets.is_some() {
@@ -876,6 +1022,9 @@ pub(crate) fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         } else {
             tx.wake_after(Duration::from_millis(8));
         }
+    }
+    if nav_autoscroll_poll(s, now, tx) {
+        changed = true;
     }
     if !s.pages.settings.general.inited {
         s.pages.settings.general.inited = true;

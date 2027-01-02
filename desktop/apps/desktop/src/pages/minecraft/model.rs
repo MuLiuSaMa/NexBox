@@ -10,6 +10,7 @@ pub struct InstanceSettings {
     pub use_spec: bool,
     pub starred: bool,
     pub isolated: bool,
+    pub isolated_custom: bool,
     pub java_auto: bool,
     pub java_path: String,
     pub memory_mode: String,
@@ -27,7 +28,8 @@ impl Default for InstanceSettings {
         Self {
             use_spec: false,
             starred: false,
-            isolated: false,
+            isolated: true,
+            isolated_custom: true,
             java_auto: true,
             java_path: String::new(),
             memory_mode: "auto".to_string(),
@@ -107,7 +109,7 @@ impl Default for McConfig {
             fullscreen: false,
             custom_title: String::new(),
             custom_info: String::new(),
-            isolated: false,
+            isolated: true,
             process_priority: "normal".to_string(),
             launcher_visibility: "startHidden".to_string(),
             auto_join: false,
@@ -130,7 +132,7 @@ impl Default for McConfig {
             skin_model: "auto".to_string(),
             cape_mode: "none".to_string(),
             cape_path: String::new(),
-            config_version: 1,
+            config_version: 2,
             instance_settings: HashMap::new(),
         }
     }
@@ -368,6 +370,18 @@ pub struct LaunchState {
     pub error: Option<String>,
     pub log_path: String,
     pub log_tail: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CrashReport {
+    pub title: String,
+    pub message: String,
+    pub detail: String,
+    pub log_path: String,
+    pub log_tail: Vec<String>,
+    pub version: String,
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

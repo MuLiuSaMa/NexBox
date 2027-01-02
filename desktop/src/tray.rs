@@ -6,6 +6,12 @@ use std::sync::Mutex;
 static TRAY_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static CLOSE_BEHAVIOR: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::from("ask")));
 static DONT_ASK_AGAIN: AtomicBool = AtomicBool::new(false);
+static MINIMIZE_TO_TRAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 使正在进行中的 minimize_to_tray（最小化后轮询 cloak 阶段）失效：任何主动恢复主窗口的入口都应调用。
+pub fn cancel_minimize_to_tray_pending() {
+    MINIMIZE_TO_TRAY_GEN.fetch_add(1, Ordering::SeqCst);
+}
 
 /// 悬停面板当前是否应显示（光标悬停在托盘图标上时为 true）
 static HOVER_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -61,6 +67,7 @@ fn ensure_main_onscreen(app: &crate::host::AppContext) -> Option<()> {
 
 /// 从托盘打开主窗口的统一入口：恢复任务栏 → 若处于离屏预热则归位到屏幕内 → 显示 → 恢复 → 聚焦。
 pub(crate) fn show_main_window(app: &crate::host::AppContext) {
+    cancel_minimize_to_tray_pending();
     // 开机自启的离屏预热还没证明前端能加载（WebView2 可能压根没起来）：
     // 别去 show 那扇空壳窗口，直接丢弃并走按需重建，等前端握手后再显示。
     if crate::AUTOSTART_PREWARM_PENDING.swap(false, Ordering::SeqCst) {
@@ -397,11 +404,38 @@ pub async fn minimize_to_tray(window: crate::host::HostWindow) -> Result<(), Str
     {
         return Ok(());
     }
-    // 托盘最小化走原生最小化而不是 hide：Rune 的 release_gpu_when_minimized 只对最小化生效，
-    // hide 路径永远不会释放 GPU 设备/交换链。先去掉任务栏按钮，最小化后就不会出现在任务栏。
-    if window.set_skip_taskbar(true).is_err() || window.minimize().is_err() {
-        let _ = window.set_skip_taskbar(false);
-        window.hide().map_err(|e| e.to_string())?;
+    // 不能先 set_skip_taskbar(true) 再 minimize：带 WS_EX_TOOLWINDOW 的窗口 SW_MINIMIZE 不会收进任务栏，
+    // 而会在桌面左下角留下一个最小化原生标题栏残桩（点它又会还原成主窗口），且依赖 Rune apply_diff 是否
+    // 顺带重写 GWL_EXSTYLE 而时好时坏。也不能直接 hide：Rune release_gpu_when_minimized 要求 life.shown()
+    // 为 true，hide 后不会释放 GPU。
+    // 做法：保持任务栏样式正常最小化（IsIconic=true），再用 Rune 原生 set_concealed（DWM cloak）把窗口从屏幕
+    // 和任务栏一起遮住（DWM 不绘制任何部分、无任务栏按钮、鼠标不命中），同时保持 life.shown()==true 与
+    // IsIconic==true，超时释放 GPU 与还原后完整帧揭幕（前端 app.rs 揭幕状态机）照常工作。
+    let gen = MINIMIZE_TO_TRAY_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let _ = window.set_skip_taskbar(false);
+    if window.minimize().is_err() {
+        let _ = window.hide();
+        crate::emit_main_visibility(window.app_handle(), false);
+        return Ok(());
+    }
+
+    let mut minimized = window.is_minimized().unwrap_or(false);
+    for _ in 0..50 {
+        if minimized || MINIMIZE_TO_TRAY_GEN.load(Ordering::SeqCst) != gen {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        minimized = window.is_minimized().unwrap_or(false);
+    }
+    if MINIMIZE_TO_TRAY_GEN.load(Ordering::SeqCst) != gen {
+        return Ok(());
+    }
+
+    if !minimized || !window.set_concealed(true) {
+        if MINIMIZE_TO_TRAY_GEN.load(Ordering::SeqCst) != gen {
+            return Ok(());
+        }
+        let _ = window.hide();
     }
     crate::emit_main_visibility(window.app_handle(), false);
     Ok(())

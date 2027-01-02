@@ -54,14 +54,18 @@ fn random_u64() -> u64 {
     static STATE: AtomicU64 = AtomicU64::new(0);
     let mut cur = STATE.load(AtomicOrdering::Relaxed);
     if cur == 0 {
-        cur = SystemTime::now()
+        let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x9e37_79b9_7f4a_7c15)
+            .unwrap_or(0)
             ^ 0x9e37_79b9_7f4a_7c15;
-        if cur == 0 {
-            cur = 0x9e37_79b9_7f4a_7c15;
-        }
+        let seed = if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed };
+        // 种子必须先 CAS 写回 STATE：只赋给局部 cur 会让内存 STATE 仍是 0，后续 CAS 恒失败退回 cur=0，
+        // xorshift(0)=0 又令 CAS(0,0) 永远成功，导致本函数每次恒返回 0（随机播放只在队列第 0/1 首间来回切）。
+        cur = match STATE.compare_exchange(0, seed, AtomicOrdering::Relaxed, AtomicOrdering::Relaxed) {
+            Ok(_) => seed,
+            Err(actual) => if actual != 0 { actual } else { seed },
+        };
     }
     loop {
         let mut x = cur;
@@ -1686,7 +1690,7 @@ impl MusicState {
             }
         };
         if let Some(song) = self.play_queue.get(next).cloned() {
-            self.play_song_full_inner(ctx, song, None, None, false, false, now);
+            self.play_song_full_inner(ctx, song, None, Some(next), false, false, now);
         }
     }
 

@@ -3620,7 +3620,8 @@ fn modpack_instance_settings(cfg: &McConfig) -> config::InstanceSettings {
     config::InstanceSettings {
         use_spec: true,
         starred: false,
-        isolated: true,
+        isolated: cfg.isolated,
+        isolated_custom: true,
         java_auto: cfg.java_auto,
         java_path: cfg.java_path.clone(),
         memory_mode: cfg.memory_mode.clone(),
@@ -3707,7 +3708,7 @@ pub async fn install_modpack(
     let temp_dir = cache_dir.join(format!("modpack-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&temp_dir).map_err(|e| format!("创建整合包临时目录失败: {e}"))?;
     let pack_path = temp_dir.join(&safe_name);
-    let game_dir = cfg.version_dir(&name).join("game");
+    let game_dir = cfg.version_dir(&name);
     let title = format!("安装整合包 {name}");
     let dl = Downloader::new(Some(app.clone()), data_dir, cfg, None, &title)?;
     dl.configure_stages(&[("modpack", 1.0)]);

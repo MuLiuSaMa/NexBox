@@ -80,6 +80,11 @@ pub struct State {
     pub launch_request: Option<LaunchRequest>,
     pub java_prompt: Option<JavaPrompt>,
     pub java_download_error: Option<String>,
+    pub error_report: Option<CrashReport>,
+    pub error_loading: bool,
+    pub error_output_open: bool,
+    pub error_exporting: bool,
+    pub error_exported: Option<String>,
     pub pending_launch: Option<PendingLaunch>,
     pub log_expanded: bool,
     pub launch_account_menu: bool,
@@ -327,6 +332,11 @@ impl Default for State {
             launch_request: None,
             java_prompt: None,
             java_download_error: None,
+            error_report: None,
+            error_loading: false,
+            error_output_open: false,
+            error_exporting: false,
+            error_exported: None,
             pending_launch: None,
             log_expanded: false,
             launch_account_menu: false,
@@ -702,6 +712,7 @@ pub(crate) fn sync_instance_edits(s: &mut AppState, force: bool) {
             use_spec: false,
             starred: false,
             isolated: mc.config.isolated,
+            isolated_custom: true,
             java_auto: mc.config.java_auto,
             java_path: mc.config.java_path.clone(),
             memory_mode: mc.config.memory_mode.clone(),
@@ -1057,6 +1068,11 @@ pub(crate) fn handle_query(s: &mut AppState, now: f64) -> bool {
                         } else {
                             s.pages.minecraft.settings_dirty = true;
                             s.pages.minecraft.settings_save_at = s.now + 0.05;
+                        }
+                        if s.pages.minecraft.dl_panel == "detail"
+                            && s.pages.minecraft.inst_scan_for.is_empty()
+                        {
+                            download::load_instance_scan(s, true);
                         }
                     }
                 } else if s.pages.minecraft.pending_launch.take().is_some() {
@@ -1467,7 +1483,7 @@ pub(crate) fn build_nav_capsule(s: &AppState, cx: &mut Cx<AppState>) -> El {
         capsule = capsule
             .fill(bg)
             .border(1.0, bd)
-            .backdrop_blur(BackdropBlur::new(s.glass_blur.max(14.0)).saturate(1.25))
+            .backdrop_blur(BackdropBlur::new(s.glass_blur.max(1.0)).saturate(1.25))
             .box_shadow(Shadow {
                 x: 0.0,
                 y: 8.0,
@@ -1587,6 +1603,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(err) = &s.pages.minecraft.java_download_error {
         root = root.child(launch::java_download_error_modal(s, err));
     }
+    if s.pages.minecraft.error_loading || s.pages.minecraft.error_report.is_some() {
+        root = root.child(launch::crash_error_modal(s));
+    }
     root
 }
 
@@ -1680,7 +1699,7 @@ pub(crate) fn ensure_listeners(s: &mut AppState) -> bool {
                         if exit == Some(0) {
                             s.toast("info", m("toast.gameExited"));
                         } else {
-                            s.toast("warning", format!("{}（{}）", m("toast.gameExitedAbnormal"), exit.map(|c| c.to_string()).unwrap_or_else(|| "?".into())));
+                            launch::request_crash_report(s);
                         }
                     } else if cur == "error" {
                         launch::handle_launch_error(s, err.unwrap_or_else(|| m("toast.launchFailed")));

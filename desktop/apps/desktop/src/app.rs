@@ -497,7 +497,14 @@ pub(crate) fn is_main_shown() -> bool {
     MAIN_SHOWN.load(Ordering::SeqCst)
 }
 
+fn sync_main_concealed_flag() -> bool {
+    let c = windows::main_window().is_some_and(|wh| wh.is_concealed());
+    MAIN_CONCEALED.store(c, Ordering::SeqCst);
+    c
+}
+
 fn on_main_visibility(s: &mut AppState, shown: bool, tx: &mut Tx) {
+    let _ = sync_main_concealed_flag();
     let was_shown = MAIN_SHOWN.swap(shown, Ordering::SeqCst);
     nexbox_lib::emit_main_visibility(&s.ctx, shown);
     if !shown {
@@ -552,7 +559,7 @@ fn on_main_visibility(s: &mut AppState, shown: bool, tx: &mut Tx) {
 /// 还原遮蔽状态机，每次轮询推进（最小化期间 Rune 照样跑轮询）。返回 `true` 表示处于揭幕等待期、需要连续重画出帧。
 fn restore_cloak_step(tx: &mut Tx) -> bool {
     if !is_main_shown() {
-        let concealed = MAIN_CONCEALED.load(Ordering::SeqCst);
+        let concealed = sync_main_concealed_flag();
         // Some(true)=最小化中，Some(false)=已显示且未最小化， None=尚无窗口/被隐藏
         let minimized = windows::main_window().and_then(|wh| wh.is_minimized());
         if concealed && minimized == Some(false) {
@@ -594,7 +601,7 @@ fn reveal_wait_step(tx: &mut Tx) -> bool {
     let revealing = MAIN_REVEAL.lock().map(|p| p.is_some()).unwrap_or(false);
     if !revealing {
         // 不在等待期却还遮着（上一次揭幕失败）：重试
-        if MAIN_CONCEALED.load(Ordering::SeqCst) {
+        if sync_main_concealed_flag() {
             reveal_main_window();
         }
         return false;
@@ -619,7 +626,7 @@ fn reveal_main_window() {
     if let Ok(mut progress) = MAIN_REVEAL.lock() {
         *progress = None;
     }
-    if MAIN_CONCEALED.load(Ordering::SeqCst) {
+    if sync_main_concealed_flag() {
         if windows::main_window().is_some_and(|wh| wh.set_concealed(false)) {
             MAIN_CONCEALED.store(false, Ordering::SeqCst);
         } else {

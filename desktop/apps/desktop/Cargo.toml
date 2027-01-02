@@ -1,6 +1,6 @@
 [package]
 name = "nexbox-rune"
-version = "27.2.0"
+version = "27.2.1"
 description = "NexBox pure-Rust Rune frontend (coexists with Tauri during migration)"
 edition = "2021"
 rust-version = "1.99.1"

@@ -268,7 +268,7 @@ pub fn floating_card(inner: El, s: &AppState, radius: f32) -> El {
             .continuous_corners()
             .fill(bg)
             .border(1.0, bd)
-            .backdrop_blur(BackdropBlur::new(s.glass_blur.max(14.0)).saturate(1.25))
+            .backdrop_blur(BackdropBlur::new(s.glass_blur.max(1.0)).saturate(1.25))
             .box_shadow(Shadow {
                 x: 0.0,
                 y: 8.0,
@@ -319,7 +319,7 @@ pub fn modal_glass(inner: El, s: &AppState, radius: f32) -> El {
         });
     if s.glass_on {
         card = card
-            .backdrop_blur(BackdropBlur::new(s.glass_blur.max(20.0)).saturate(1.25))
+            .backdrop_blur(BackdropBlur::new(s.glass_blur.max(1.0)).saturate(1.25))
             .child(crate::glass::glow_border_overlay(radius, crate::glass::glow_ring_color(&pal), 1.2));
     }
     card

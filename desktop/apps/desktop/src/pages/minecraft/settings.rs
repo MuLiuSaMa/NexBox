@@ -13,7 +13,7 @@ use super::shared::*;
 use super::{
     edit_auto_join_server, edit_custom_info, edit_custom_title, edit_game_args, edit_height,
     edit_jvm_args, edit_memory_mb, edit_proxy_host, edit_proxy_port, edit_speed_limit, edit_width,
-    mark_settings_dirty,
+    mark_settings_dirty, save_config,
 };
 
 pub(crate) const RESOLUTION_PRESETS: [(u32, u32); 11] = [
@@ -461,16 +461,44 @@ fn game_section(s: &AppState) -> Vec<El> {
             crate::api::spawn_call("mc.pick_game_dir", "mc_pick_game_dir", json!({}));
         },
     );
-    dir_rows.push(option_row(
+    dir_rows.push(option_row_desc(
         m("settings.versionIsolation"),
+        m("settings.versionIsolationHint"),
         ui::theme_switch_sized(
             "mc-isolated",
             ui::ThemeSwitchSize::Md,
             mc.config.isolated,
             s,
             |s: &mut AppState, on: bool, _tx: &mut Tx| {
+                let old = s.pages.minecraft.config.isolated;
+                if old != on {
+                    let ids: Vec<String> = s
+                        .pages
+                        .minecraft
+                        .installed
+                        .iter()
+                        .map(|v| v.id.clone())
+                        .collect();
+                    let mut def = super::download::default_instance_settings(&s.pages.minecraft);
+                    def.isolated = old;
+                    def.isolated_custom = true;
+                    for id in ids {
+                        let entry = s
+                            .pages
+                            .minecraft
+                            .config
+                            .instance_settings
+                            .entry(id)
+                            .or_insert_with(|| def.clone());
+                        if !entry.isolated_custom {
+                            entry.isolated = old;
+                            entry.isolated_custom = true;
+                        }
+                    }
+                }
                 s.pages.minecraft.config.isolated = on;
                 mark_settings_dirty(s);
+                save_config(s);
             },
         ),
         s,

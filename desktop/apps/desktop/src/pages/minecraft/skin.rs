@@ -83,7 +83,18 @@ pub(crate) fn hover_button(s: &AppState) -> El {
 }
 
 fn open_modal(s: &mut AppState) {
-    let w = &mut s.pages.minecraft.walker;
+    let mc = &mut s.pages.minecraft;
+    let mode = mc.config.skin_mode.trim().to_string();
+    let valid = match mode.as_str() {
+        "account" | "default" | "alex" => true,
+        "local" => !mc.config.skin_path.trim().is_empty(),
+        _ => false,
+    };
+    if !valid {
+        mc.config.skin_mode = "account".to_string();
+        mc.config.skin_model = "auto".to_string();
+    }
+    let w = &mut mc.walker;
     w.skin_modal_open = true;
     w.skin_modal_error = None;
     w.cape_modal_error = None;

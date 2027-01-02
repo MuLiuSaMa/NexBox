@@ -17,7 +17,7 @@ use super::settings::{
 };
 use super::shared::*;
 use super::{
-    edit_inst_game_args, edit_inst_jvm_args, mark_settings_dirty, refresh_state,
+    edit_inst_game_args, edit_inst_jvm_args, mark_settings_dirty, refresh_state, save_config,
     sync_instance_edits,
 };
 
@@ -484,11 +484,12 @@ fn active_instance_id(mc: &super::State) -> String {
     mc.installed.first().map(|v| v.id.clone()).unwrap_or_default()
 }
 
-fn default_instance_settings(mc: &super::State) -> InstanceSettings {
+pub(crate) fn default_instance_settings(mc: &super::State) -> InstanceSettings {
     InstanceSettings {
         use_spec: false,
         starred: false,
         isolated: mc.config.isolated,
+        isolated_custom: true,
         java_auto: mc.config.java_auto,
         java_path: mc.config.java_path.clone(),
         memory_mode: mc.config.memory_mode.clone(),
@@ -503,11 +504,16 @@ fn default_instance_settings(mc: &super::State) -> InstanceSettings {
 }
 
 fn current_instance_settings(mc: &super::State, id: &str) -> InstanceSettings {
-    mc.config
+    let mut inst = mc
+        .config
         .instance_settings
         .get(id)
         .cloned()
-        .unwrap_or_else(|| default_instance_settings(mc))
+        .unwrap_or_else(|| default_instance_settings(mc));
+    if !inst.isolated_custom {
+        inst.isolated = mc.config.isolated;
+    }
+    inst
 }
 
 fn open_instance_detail(s: &mut AppState, id: &str) {
@@ -581,6 +587,21 @@ fn update_instance_setting<F: FnOnce(&mut InstanceSettings)>(s: &mut AppState, i
     mark_settings_dirty(s);
 }
 
+fn set_instance_isolated(s: &mut AppState, id: &str, on: bool) {
+    update_instance_setting(s, id, |e| {
+        e.isolated = on;
+        e.isolated_custom = true;
+    });
+    {
+        let mc = &mut s.pages.minecraft;
+        mc.inst_scan = None;
+        mc.inst_scan_for.clear();
+        mc.inst_scan_loading = false;
+        mc.inst_scan_error = None;
+    }
+    save_config(s);
+}
+
 fn set_instance_use_spec(s: &mut AppState, id: &str, on: bool) {
     super::flush_instance_edits(s);
     let def = default_instance_settings(&s.pages.minecraft);
@@ -624,6 +645,14 @@ fn reset_instance_settings(s: &mut AppState, id: &str) {
     mc.inst_game_args_edit.replace_text(game);
     mc.inst_edits_for = id.to_string();
     mark_settings_dirty(s);
+    {
+        let mc = &mut s.pages.minecraft;
+        mc.inst_scan = None;
+        mc.inst_scan_for.clear();
+        mc.inst_scan_loading = false;
+        mc.inst_scan_error = None;
+    }
+    save_config(s);
 }
 
 fn pcl2_loader_short(kind: &str, ver: &str) -> String {
@@ -2912,24 +2941,24 @@ fn instance_settings_tab(s: &AppState, iv: &InstalledVersion) -> El {
         s,
     ));
 
-    if use_spec {
-        let iso_id = id.clone();
-        let iso_rows = vec![option_row_desc(
-            m("settings.versionIsolation"),
-            m("download.instanceIsolationDesc"),
-            ui::theme_switch_sized(
-                &format!("mc-inst-isolated-{}", id),
-                ui::ThemeSwitchSize::Md,
-                inst.isolated,
-                s,
-                move |s: &mut AppState, on: bool, _tx: &mut Tx| {
-                    update_instance_setting(s, &iso_id, |e| e.isolated = on);
-                },
-            ),
+    let iso_id = id.clone();
+    let iso_rows = vec![option_row_desc(
+        m("settings.versionIsolation"),
+        m("download.instanceIsolationDesc"),
+        ui::theme_switch_sized(
+            &format!("mc-inst-isolated-{}", id),
+            ui::ThemeSwitchSize::Md,
+            inst.isolated,
             s,
-        )];
-        body = body.child(sj_group(m("settings.gameDir"), None, iso_rows, s));
+            move |s: &mut AppState, on: bool, _tx: &mut Tx| {
+                set_instance_isolated(s, &iso_id, on);
+            },
+        ),
+        s,
+    )];
+    body = body.child(sj_group(m("settings.gameDir"), None, iso_rows, s));
 
+    if use_spec {
         let java_auto_id = id.clone();
         let mut java_rows = vec![option_row(
             m("settings.autoSelectJava"),
@@ -5133,7 +5162,7 @@ fn create_modal(s: &AppState) -> Option<El> {
     let scrim = el()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(rgba(0, 0, 0, 0.50))
-        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(6.0)))
+        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(1.0)))
         .transition(rune::Transition::none())
         .inert();
 

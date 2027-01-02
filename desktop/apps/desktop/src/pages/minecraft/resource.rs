@@ -3962,7 +3962,7 @@ fn resource_version_picker_modal(s: &AppState) -> El {
     let scrim = el()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(rgba(0, 0, 0, 0.48))
-        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(6.0)))
+        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(1.0)))
         .transition(rune::Transition::none())
         .inert();
     let name = if mc.res_pick_name.trim().is_empty() {
@@ -4254,7 +4254,7 @@ fn resource_install_confirm_modal(s: &AppState) -> El {
     let scrim = el()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(rgba(0, 0, 0, 0.48))
-        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(6.0)))
+        .backdrop_blur(BackdropBlur::new(s.glass_blur.max(1.0)))
         .transition(rune::Transition::none())
         .inert();
     let mut card = picker_modal_card(col(), s, 640.0)

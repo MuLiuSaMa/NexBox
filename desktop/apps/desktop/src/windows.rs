@@ -288,6 +288,7 @@ impl WindowHandleOps for RuneWindowOps {
 
     fn show(&self) -> HostResult<()> {
         if self.label == "main" {
+            nexbox_lib::tray::cancel_minimize_to_tray_pending();
             if let Some(h) = APP_HANDLE.get() {
                 let _ = self.set_skip_taskbar(false);
                 h.show();
@@ -336,6 +337,7 @@ impl WindowHandleOps for RuneWindowOps {
 
     fn set_focus(&self) -> HostResult<()> {
         if self.label == "main" {
+            nexbox_lib::tray::cancel_minimize_to_tray_pending();
             if let Some(h) = APP_HANDLE.get() {
                 let _ = self.set_skip_taskbar(false);
                 h.focus();
@@ -351,6 +353,7 @@ impl WindowHandleOps for RuneWindowOps {
 
     fn unminimize(&self) -> HostResult<()> {
         if self.label == "main" {
+            nexbox_lib::tray::cancel_minimize_to_tray_pending();
             if let Some(h) = APP_HANDLE.get() {
                 let _ = self.set_skip_taskbar(false);
                 h.open();
@@ -486,6 +489,14 @@ impl WindowHandleOps for RuneWindowOps {
     fn set_always_on_top(&self, on: bool) -> HostResult<()> {
         self.wh.set_always_on_top(on);
         Ok(())
+    }
+
+    fn set_concealed(&self, concealed: bool) -> bool {
+        self.wh.set_concealed(concealed)
+    }
+
+    fn is_concealed(&self) -> bool {
+        self.wh.is_concealed()
     }
 
     fn set_skip_taskbar(&self, skip: bool) -> HostResult<()> {

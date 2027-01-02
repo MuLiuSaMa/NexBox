@@ -101,7 +101,7 @@ fn build_native_manifest(manifest_dir: &std::path::Path) {
         std::fs::write(&manifest_path, xml).expect("write native manifest");
     }
     let icon = manifest_dir.join("icons").join("icon.ico");
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "27.2.0".to_string());
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "27.2.1".to_string());
     let exe_name = std::env::var("NEXBOX_NATIVE_EXE_NAME").unwrap_or_else(|_| "nexbox.exe".to_string());
     let res = rune_update::win_install::resources::Resources::new(&icon, &manifest_path, &exe_name, &version)
         .names("新境盒", "新境盒", "MuLiu");

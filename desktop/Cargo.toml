@@ -1,6 +1,6 @@
 [package]
 name = "nexbox"
-version = "27.2.0"
+version = "27.2.1"
 description = "NexBox - 为现代玩家打造的游戏工具箱"
 authors = ["MuLiu_SaMa"]
 license = "GPL-3.0"
@@ -17,7 +17,7 @@ default-members = ["."]
 
 # 新增的 Rune 子 crate 统一通过 `version.workspace = true` 继承根包版本，不增加手动维护版本号的点。
 [workspace.package]
-version = "27.2.0"
+version = "27.2.1"
 
 # release 使用 opt-level=3 与 Thin LTO + 16 CGU（兼顾运行速度与链接耗时，避免 Fat LTO 占满内存）；
 # panic 保持默认 unwind（Rune recover_panics 依赖 unwind）；dev 仅保留轻量调试信息。
