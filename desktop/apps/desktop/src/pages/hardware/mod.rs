@@ -650,10 +650,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 "ram",
                 t("hardware.ram"),
                 &icons::MemoryStick,
-                &hw.as_ref().map(|h| memory_summary(&h.memory)).unwrap_or_default(),
+                &hw.as_ref().map(|h| memory_summary(h)).unwrap_or_default(),
                 "memory",
                 None,
-                hw.as_ref().map(|h| build_memory_specs(&h.memory)),
+                hw.as_ref().map(|h| build_memory_specs(h)),
                 s,
                 cx,
             ));

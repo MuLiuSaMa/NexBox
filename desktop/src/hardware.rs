@@ -165,11 +165,44 @@ pub struct HardwareInfo {
     pub cpu: CpuInfo,
     pub gpu: Vec<GpuInfo>,
     pub memory: Vec<MemoryInfo>,
+    /// 内存展示总容量（GB）：WMI/SMBIOS 漏报已安装内存条时以系统物理内存兜底，否则为 WMI 合计
+    pub memory_total_gb: f64,
+    /// 内存展示条数：正常情况下为 WMI 上报的有效条数，漏报时按单条平均容量推断
+    pub memory_count: usize,
     pub motherboard: MotherboardInfo,
     pub disk: Vec<DiskDetailInfo>,
     pub sound_card: Vec<SoundCardInfo>,
     pub network_card: Vec<NetworkCardInfo>,
     pub monitor: Vec<MonitorInfo>,
+}
+
+/// 结合 WMI 上报的内存条与系统物理内存总量，得到展示用的总容量与条数。
+///
+/// 部分主板（例如 X99-P3）固件只向 SMBIOS 上报部分已安装内存条：实际 4×8GB 时
+/// `Win32_PhysicalMemory` 只返回 2 条 8GB，但系统物理内存仍为 32GB。若直接按 WMI
+/// 明细求和，总容量会少一半、条数也只有一半。此时用系统物理内存作为总容量，并按
+/// 已上报单条的平均容量推断条数；系统物理内存与 WMI 合计基本一致时保持原有口径。
+pub fn resolve_memory_display(mems: &[MemoryInfo], system_total_gb: f64) -> (f64, usize) {
+    let reported: Vec<&MemoryInfo> = mems.iter().filter(|m| m.capacity_gb > 0.0).collect();
+    let reported_total: f64 = reported.iter().map(|m| m.capacity_gb).sum();
+    let reported_count = reported.len();
+    if reported_total <= 0.0 || !system_total_gb.is_finite() || system_total_gb <= 0.0 {
+        return (reported_total.max(0.0), reported_count);
+    }
+
+    // 系统可用物理内存通常略小于内存条标称总和（硬件保留），只有明显偏低才视为固件漏报。
+    let tolerance = (system_total_gb * 0.10).max(1.0);
+    if system_total_gb - reported_total > tolerance {
+        let avg_module_gb = reported_total / reported_count as f64;
+        let inferred_count = if avg_module_gb > 0.0 {
+            ((system_total_gb / avg_module_gb).round() as usize).max(reported_count)
+        } else {
+            reported_count
+        };
+        (system_total_gb.round(), inferred_count)
+    } else {
+        (reported_total, reported_count)
+    }
 }
 
 
@@ -717,6 +750,8 @@ struct StaticHardwareInfo {
     gpu_static: Vec<GpuStaticInfo>,
     motherboard: MotherboardInfo,
     memory: Vec<MemoryInfo>,
+    memory_total_gb: f64,
+    memory_count: usize,
     disk: Vec<DiskDetailInfo>,
     sound_card: Vec<SoundCardInfo>,
     network_card: Vec<NetworkCardInfo>,
@@ -2218,6 +2253,12 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
         chassis_type: "未知".to_string(),
     });
     let memory = mem_handle.join().unwrap_or_else(|_| Vec::new());
+    let system_total_memory_gb = {
+        let mut sys = System::new();
+        sys.refresh_memory();
+        sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0)
+    };
+    let (memory_total_gb, memory_count) = resolve_memory_display(&memory, system_total_memory_gb);
     let disk = disk_handle.join().unwrap_or_else(|_| Vec::new());
     let sound_card = sound_handle.join().unwrap_or_else(|_| Vec::new());
     let network_card = network_handle.join().unwrap_or_else(|_| Vec::new());
@@ -2243,6 +2284,8 @@ fn get_static_hardware_info() -> Result<StaticHardwareInfo, HardwareError> {
         gpu_static,
         motherboard,
         memory,
+        memory_total_gb,
+        memory_count,
         disk,
         sound_card,
         network_card,
@@ -2324,6 +2367,8 @@ pub fn get_hardware_info() -> Result<HardwareInfo, HardwareError> {
         gpu,
         motherboard: static_info.motherboard,
         memory: static_info.memory,
+        memory_total_gb: static_info.memory_total_gb,
+        memory_count: static_info.memory_count,
         disk: static_info.disk,
         sound_card: static_info.sound_card,
         network_card: static_info.network_card,
@@ -3098,10 +3143,53 @@ pub fn cleanup_hardware_cache() {
 mod tests {
     use super::{
         apply_sysinfo_cpu_counts, clean_smbios_text, merge_wmi_fields, normalize_gpu_name,
-        GpuInfo, GpuStaticInfo, GpuVendor, disk_is_ssd_from_storage,
-        physical_disk_media_from_row, physical_disk_media_type_is_ssd, resolve_disk_media,
-        PhysicalDiskMedia,
+        resolve_memory_display, GpuInfo, GpuStaticInfo, GpuVendor, MemoryInfo,
+        disk_is_ssd_from_storage, physical_disk_media_from_row,
+        physical_disk_media_type_is_ssd, resolve_disk_media, PhysicalDiskMedia,
     };
+
+    fn mem_module(capacity_gb: f64) -> MemoryInfo {
+        MemoryInfo {
+            manufacturer: "Samsung".to_string(),
+            part_number: "M393B1K70BH1-CH9".to_string(),
+            capacity_gb,
+            speed_mhz: 1333,
+            bank_label: "NODE 1".to_string(),
+            form_factor: "DIMM".to_string(),
+            memory_type: "DDR3".to_string(),
+            configured_clock_speed: Some(1333),
+            configured_voltage: None,
+            data_width: Some(64),
+            total_width: Some(72),
+            serial_number: "00000000".to_string(),
+            type_detail: "0".to_string(),
+        }
+    }
+
+    #[test]
+    fn memory_display_keeps_wmi_totals_when_consistent_with_system_memory() {
+        let mems = vec![mem_module(8.0), mem_module(8.0)];
+        // 正常机器：系统可用物理内存略低于标称容量（硬件保留），不应误判为漏报
+        assert_eq!(resolve_memory_display(&mems, 15.9), (16.0, 2));
+        let four = vec![mem_module(8.0), mem_module(8.0), mem_module(8.0), mem_module(8.0)];
+        assert_eq!(resolve_memory_display(&four, 31.9), (32.0, 4));
+    }
+
+    #[test]
+    fn memory_display_recovers_when_firmware_reports_only_half_the_modules() {
+        // X99-P3 实测：4×8GB 只被 SMBIOS 上报为 2×8GB，系统物理内存仍为 31.9GB
+        let mems = vec![mem_module(8.0), mem_module(8.0)];
+        assert_eq!(resolve_memory_display(&mems, 31.91), (32.0, 4));
+    }
+
+    #[test]
+    fn memory_display_handles_empty_and_zero_capacity_rows() {
+        assert_eq!(resolve_memory_display(&[], 31.91), (0.0, 0));
+        let mems = vec![mem_module(8.0), mem_module(0.0), mem_module(8.0)];
+        assert_eq!(resolve_memory_display(&mems, 31.91), (32.0, 4));
+        let normal = vec![mem_module(8.0), mem_module(8.0)];
+        assert_eq!(resolve_memory_display(&normal, 0.0), (16.0, 2));
+    }
 
     #[test]
     fn sysinfo_cpu_counts_override_vm_wmi_values() {
