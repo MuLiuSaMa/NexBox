@@ -85,6 +85,37 @@ pub(crate) static MAIN_SHOWN: AtomicBool = AtomicBool::new(true);
 /// 从隐藏/最小化恢复后强制一次整树重建重绘（GPU 设备重建后确保壁纸/合成器重新上传）。
 static MAIN_RESTORED_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// 最小化持续超过这个时长，Rune 释放主窗口的 GPU 设备/交换链（还原时重建）。
+const GPU_RELEASE_WHEN_MINIMIZED: Duration = Duration::from_secs(15);
+/// 最小化满这个时长就遮住窗口。比 Rune 的释放时限提前一点：Rune 在时限后的第一次事件循环唤醒时释放，
+/// 提前量保证窗口一定先被遮住，不会出现"GPU 已释放、窗口还没遮"的空档。
+/// 必须小于 `GPU_RELEASE_WHEN_MINIMIZED`。
+const CONCEAL_AFTER_MINIMIZED: Duration = Duration::from_millis(14_750);
+/// 还原后揭幕前至少完整上屏的帧数、距还原至少等待的时间、兜底最长遮蔽时间。
+const RESTORE_REVEAL_MIN_DRAWN: u32 = 3;
+const RESTORE_REVEAL_MIN_ELAPSED: Duration = Duration::from_millis(48);
+const RESTORE_REVEAL_MAX_WAIT: Duration = Duration::from_millis(600);
+
+// ===== 最小化 → 还原：遮蔽到完整帧再揭幕 =====
+// Rune 在最小化持续满 `GPU_RELEASE_WHEN_MINIMIZED` 后释放 GPU 设备，还原时重建。重建后的第一帧里，
+// 超过 512px 的图（壁纸）还在离线 worker 上传，Rune 直接跳过不画，于是露出一帧根节点底色——
+// 这就是"最小化久了再打开背景黑一下"。Rune 没有让这一帧等上传的开关，但它的揭幕逻辑会尊重应用层的
+// `WindowHandle::set_concealed`（DWM cloak）：只要窗口在还原前已被遮住，那一帧就不会被显示。
+// 所以：最小化满时限、窗口本来就看不见时把它遮住；还原后连续若干帧完整上屏再揭开。
+// 画面内容与平时完全一致，也不会出现低分辨率替身。
+
+/// 主窗口当前是否被我们遮住（`WindowHandle::set_concealed`）。
+static MAIN_CONCEALED: AtomicBool = AtomicBool::new(false);
+/// 最近一次变为不可见（最小化）的时刻。
+static MAIN_HIDDEN_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// 还原后等待揭幕的进度；`None` 表示不在等待期。
+struct RevealProgress {
+    drawn: u32,
+    since: std::time::Instant,
+}
+static MAIN_REVEAL: std::sync::Mutex<Option<RevealProgress>> = std::sync::Mutex::new(None);
+
 fn main_init() -> AppState {
     let mut s = AppState::new(api::ctx());
     if let Ok(r) = std::env::var("NEXBOX_INITIAL_ROUTE") {
@@ -182,6 +213,14 @@ pub fn run() {
         .on_frame_encoded(|e: &rune::FrameEncoded| {
             crate::frame_trace::on_frame_encoded(e);
             crate::shell::splash::note_frame_encoded(e);
+            // 还原后的揭幕等待期：数主窗口完整上屏的帧
+            if e.outcome() == rune::FrameOutcome::Drawn && e.window().is_none_or(|w| w == "main") {
+                if let Ok(mut progress) = MAIN_REVEAL.lock() {
+                    if let Some(p) = progress.as_mut() {
+                        p.drawn = p.drawn.saturating_add(1);
+                    }
+                }
+            }
         })
         .keep_running()
         // 参考 OpenCode 的 Rune 内存回收模型：把 Rune 的 rest / 持续活动 30s 软清理 / 系统低内存回调接到真实堆回收上。
@@ -189,10 +228,10 @@ pub fn run() {
         .on_rest(app_on_rest)
         .on_active_trim(app_on_active_trim)
         .on_memory_warning(app_on_memory_warning)
-        // 最小化持续 2s 后释放 GPU 设备/交换链/图层池/上传缓冲（节点树与状态保留，恢复时重建，LensCompositor 按 DeviceKey 自愈）。
-        // 最小化 15s 后才释放 GPU 设备/交换链/图层池/上传缓冲（节点树与状态保留，恢复时重建会闪一帧）；
-        // 短时间最小化恢复不重建设备，避免恢复闪屏；长时间最小化仍能回收 GPU 显存。
-        .release_gpu_when_minimized(Duration::from_secs(15))
+        // 最小化持续超过 `GPU_RELEASE_WHEN_MINIMIZED` 才释放 GPU 设备/交换链/图层池/上传缓冲（节点树与状态保留，
+        // 恢复时重建，LensCompositor 按 DeviceKey 自愈）；短时间最小化恢复不重建设备。
+        // 长时间最小化还原时第一帧壁纸缺位，由 `restore_cloak_step` 遮蔽到完整帧再揭幕。
+        .release_gpu_when_minimized(GPU_RELEASE_WHEN_MINIMIZED)
         .recover_panics(true)
         .on_panic(|_s: &mut AppState, report: &rune::PanicReport, _tx: &mut Tx| {
             log::error!("[Rune Panic] {}", report.details());
@@ -201,10 +240,22 @@ pub fn run() {
         .on_close_request(on_main_close_request)
         .on_quit(|s: &mut AppState, _tx: &mut Tx| {
             log::info!("[lifecycle] App on_quit fired");
+            // 先撤掉单实例的"我在运行"信号：退出途中再启动的进程要成为新实例，不能被转交给一个将死的进程
+            #[cfg(windows)]
+            crate::bootstrap::remove_single_instance_window();
             crate::tray_menu::close_popup();
             crate::tray::shutdown();
             log::logger().flush();
             cleanup_backend_once(&s.ctx);
+            // 释放单实例通道：更新/重启后的下一个进程不必等本进程完全退出就能占位
+            rune::release_instance();
+        })
+        // 再次启动被单实例通道转交到这里（bootstrap::run_entry 的 rune::single_instance）：
+        // 把主窗口显示到前台，走托盘点击同一条路径，覆盖 最小化 / 隐藏到托盘 / 节约内存已销毁 三种状态。
+        // 不用 Rune 的默认 reopen——它只会还原最小化或被 Rune 隐藏的窗口，不管已销毁的主窗口。
+        .on_reopen(|s: &mut AppState, _has_visible_windows: bool, _tx: &mut Tx| {
+            crate::tray::show_main_from_tray(&s.ctx);
+            true
         })
         // 首帧呈现后标记 splash 已上过屏（同 OpenCode：重活在首帧后/后台线程推进，不在 on_created 阻塞首帧）。
         .on_ready(move |_wh: &rune::WindowHandle| {
@@ -242,8 +293,13 @@ pub fn run() {
         // 也不在 UI 线程同步跑后端重初始化。
         nexbox_lib::host::install_ui_runtime_guard();
         windows::register_created_window("main", wh, &ctx_for_created);
+        // 遮蔽/揭幕状态属于上一个窗口实例，重新创建后作废
+        reset_restore_cloak();
         // 会话监控窗口必须归属有消息循环的 UI 线程（接收 WM_QUERYENDSESSION / WM_ENDSESSION），本身创建极快。
         nexbox_lib::display_filter::init_session_watch();
+        // 单实例消息窗口同理（接收没提权的第二次启动发来的"显示主窗口"）。
+        #[cfg(windows)]
+        crate::bootstrap::install_single_instance_window();
         if is_autostart {
             nexbox_lib::emit_main_visibility(&ctx_for_created, false);
         }
@@ -445,6 +501,21 @@ fn on_main_visibility(s: &mut AppState, shown: bool, tx: &mut Tx) {
     let was_shown = MAIN_SHOWN.swap(shown, Ordering::SeqCst);
     nexbox_lib::emit_main_visibility(&s.ctx, shown);
     if !shown {
+        // 记下最小化时刻：满 GPU 释放时限后由 `restore_cloak_step` 把还看不见的窗口遮住。
+        if let Ok(mut since) = MAIN_HIDDEN_SINCE.lock() {
+            if since.is_none() {
+                *since = Some(std::time::Instant::now());
+            }
+        }
+        let was_revealing = MAIN_REVEAL.lock().map(|mut p| p.take().is_some()).unwrap_or(false);
+        // 被遮住的窗口此刻并不处于最小化（被整个盖住或被隐藏到托盘）：没人看得见不完整帧，不必再遮
+        let concealed_but_not_minimized = MAIN_CONCEALED.load(Ordering::SeqCst)
+            && !windows::main_window().is_some_and(|wh| wh.is_minimized() == Some(true));
+        if was_revealing || concealed_but_not_minimized {
+            // 还原后等揭幕的途中又被最小化/盖住：同样此刻没人看得见不完整帧，直接揭开并复位。
+            reveal_main_window();
+        }
+        tx.wake_after(CONCEAL_AFTER_MINIMIZED + Duration::from_millis(250));
         // 隐藏/最小化：不再丢弃壁纸/透镜底图/图片缓存（恢复时重新解码路径可能拿到失效句柄导致黑屏，
         // 清图标缓存还会让恢复瞬间图标闪空）；由 EmptyWorkingSet 把这些页压出工作集即可，
         // 任务管理器专用工作集照样能降到几十 MB，恢复时无需重解码、即时显示。
@@ -463,8 +534,108 @@ fn on_main_visibility(s: &mut AppState, shown: bool, tx: &mut Tx) {
             });
     } else if !was_shown {
         // 重新可见：立刻补一帧并强制一次重建重绘，避免隐藏期间被跳过的 MR/动画状态在下次定时器才补上。
+        if let Ok(mut since) = MAIN_HIDDEN_SINCE.lock() {
+            *since = None;
+        }
+        if MAIN_CONCEALED.load(Ordering::SeqCst) {
+            // 从遮蔽状态还原：GPU 设备正在重建，第一帧里壁纸还在离线上传、画不出来。
+            // 保持遮蔽，等连续几帧完整上屏再揭开（`restore_cloak_step` / `on_frame_encoded` 推进）。
+            if let Ok(mut progress) = MAIN_REVEAL.lock() {
+                *progress = Some(RevealProgress { drawn: 0, since: std::time::Instant::now() });
+            }
+        }
         MAIN_RESTORED_PENDING.store(true, Ordering::SeqCst);
         tx.wake_after(Duration::ZERO);
+    }
+}
+
+/// 还原遮蔽状态机，每次轮询推进（最小化期间 Rune 照样跑轮询）。返回 `true` 表示处于揭幕等待期、需要连续重画出帧。
+fn restore_cloak_step(tx: &mut Tx) -> bool {
+    if !is_main_shown() {
+        let concealed = MAIN_CONCEALED.load(Ordering::SeqCst);
+        // Some(true)=最小化中，Some(false)=已显示且未最小化， None=尚无窗口/被隐藏
+        let minimized = windows::main_window().and_then(|wh| wh.is_minimized());
+        if concealed && minimized == Some(false) {
+            // 窗口已不再最小化但可见性回调还没来：按还原处理进入揭幕等待（有兜底时限，不会一直被遮着）。
+            begin_reveal_wait();
+        } else if !concealed && minimized == Some(true) {
+            // 最小化满 `CONCEAL_AFTER_MINIMIZED`：窗口此刻本来就看不见，把它遮住，等还原后完整帧就绪再揭开。
+            // 只对真正最小化的窗口做（被别的窗口整个盖住时 Rune 不释放 GPU，也就不遮）。
+            let elapsed = MAIN_HIDDEN_SINCE.lock().ok().and_then(|since| *since).map(|t| t.elapsed());
+            if let Some(elapsed) = elapsed {
+                if elapsed >= CONCEAL_AFTER_MINIMIZED {
+                    if windows::main_window().is_some_and(|wh| wh.set_concealed(true)) {
+                        MAIN_CONCEALED.store(true, Ordering::SeqCst);
+                        log::info!("[RestoreCloak] 最小化 {elapsed:?}，遮蔽主窗口直到还原后完整帧就绪");
+                    }
+                } else {
+                    // 还没到时限：到点再来看
+                    tx.wake_after(CONCEAL_AFTER_MINIMIZED - elapsed + Duration::from_millis(100));
+                }
+            }
+            return false;
+        } else {
+            return false;
+        }
+    }
+    reveal_wait_step(tx)
+}
+
+/// 进入揭幕等待期（已在等待中则不打断计时）。
+fn begin_reveal_wait() {
+    let mut progress = MAIN_REVEAL.lock().unwrap_or_else(|e| e.into_inner());
+    if progress.is_none() {
+        *progress = Some(RevealProgress { drawn: 0, since: std::time::Instant::now() });
+    }
+}
+
+/// 揭幕等待期：连续出帧，等主窗口完整上屏够多帧再揭开。返回 `true` 表示仍在等待、需要重画。
+fn reveal_wait_step(tx: &mut Tx) -> bool {
+    let revealing = MAIN_REVEAL.lock().map(|p| p.is_some()).unwrap_or(false);
+    if !revealing {
+        // 不在等待期却还遮着（上一次揭幕失败）：重试
+        if MAIN_CONCEALED.load(Ordering::SeqCst) {
+            reveal_main_window();
+        }
+        return false;
+    }
+    let mut progress = MAIN_REVEAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = progress.as_mut() else { return false };
+    tx.wake_after(Duration::from_millis(16));
+    let waited = p.since.elapsed();
+    let drawn = p.drawn;
+    let settled = drawn >= RESTORE_REVEAL_MIN_DRAWN && waited >= RESTORE_REVEAL_MIN_ELAPSED;
+    if settled || waited >= RESTORE_REVEAL_MAX_WAIT {
+        *progress = None;
+        drop(progress);
+        reveal_main_window();
+        log::info!("[RestoreCloak] 还原后揭幕：完整上屏 {drawn} 帧，等待 {waited:?}");
+    }
+    true
+}
+
+/// 揭开被 `restore_cloak_step` 遮住的主窗口（没遮着时只清等待状态）。
+fn reveal_main_window() {
+    if let Ok(mut progress) = MAIN_REVEAL.lock() {
+        *progress = None;
+    }
+    if MAIN_CONCEALED.load(Ordering::SeqCst) {
+        if windows::main_window().is_some_and(|wh| wh.set_concealed(false)) {
+            MAIN_CONCEALED.store(false, Ordering::SeqCst);
+        } else {
+            log::warn!("[RestoreCloak] 揭幕失败，稍后重试");
+        }
+    }
+}
+
+/// 主窗口（重新）创建时调用：遮蔽/揭幕状态随旧窗口实例作废。
+fn reset_restore_cloak() {
+    MAIN_CONCEALED.store(false, Ordering::SeqCst);
+    if let Ok(mut progress) = MAIN_REVEAL.lock() {
+        *progress = None;
+    }
+    if let Ok(mut since) = MAIN_HIDDEN_SINCE.lock() {
+        *since = None;
     }
 }
 
@@ -547,6 +718,16 @@ fn app_poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if MAIN_RESTORED_PENDING.swap(false, Ordering::SeqCst) {
         // 恢复可见：强制重建一次（壁纸/合成器纹理在 GPU 设备重建后重新上传），杜绝恢复后黑屏。
+        changed = true;
+    }
+    // 没提权的第二次启动通过单实例消息窗口请求显示主窗口：在这里处理（见 bootstrap::single_instance_proc）
+    #[cfg(windows)]
+    if crate::bootstrap::SHOW_MAIN_REQUESTED.swap(false, Ordering::SeqCst) {
+        crate::tray::show_main_from_tray(&s.ctx);
+        changed = true;
+    }
+    // 揭幕等待期要连续出帧；失败重试也在这里
+    if restore_cloak_step(tx) {
         changed = true;
     }
     {
@@ -1114,6 +1295,10 @@ pub fn cleanup_backend_once(ctx: &AppContext) {
     let ctx = ctx.clone();
     CLEANUP_ONCE.call_once(move || {
         log::info!("[nexbox-rune] running exit cleanup");
+        // 先同步结束所有会占用系统网络状态的模块（游戏联机 / MC 联机共用的 EasyTier 会话与广播、
+        // 网卡聚合的 TUN / 代理 / 系统代理接管），避免后续清理阻塞时它们还在系统里残留。
+        nexbox_lib::game_tunnel::session::cleanup();
+        nexbox_lib::nic_aggregation::shutdown();
         nexbox_lib::utils::lyrics_btn::cleanup();
         nexbox_lib::main_window::save_current_position(&ctx);
         nexbox_lib::sensor::stop_sensor_process(&ctx);
@@ -1140,8 +1325,6 @@ pub fn cleanup_backend_once(ctx: &AppContext) {
         nexbox_lib::hardware_report::stop_recording();
         nexbox_lib::remote_access::shutdown();
         nexbox_lib::mcp_server::shutdown();
-        nexbox_lib::game_tunnel::session::cleanup();
-        nexbox_lib::nic_aggregation::shutdown();
         nexbox_lib::website_acceleration::shutdown();
     });
 }

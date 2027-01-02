@@ -52,7 +52,7 @@ NexBox 是基于纯 Rust 原生 GUI 框架 **Rune** 的 Windows 桌面应用，�
 ### 3.1 表现层（`desktop/apps/desktop/src/` 与 `desktop/crates/nexbox-rune-base/`）
 
 - `desktop/apps/desktop/`（包名 `nexbox-rune`）：
-  - `pages/`：65 个业务页面模块，`pages/mod.rs` 统一按路由路径分发 `view`（渲染）与 `poll`（帧轮询）。
+  - `pages/`：67 个业务页面模块，`pages/mod.rs` 统一按路由路径分发 `view`（渲染）与 `poll`（帧轮询）。
   - `shell/`：主布局、侧栏、标题栏、全局搜索、灵动岛与灵动岛桥接、模态弹窗、Splash 启动层、更新弹窗。
   - `views/`：独立窗口视图（桌面歌词、竖排歌词、心境、传感器监控等）。
   - `comp/`、`ui/`、`widgets/`：业务组件、基础控件（开关、滑块、颜色选择器等）与跨页通用组件。
@@ -98,6 +98,7 @@ NexBox 是基于纯 Rust 原生 GUI 框架 **Rune** 的 Windows 桌面应用，�
 | 系统优化 | `optimization.rs`、`startup_manager.rs`、`service_manager.rs`、`power_settings.rs`、`network_optimize.rs`、`disk_optimize.rs`、`runtime_repair.rs`、`vtx_virtualization.rs`、`shader_cache.rs`、`pso_cache.rs`、`mouse_poll.rs` |
 | 显示与叠加 | `display_filter.rs`、`display_cache.rs`、`crosshair.rs`、`overlay_panel.rs`、`vertical_overlay.rs`、`island_window.rs`、`game_filter.rs` |
 | 游戏与社区 | `delta_force.rs`、`df_stats.rs`、`game_launcher.rs`、`steam.rs`、`anticheat.rs`、`cpu_scheduler.rs`、`game_process_optimize.rs`、`game_tunnel/` |
+| MC 启动器 | `minecraft/`（`config.rs` 配置与账号存储、`auth.rs` Microsoft OAuth / Xbox / Minecraft 认证、`meta.rs` 版本元数据与规则、`download.rs` 并发下载与镜像、`install.rs` 原版与加载器安装、`launch.rs` 启动参数与进程跟踪、`java.rs` Java 检测、`servers.rs` SLP 服务器查询） |
 | 音乐与音频 | `music.rs`、`music_api/`、`music_player/`、`audio_engine.rs`、`audio_eq.rs`、`spectrum.rs`、`smtc.rs`、`netease_lyrics.rs`、`external_player.rs` |
 | 存储与下载 | `storage_scan/`、`storage_clean.rs`、`downloader.rs`、`download_accelerator.rs`（配合 `crates/nx-dl-engine`） |
 | 应用基础 | `main_window.rs`、`tray.rs`、`hotkey.rs`、`auto_start.rs`、`context_menu.rs`、`feature_flags.rs`、`announcement.rs` |
@@ -180,6 +181,18 @@ Rune 页面 → api::call("music_*") → cmd_bridge → music_api / music_player
 - 窗口属性：按需设置透明、无边框、置顶、鼠标穿透、跳过任务栏（`WindowOptions` 与 Win32 扩展样式）。
 - 显隐控制：全局热键（`native_hotkey`）、托盘菜单或主界面开关触发，Rust/Rune 窗口管理代码负责创建、定位与层级。
 - 数据更新：后端通过 `AppContext` 事件总线推送指标，帧循环 drain 后写入共享状态，跨窗口自动同步。
+
+### 4.5 MC 启动器
+
+```
+Rune 页面 pages/minecraft（启动 / 下载 / 联机 / 设置）
+  → api::spawn_call("mc_*") → cmd_bridge → minecraft/*
+  → 配置与账号写入 <data_dir>/minecraft/（config.json / accounts.json / servers.json）
+  → 进度与状态经 AppContext 事件 mc-download / mc-auth / mc-launch / mc-accounts 回推 UI
+  → 房间联机复用 game_tunnel_* 命令与 game-tunnel-state 事件（EasyTier 虚拟网络）
+```
+
+正版登录使用系统浏览器 OAuth2 授权码 + PKCE（loopback 回调）或设备代码流，随后依次调用 Xbox Live、XSTS、Minecraft Services 并校验游戏拥有状态；下载器按 SHA1 校验文件并在官方源失败时回退 BMCLAPI 镜像；启动器解析版本 JSON（含 `inheritsFrom` 合并）、解压 natives、拼接 JVM/游戏参数并拉起 Java 进程。详见 `docs/minecraft-launcher.md`。
 
 ## 5. 目录结构
 

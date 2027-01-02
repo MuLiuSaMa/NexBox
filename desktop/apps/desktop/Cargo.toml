@@ -1,6 +1,6 @@
 [package]
 name = "nexbox-rune"
-version = "27.1.0"
+version = "27.2.0"
 description = "NexBox pure-Rust Rune frontend (coexists with Tauri during migration)"
 edition = "2021"
 rust-version = "1.99.1"
@@ -23,6 +23,7 @@ store-build = ["nexbox_lib/store-build"]
 
 [dependencies]
 nexbox-rune-base = { path = "../../crates/nexbox-rune-base" }
+nx-walker = { path = "../../crates/nx-walker" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
     "text-full",
     "css-grid",

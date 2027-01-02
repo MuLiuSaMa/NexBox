@@ -371,25 +371,180 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 提权启动卸载程序（runas 触发 UAC，与主流卸载工具行为一致）
-fn launch_elevated(prog: &str, args: &str) -> Result<(), String> {
+/// 按命令行解析规则（CommandLineToArgvW / Rust `args`）给参数加引号并转义内部反斜杠与引号
+fn quote_arg(arg: &str, out: &mut String) {
+    let needs_quotes = arg.is_empty() || arg.ends_with('\\') || arg.chars().any(|c| c == ' ' || c == '\t' || c == '"');
+    if !needs_quotes {
+        out.push_str(arg);
+        return;
+    }
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        backslashes = 0;
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+}
+
+/// 卸载命令归一化（仅用于比较）：忽略大小写与空白差异，只取第一行
+fn normalize_cmd(cmd: &str) -> String {
+    cmd.lines().next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// 在 HKLM（仅管理员可写）的 Uninstall 键中查找与 `raw` 一致的卸载命令，返回该条目的 InstallLocation。
+/// 只有 HKLM 背书的卸载命令才允许提权执行：HKCU 下的条目任何普通权限进程都能写，
+/// 而主进程已是管理员身份，`runas` 不会再弹 UAC——照做就等于把"以管理员身份运行任意程序"交给了低权限进程。
+fn hklm_vouched_install_location(raw: &str) -> Option<String> {
+    let want = normalize_cmd(raw);
+    if want.is_empty() {
+        return None;
+    }
+    let lm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    for sub in [UNINSTALL_KEY, UNINSTALL_KEY_32] {
+        let Ok(parent) = lm.open_subkey_with_flags(sub, KEY_READ) else {
+            continue;
+        };
+        for entry in parent.enum_keys().flatten() {
+            let Ok(key) = parent.open_subkey_with_flags(entry, KEY_READ) else {
+                continue;
+            };
+            let matched = ["UninstallString", "QuietUninstallString"]
+                .iter()
+                .filter_map(|name| read_str(&key, name))
+                .any(|cmd| normalize_cmd(&cmd) == want);
+            if matched {
+                return read_str(&key, "InstallLocation");
+            }
+        }
+    }
+    None
+}
+
+fn token_is_elevated(token: windows::Win32::Foundation::HANDLE) -> bool {
+    use std::mem::size_of;
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION};
+
+    let mut elev = TOKEN_ELEVATION::default();
+    let mut ret_len = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elev as *mut _ as *mut core::ffi::c_void),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok()
+    };
+    ok && elev.TokenIsElevated != 0
+}
+
+fn is_elevated() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::TOKEN_QUERY;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = windows::Win32::Foundation::HANDLE::default();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let elevated = token_is_elevated(token);
+    unsafe {
+        let _ = CloseHandle(token);
+    }
+    elevated
+}
+
+/// 取桌面 Shell（explorer.exe）的主令牌副本，用于从提权进程里以普通桌面权限启动程序。
+/// Shell 自身以管理员身份运行（极少数用户会这么配）时返回 None：拿到的仍是提权令牌，不能用于降权。
+fn desktop_shell_token() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+
+    unsafe {
+        let hwnd = GetShellWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let Ok(shell_process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return None;
+        };
+        let mut shell_token = HANDLE::default();
+        let opened = OpenProcessToken(shell_process, TOKEN_DUPLICATE, &mut shell_token).is_ok();
+        let _ = CloseHandle(shell_process);
+        if !opened {
+            return None;
+        }
+        let mut primary = HANDLE::default();
+        let duplicated = DuplicateTokenEx(
+            shell_token,
+            TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        )
+        .is_ok();
+        let _ = CloseHandle(shell_token);
+        if !duplicated || token_is_elevated(primary) {
+            if duplicated {
+                let _ = CloseHandle(primary);
+            }
+            return None;
+        }
+        Some(primary)
+    }
+}
+
+/// `ShellExecuteW` 启动卸载程序。`runas` 触发 UAC（与主流卸载工具行为一致）；
+/// 默认动词则按调用进程自身的权限启动，卸载程序 manifest 要求管理员时由系统弹 UAC。
+fn shell_execute(verb: Option<&str>, prog: &str, args: &str) -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    unsafe {
-        let operation = to_wide("runas");
-        let file = to_wide(prog);
-        let params = to_wide(args);
-        let dir = to_wide("");
+    let verb_w = verb.map(to_wide);
+    let file = to_wide(prog);
+    let params = to_wide(args);
 
+    unsafe {
         let result = ShellExecuteW(
             HWND::default(),
-            PCWSTR(operation.as_ptr()),
+            verb_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
             PCWSTR(file.as_ptr()),
             PCWSTR(params.as_ptr()),
-            PCWSTR(dir.as_ptr()),
+            PCWSTR::null(),
             SW_SHOWNORMAL,
         );
         let code = result.0 as isize;
@@ -400,7 +555,74 @@ fn launch_elevated(prog: &str, args: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 卸载应用：以提权方式调用系统卸载器（quiet=true 时优先静默卸载串）
+/// 提权启动卸载程序
+fn launch_elevated(prog: &str, args: &str) -> Result<(), String> {
+    shell_execute(Some("runas"), prog, args)
+}
+
+/// 以普通桌面权限启动卸载程序（主进程本身未提权时直接 ShellExecute 即可）
+fn launch_unelevated(prog: &str, args: &str) -> Result<(), String> {
+    shell_execute(None, prog, args)
+}
+
+/// 从提权的主进程里以桌面普通权限启动卸载程序：
+/// 用 explorer 的令牌拉起 `<自身 exe> --shell-launch <prog> <args>`（见 thin exe / bootstrap 的蹦床分支），
+/// 由那个普通权限进程去 ShellExecute 卸载程序——是否需要 UAC 由卸载程序自己的 manifest 决定，
+/// 等价于用户在资源管理器里双击它，主进程不会把自己的管理员权限转交给普通权限进程可写的注册表项。
+fn launch_as_desktop_user(prog: &str, args: &str) -> Result<(), String> {
+    use std::mem::size_of;
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        CreateProcessWithTokenW, CREATE_NO_WINDOW, LOGON_WITH_PROFILE, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位自身程序路径：{e}"))?;
+    let exe = exe.to_string_lossy().into_owned();
+    let mut cmdline = String::new();
+    quote_arg(&exe, &mut cmdline);
+    cmdline.push_str(" --shell-launch ");
+    quote_arg(prog, &mut cmdline);
+    cmdline.push(' ');
+    quote_arg(args, &mut cmdline);
+
+    let exe_w = to_wide(&exe);
+    let mut cmdline_w = to_wide(&cmdline);
+    let token = desktop_shell_token().ok_or_else(|| {
+        "无法获取桌面普通权限令牌。出于安全限制，不会以管理员身份启动用户级安装记录的卸载程序；请改用 Windows「设置 › 应用」卸载"
+            .to_string()
+    })?;
+
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    let launched = unsafe {
+        CreateProcessWithTokenW(
+            token,
+            LOGON_WITH_PROFILE,
+            PCWSTR(exe_w.as_ptr()),
+            PWSTR(cmdline_w.as_mut_ptr()),
+            CREATE_NO_WINDOW,
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    unsafe {
+        let _ = CloseHandle(token);
+    }
+    launched.map_err(|e| format!("以普通权限启动卸载程序失败：{e}"))?;
+    unsafe {
+        let _ = CloseHandle(pi.hProcess);
+        let _ = CloseHandle(pi.hThread);
+    }
+    Ok(())
+}
+
+/// 卸载应用：HKLM 登记的卸载程序以提权方式调用；用户级（HKCU）条目以普通桌面权限启动，由卸载器 manifest 决定是否弹 UAC
 pub async fn uninstall_app(app: InstalledApp, quiet: bool) -> Result<(), String> {
     // 优先 QuietUninstallString，其次 UninstallString；quiet 标志侧重前者
     let chosen = if quiet {
@@ -419,19 +641,26 @@ pub async fn uninstall_app(app: InstalledApp, quiet: bool) -> Result<(), String>
     if expanded.is_empty() {
         return Err("该应用未提供卸载程序".to_string());
     }
+    // 传入的 app 字段来自调用方（UI / MCP 客户端），registry_source 不可信：
+    // 以 HKLM 里是否真有这条卸载命令为准决定能否提权执行
+    let trusted = hklm_vouched_install_location(first_line);
     let (prog, args) = split_command(&expanded);
     if prog.is_empty() {
         return Err("无法解析卸载命令".to_string());
     }
     // 相对路径/裸文件名：尝试在安装目录下解析为绝对路径，
-    // 避免 ShellExecute 依赖工作目录而报"文件未找到"
-    let (prog, args) = if !Path::new(&prog).is_absolute() {
-        match app
+    // 避免 ShellExecute 依赖工作目录而报"文件未找到"。
+    // 提权执行时只认 HKLM 记录里的 InstallLocation，不用调用方给的
+    let install_location = match &trusted {
+        Some(loc) => Some(loc.as_str()),
+        None => app
             .install_location
             .as_deref()
             .map(str::trim)
-            .filter(|l| !l.is_empty())
-        {
+            .filter(|l| !l.is_empty()),
+    };
+    let (prog, args) = if !Path::new(&prog).is_absolute() {
+        match install_location.map(str::trim).filter(|l| !l.is_empty()) {
             Some(loc) => {
                 let candidate = Path::new(loc).join(&prog);
                 if candidate.is_file() {
@@ -451,10 +680,87 @@ pub async fn uninstall_app(app: InstalledApp, quiet: bool) -> Result<(), String>
         return Err(format!("未找到卸载程序：{prog}（应用可能已被卸载）"));
     }
     log::info!(
-        "[AppManager] 开始卸载 {} -> {} {}",
+        "[AppManager] 开始卸载 {} -> {} {}（{}）",
         app.name,
         prog,
-        args
+        args,
+        if trusted.is_some() { "HKLM 登记，提权启动" } else { "用户级安装记录，桌面权限启动" }
     );
-    launch_elevated(&prog, &args)
+    if trusted.is_some() {
+        launch_elevated(&prog, &args)
+    } else if !is_elevated() {
+        launch_unelevated(&prog, &args)
+    } else {
+        launch_as_desktop_user(&prog, &args)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_arg_follows_command_line_rules() {
+        let mut out = String::new();
+        quote_arg(r"C:\Program Files\App\unins000.exe", &mut out);
+        assert_eq!(out, r#""C:\Program Files\App\unins000.exe""#);
+
+        let mut out = String::new();
+        quote_arg("MsiExec.exe", &mut out);
+        assert_eq!(out, "MsiExec.exe");
+
+        // 结尾反斜杠在引号前要加倍，内部引号要转义
+        let mut out = String::new();
+        quote_arg(r"C:\dir\", &mut out);
+        assert_eq!(out, r#""C:\dir\\""#);
+        let mut out = String::new();
+        quote_arg("say \"hi\"", &mut out);
+        assert_eq!(out, r#""say \"hi\"""#);
+
+        // 往返：按标准规则应能还原出原参数（argv[0] 是占位的程序名，跳过）
+        for original in [r"C:\Program Files\App\unins000.exe", "", "/S", "a \"quoted\" arg", r"C:\dir\", "/X{GUID}"] {
+            let mut line = String::from("\"NexBox.exe\" ");
+            quote_arg(original, &mut line);
+            assert_eq!(parse_command_line(&line)[1..], [original.to_string()], "line={line}");
+        }
+    }
+
+    #[test]
+    fn normalize_cmd_ignores_case_and_whitespace() {
+        assert_eq!(normalize_cmd("  MsiExec.exe   /X{ABC}"), "msiexec.exe /x{abc}");
+        assert_eq!(normalize_cmd("\"C:\\A b\\u.exe\" /S\nsecond line"), "\"c:\\a b\\u.exe\" /s");
+        assert_eq!(normalize_cmd(""), "");
+    }
+
+    /// 按 CommandLineToArgvW 规则解析（仅供测试校验 quote_arg 的往返）
+    fn parse_command_line(line: &str) -> Vec<String> {
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn CommandLineToArgvW(lp_cmd_line: *const u16, p_num_args: *mut i32) -> *mut *mut u16;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LocalFree(h: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+        }
+        use std::os::windows::ffi::OsStrExt;
+        let wide = std::ffi::OsStr::new(line).encode_wide().chain(std::iter::once(0)).collect::<Vec<_>>();
+        let mut n = 0i32;
+        let argv = unsafe { CommandLineToArgvW(wide.as_ptr(), &mut n) };
+        assert!(!argv.is_null());
+        let out = (0..n as usize)
+            .map(|i| unsafe {
+                // 先取到第 i 个参数的宽字符指针，再数长度
+                let arg = *argv.add(i);
+                let mut len = 0usize;
+                while *arg.add(len) != 0 {
+                    len += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(arg, len))
+            })
+            .collect();
+        unsafe {
+            LocalFree(argv as *mut _);
+        }
+        out
+    }
 }

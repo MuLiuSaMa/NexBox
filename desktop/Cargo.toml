@@ -1,6 +1,6 @@
 [package]
 name = "nexbox"
-version = "27.1.0"
+version = "27.2.0"
 description = "NexBox - 为现代玩家打造的游戏工具箱"
 authors = ["MuLiu_SaMa"]
 license = "GPL-3.0"
@@ -12,12 +12,12 @@ rust-version = "1.90"
 # 隔离其 let-chains 等新语法对主工程 edition 的影响）
 [workspace]
 resolver = "2"
-members = ["crates/nx-dl-engine", "apps/desktop", "crates/nexbox-rune-base", "apps/desktop-library", "apps/desktop-thin"]
+members = ["crates/nx-dl-engine", "crates/nx-walker", "apps/desktop", "crates/nexbox-rune-base", "apps/desktop-library", "apps/desktop-thin"]
 default-members = ["."]
 
 # 新增的 Rune 子 crate 统一通过 `version.workspace = true` 继承根包版本，不增加手动维护版本号的点。
 [workspace.package]
-version = "27.1.0"
+version = "27.2.0"
 
 # release 使用 opt-level=3 与 Thin LTO + 16 CGU（兼顾运行速度与链接耗时，避免 Fat LTO 占满内存）；
 # panic 保持默认 unwind（Rune recover_panics 依赖 unwind）；dev 仅保留轻量调试信息。
@@ -56,6 +56,13 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.rustfft]
 opt-level = 3
+# AVIF 解码（随机图片）热点：rav1d 纯 Rust 解码在 opt-level="s" 下明显偏慢
+[profile.release.package.rav1d]
+opt-level = 3
+[profile.release.package.yuv]
+opt-level = 3
+[profile.release.package.avif-parse]
+opt-level = 3
 
 [profile.dev]
 debug = 1
@@ -91,6 +98,7 @@ debug = false
 "*" = { opt-level = 2, debug = false, codegen-units = 32 }
 nexbox-rune = { opt-level = 0, debug = 0, codegen-units = 64 }
 nexbox-rune-base = { opt-level = 0, debug = 0, codegen-units = 64 }
+nx-walker = { opt-level = 2, debug = false, codegen-units = 32 }
 syn = { opt-level = 0 }
 proc-macro2 = { opt-level = 0 }
 quote = { opt-level = 0 }
@@ -140,6 +148,7 @@ debug = false
 "*" = { opt-level = 2, debug = false, codegen-units = 32 }
 nexbox-rune = { opt-level = 0, debug = 0, codegen-units = 64 }
 nexbox-rune-base = { opt-level = 0, debug = 0, codegen-units = 64 }
+nx-walker = { opt-level = 2, debug = false, codegen-units = 32 }
 
 # 快速优化包档位（对齐 opencode release-quick / release-thin）：
 # 供需要运行速度但不想等 ThinLTO 低 CGU 长编译的验证场景使用；正式发版 release 不变。
@@ -172,6 +181,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 
 [dependencies]
 nx-dl-engine = { path = "crates/nx-dl-engine" }
+nx-walker = { path = "crates/nx-walker" }
 tokio-util = { version = "0.7", features = ["io"] }
 socket2 = "0.6"
 filetime = "0.2"
@@ -187,7 +197,7 @@ thiserror = "2"
 # 统一到 reqwest 0.12（与 nx-dl-engine 一致，消除 reqwest 0.11 + 0.12 双 hyper/http/cookie_store 栈）。
 # 默认特性含 system-proxy：0.12 经 hyper-util `win::with_system` 在每次新建 Client 时直读注册表代理设置（无静态缓存），
 # 保持原先 __internal_proxy_sys_no_cache 防失效本地代理端口的效果。
-reqwest = { version = "0.12", features = ["stream", "json", "blocking", "cookies"] }
+reqwest = { version = "0.12", features = ["stream", "json", "blocking", "cookies", "socks"] }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.24"
 tokio-stream = { version = "0.1", features = ["sync"] }
@@ -261,6 +271,13 @@ glob = "0.3"
 
 # 启动项图标：从 exe 提取图标并编码为 PNG
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
+
+# AVIF 静帧解码（随机图片接口大量返回 10-bit AVIF，Rune 原生解码器不支持）：
+# rav1d 是 dav1d 的纯 Rust 移植，关掉默认的 asm 特性以免构建期依赖 nasm；
+# 解码产物再经上面的 image 编码成 JPEG/PNG 交给前端。
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+avif-parse = "2.1"
+yuv = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

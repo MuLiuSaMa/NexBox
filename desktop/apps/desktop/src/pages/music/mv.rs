@@ -26,8 +26,7 @@ pub(crate) fn effective_proxy_port(m: &MusicState) -> u16 {
     }
 }
 
-/// 按 `MusicPage.tsx` 第 5052 行原样拼接本地代理 URL：
-/// `http://127.0.0.1:${proxyPort}/audio?url=${encodeURIComponent(mvUrl)}`
+/// 把 MV 地址包一层本地代理（`/audio` 路由同时服务音频与视频）。
 pub fn proxy_mv_url(s: &AppState, raw_url: &str) -> String {
     if raw_url.is_empty() {
         return String::new();
@@ -40,10 +39,7 @@ pub fn proxy_mv_url(s: &AppState, raw_url: &str) -> String {
     if port == 0 {
         return raw_url.to_string();
     }
-    format!(
-        "http://127.0.0.1:{port}/audio?url={}",
-        urlencoding::encode(raw_url)
-    )
+    nexbox_lib::music_api::audio_proxy::audio_url(raw_url, port)
 }
 
 /// 发起 `music_mv_url` 后台取址（后端签名 `music_mv_url(mv_id: String, resolution: Option<u32>) -> Result<String, String>`，

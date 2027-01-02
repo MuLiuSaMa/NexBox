@@ -62,6 +62,35 @@ pub fn custom_select_full(
     s: &AppState,
     on_change: impl Fn(&mut AppState, String, &mut Tx) + 'static,
 ) -> El {
+    custom_select_impl(key, value, placeholder, options, width, direction_up, false, s, on_change)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn custom_select_full_no_spring(
+    key: &str,
+    value: &str,
+    placeholder: &str,
+    options: &[SelectOption],
+    width: f32,
+    direction_up: bool,
+    s: &AppState,
+    on_change: impl Fn(&mut AppState, String, &mut Tx) + 'static,
+) -> El {
+    custom_select_impl(key, value, placeholder, options, width, direction_up, true, s, on_change)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn custom_select_impl(
+    key: &str,
+    value: &str,
+    placeholder: &str,
+    options: &[SelectOption],
+    width: f32,
+    direction_up: bool,
+    no_spring: bool,
+    s: &AppState,
+    on_change: impl Fn(&mut AppState, String, &mut Tx) + 'static,
+) -> El {
     let pal = s.pal();
     let trigger_key = format!("{key}-trigger");
     let key_owned = key.to_string();
@@ -80,7 +109,7 @@ pub fn custom_select_full(
     let chevron = icon(&icons::LuChevronDown, 14.0)
         .color(icon_color)
         .icon_rotation(if is_open { PI } else { 0.0 })
-        .motion(Spring::new(0.2, 0.0));
+        .motion(if no_spring { Spring::NONE } else { Spring::new(0.2, 0.0) });
 
     // 触发器对齐 LiquidGlassCard(glow=false)：玻璃开时半透明模糊，关时实色 + 实色边框、无模糊。
     let trigger_bg = if s.glass_on {

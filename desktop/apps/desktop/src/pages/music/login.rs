@@ -12,10 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nexbox_lib::host::{AppContext, HostWindow, PopupPolicy, WebViewOpenSpec};
-use nexbox_lib::music_api::{
-    kugou_concept as kc_api, music_login_cookie, music_login_qr_check, music_login_qr_create,
-    music_login_qr_key, music_login_status, qishui as qs_api,
-};
+use nexbox_lib::music_api::{kugou_concept as kc_api, qishui as qs_api};
 use qrcode::QrCode;
 use rune::{
     col, el, icon, row, text, text_input, Align, Color, El, Shape, Shadow, Side, TextEdit, Tx,
@@ -95,15 +92,6 @@ pub struct LoginUiState {
     pub web_login_opened_for: String,
     pub web_login_status: String,
     pub web_login_inflight: bool,
-    pub ne_qr_nonce: u64,
-    pub ne_qr_started_nonce: u64,
-    pub ne_qr_key: String,
-    pub ne_qr_url: String,
-    pub ne_qr_loading: bool,
-    pub ne_qr_status: String,
-    pub ne_qr_next_poll: f64,
-    pub ne_qr_poll_inflight: bool,
-    pub ne_qr_auto_at: f64,
     pub qs_qr_need_get: bool,
     pub qs_qr_get_inflight: bool,
     pub qs_qr_next_poll: f64,
@@ -150,19 +138,10 @@ impl Default for LoginUiState {
             cookie_loading: false,
             cookie_error: String::new(),
             login_modal_provider: None,
-            login_modal_tab: "qr".to_string(),
+            login_modal_tab: "web".to_string(),
             web_login_opened_for: String::new(),
             web_login_status: String::new(),
             web_login_inflight: false,
-            ne_qr_nonce: 0,
-            ne_qr_started_nonce: u64::MAX,
-            ne_qr_key: String::new(),
-            ne_qr_url: String::new(),
-            ne_qr_loading: false,
-            ne_qr_status: String::new(),
-            ne_qr_next_poll: 0.0,
-            ne_qr_poll_inflight: false,
-            ne_qr_auto_at: 0.0,
             qs_qr_need_get: false,
             qs_qr_get_inflight: false,
             qs_qr_next_poll: 0.0,
@@ -292,6 +271,7 @@ pub fn view(s: &AppState) -> El {
                     .padding(4.0)
                     .radius(R_MD)
                     .continuous_corners()
+                    .transition(rune::Transition::none())
                     .items_center()
                     .gap(8.0)
                     .fill(if s.glass_on { Color::TRANSPARENT } else { s.pal().solid_btn_bg() })
@@ -389,12 +369,14 @@ pub fn view(s: &AppState) -> El {
                     let scrim = crate::ui::popover_backdrop()
                         .fill(rgba(0, 0, 0, 0.0))
                         .anchored_backdrop(ACCOUNT_TRIGGER_KEY)
+                        .transition(rune::Transition::none())
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
                             s.open_select = None;
                         });
                     let menu = crate::glass::dropdown_glass_r(list, &pal, s.glass_on, 16.0)
                         .anchored_fit(ACCOUNT_TRIGGER_KEY, Side::Bottom, Align::Start, 4.0)
                         .anchored_round()
+                        .transition(rune::Transition::none())
                         .on_escape(|s: &mut AppState, _tx: &mut Tx| {
                             s.open_select = None;
                         })
@@ -435,17 +417,21 @@ pub fn view(s: &AppState) -> El {
             }
 
             let cur_provider = m.playback_source.clone();
-            root = root.child(lists::ghost_icon_btn(
-                &icons::LogOut,
-                16.0,
-                32.0,
-                lists::main_text_color(s),
-                "退出登录",
-                s,
-                move |s: &mut AppState, _tx: &mut Tx| {
-                    start_logout(s, &cur_provider);
-                },
-            ));
+            root = root.child(
+                lists::ghost_icon_btn(
+                    &icons::LogOut,
+                    16.0,
+                    32.0,
+                    lists::main_text_color(s),
+                    "退出登录",
+                    s,
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        start_logout(s, &cur_provider);
+                    },
+                )
+                .transition(rune::Transition::none())
+                .motion(rune::Spring::NONE),
+            );
         }
     }
 
@@ -532,10 +518,7 @@ pub fn open_platform_login(s: &mut AppState, provider: &str, tx: &mut Tx) {
         "kugou_concept" => {
             open_concept_modal(s);
         }
-        "netease" => {
-            open_netease_modal(s, "qr", tx);
-        }
-        "kugou" | "qqmusic" | "migu" => {
+        "netease" | "kugou" | "qqmusic" | "migu" => {
             begin_webview_login(s, provider, true, tx);
         }
         _ => {}
@@ -548,17 +531,6 @@ fn open_concept_modal(s: &mut AppState) {
     ui.concept_error.clear();
     if ui.concept_tab == "qr" {
         ui.concept_qr_nonce = ui.concept_qr_nonce.wrapping_add(1);
-    }
-}
-
-fn open_netease_modal(s: &mut AppState, tab: &str, _tx: &mut Tx) {
-    let ui = &mut s.pages.music.login_ui;
-    ui.is_selecting = false;
-    ui.login_modal_provider = Some("netease".to_string());
-    ui.login_modal_tab = tab.to_string();
-    ui.web_login_opened_for.clear();
-    if tab == "qr" {
-        ui.ne_qr_nonce = ui.ne_qr_nonce.wrapping_add(1);
     }
 }
 
@@ -643,9 +615,6 @@ fn start_cookie_login(s: &mut AppState, provider: &str) {
     spawn_value_task(c.clone(), "login.cookie", async move {
         use nexbox_lib::music_api::cookie as ck;
         let r = match p.as_str() {
-            "kugou" => nexbox_lib::music_api::kugou_login_cookie(c.clone(), cookie_str).await,
-            "qqmusic" => nexbox_lib::music_api::qq_login_cookie(c.clone(), cookie_str).await,
-            "qishui" => qs_api::qishui_login_cookie(c.clone(), cookie_str).await,
             "kugou_concept" => {
                 let _ = kc_api::kugou_concept_logout(c.clone()).await;
                 let norm = ck::normalize_cookie_header(&cookie_str);
@@ -653,18 +622,7 @@ fn start_cookie_login(s: &mut AppState, provider: &str) {
                 nexbox_lib::music_api::init_cookie_cache(&c).await;
                 kc_api::kugou_concept_login_status(c.clone()).await
             }
-            "migu" => {
-                let _ = nexbox_lib::music_api::migu_logout(c.clone()).await;
-                let norm = ck::normalize_cookie_header(&cookie_str);
-                ck::save_cookie(&c, "migu", &norm)?;
-                nexbox_lib::music_api::init_cookie_cache(&c).await;
-                let info = nexbox_lib::music_api::migu_login_status(c.clone()).await?;
-                if info.logged_in && !info.user_id.is_empty() {
-                    let _ = ck::save_user_id(&c, "migu", &info.user_id);
-                }
-                Ok(info)
-            }
-            _ => music_login_cookie(c.clone(), cookie_str).await,
+            _ => Err("该平台不支持 Cookie 登录".to_string()),
         };
         let info_v = match &r {
             Ok(info) => serde_json::to_value(info).unwrap_or(Value::Null),
@@ -1177,9 +1135,8 @@ fn qishui_qr_modal(s: &AppState) -> El {
         if m.qishui_qr_status.is_empty() { "正在获取二维码...".to_string() } else { m.qishui_qr_status.clone() },
     ).font(ts(14.0, 400.0)).color(status_color).wrap().align(Align::Center).w_full());
 
-    let mut actions = row().items_center().justify_center().gap(8.0);
     if !m.qishui_qr_loading {
-        actions = actions.child(
+        body = body.child(
             Button::new("重新获取二维码")
                 .variant(BtnVariant::Ghost)
                 .size(BtnSize::Sm)
@@ -1189,16 +1146,6 @@ fn qishui_qr_modal(s: &AppState) -> El {
                 }),
         );
     }
-    actions = actions.child(
-        Button::new("Cookie 登录")
-            .variant(BtnVariant::Ghost)
-            .size(BtnSize::Sm)
-            .radius(R_MD)
-            .build(s, |s: &mut AppState, _tx: &mut Tx| {
-                open_cookie_modal(s, "qishui");
-            }),
-    );
-    body = body.child(actions);
 
     ui::modal_styled(
         "汽水音乐扫码登录",
@@ -1220,7 +1167,6 @@ fn qishui_qr_modal(s: &AppState) -> El {
 
 fn open_cookie_modal(s: &mut AppState, provider: &str) {
     s.open_select = None;
-    s.pages.music.music.qishui_qr_open = false;
     let ui = &mut s.pages.music.login_ui;
     ui.is_selecting = false;
     ui.concept_modal_open = false;
@@ -1322,127 +1268,14 @@ fn cookie_login_modal(s: &AppState, provider: &str) -> El {
 
 fn provider_login_modal(s: &AppState) -> El {
     let provider = s.pages.music.login_ui.login_modal_provider.clone().unwrap_or_else(|| "netease".to_string());
-    let ui = &s.pages.music.login_ui;
-    let is_netease = provider == "netease";
-
-    let mut body = col().w_full().gap(12.0);
-
-    if is_netease {
-        let mut tabs = row().w_full().gap(4.0);
-        for (key, label) in [("qr", "扫码登录"), ("web", "网页登录"), ("cookie", "Cookie 登录")] {
-            let active = ui.login_modal_tab == key;
-            let k = key;
-            let mut tab_bg = if active { s.accent } else { Color::TRANSPARENT };
-            let mut tab_hover = if active { s.accent } else { lists::hover_bg(s) };
-            if !s.glass_on {
-                tab_bg = s.pal().solidify_btn_bg(tab_bg);
-                tab_hover = s.pal().solidify_btn_hover(tab_bg, tab_hover);
-            }
-            tabs = tabs.child(
-                row()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h(32.0)
-                    .radius(999.0)
-                    .items_center()
-                    .justify_center()
-                    .fill(tab_bg)
-                    .hover(tab_hover)
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        let ui = &mut s.pages.music.login_ui;
-                        ui.login_modal_tab = k.to_string();
-                        if k == "qr" {
-                            ui.ne_qr_nonce = ui.ne_qr_nonce.wrapping_add(1);
-                        }
-                    })
-                    .child(
-                        text(label.to_string())
-                            .font(ts(13.0, 500.0))
-                            .color(if active { s.pal().accent_fg } else { lists::soft_sub_color(s) }),
-                    ),
-            );
-        }
-        body = body.child(tabs);
-
-        if ui.login_modal_tab == "qr" {
-            body = body.child(qr_card(&ui.ne_qr_url, 200.0, ui.ne_qr_loading, s));
-            body = body.child(
-                text(if ui.ne_qr_status.is_empty() { "正在获取二维码...".to_string() } else { ui.ne_qr_status.clone() })
-                    .font(ts(13.0, 400.0))
-                    .color(lists::soft_sub_color(s))
-                    .wrap()
-                    .align(Align::Center)
-                    .w_full(),
-            );
-            if !ui.ne_qr_loading {
-                body = body.child(
-                    row().w_full().justify_center().child(
-                        Button::new("重新获取二维码")
-                            .variant(BtnVariant::Ghost)
-                            .size(BtnSize::Sm)
-                            .radius(R_MD)
-                            .build(s, |s: &mut AppState, _tx: &mut Tx| {
-                                s.pages.music.login_ui.ne_qr_nonce = s.pages.music.login_ui.ne_qr_nonce.wrapping_add(1);
-                            }),
-                    ),
-                );
-            }
-        } else if ui.login_modal_tab == "web" {
-            body = body.child(webview_login_panel(s, "netease"));
-        } else {
-            body = body.child(cookie_form(s, "netease"));
-            body = body.child(
-                row().w_full().justify_end().child(
-                    Button::new(if ui.cookie_loading { "登录中..." } else { "使用 Cookie 登录" })
-                        .variant(BtnVariant::Accent)
-                        .size(BtnSize::Sm)
-                        .radius(R_MD)
-                        .disabled(ui.cookie_loading)
-                        .build(s, |s: &mut AppState, _tx: &mut Tx| {
-                            start_cookie_login(s, "netease");
-                        }),
-                ),
-            );
-        }
-    } else {
-        if ui.login_modal_tab == "cookie" {
-            body = body.child(cookie_form(s, &provider));
-            body = body.child(
-                row().w_full().justify_end().gap(10.0).child(
-                    Button::new(if ui.cookie_loading { "登录中..." } else { "使用 Cookie 登录" })
-                        .variant(BtnVariant::Accent)
-                        .size(BtnSize::Sm)
-                        .radius(R_MD)
-                        .disabled(ui.cookie_loading)
-                        .build(s, {
-                            let p = provider.clone();
-                            move |s: &mut AppState, _tx: &mut Tx| start_cookie_login(s, &p)
-                        }),
-                ),
-            );
-        } else {
-            body = body.child(webview_login_panel(s, &provider));
-            body = body.child(
-                row().w_full().justify_center().child(
-                    Button::new("使用 Cookie 登录")
-                        .variant(BtnVariant::Ghost)
-                        .size(BtnSize::Sm)
-                        .radius(R_MD)
-                        .build(s, |s: &mut AppState, _tx: &mut Tx| {
-                            s.pages.music.login_ui.login_modal_tab = "cookie".to_string();
-                        }),
-                ),
-            );
-        }
-    }
-
+    let body = webview_login_panel(s, &provider);
     let title = format!("{}登录", store::provider_display_name(&provider));
     ui::modal_styled(
         &title,
         body,
         None,
         s,
-        ui::ModalOpts { max_w: if is_netease { 380.0 } else { 400.0 }, radius: R_LG, ..Default::default() },
+        ui::ModalOpts { max_w: 400.0, radius: R_LG, ..Default::default() },
         |s: &mut AppState, _tx: &mut Tx| {
             s.pages.music.login_ui.login_modal_provider = None;
         },
@@ -1460,7 +1293,7 @@ fn webview_login_panel(s: &AppState, provider: &str) -> El {
         .child(icon(&icons::ExternalLink, 30.0).color(s.accent))
         .child(
             text(if ui.web_login_status.is_empty() {
-                "请在弹出的网页登录窗口中完成登录（支持扫码或账号登录）".to_string()
+                "请在弹出的网页登录窗口中完成登录".to_string()
             } else {
                 ui.web_login_status.clone()
             })
@@ -1812,7 +1645,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if countdown_left(&s.pages.music.login_ui, now) > 0
         || s.pages.music.login_ui.concept_qr_loading
         || s.pages.music.music.qishui_qr_loading
-        || s.pages.music.login_ui.ne_qr_loading
         || s.pages.music.login_ui.cookie_loading
         || s.pages.music.login_ui.concept_loading
     {
@@ -1825,7 +1657,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         let logged = s.pages.music.music.login_infos.get(&p).map(|i| i.logged_in).unwrap_or(false);
         if logged {
             s.pages.music.login_ui.login_modal_provider = None;
-            s.pages.music.login_ui.ne_qr_key.clear();
             changed = true;
         }
     }
@@ -1842,7 +1673,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
 
     poll_concept_qr(s, now);
-    poll_netease_qr(s, now);
     poll_qishui_qr(s, now, tx);
 
     if s.pages.music.login_ui.concept_modal_open
@@ -1910,75 +1740,6 @@ fn poll_concept_qr(s: &mut AppState, now: f64) {
             match kc_api::kugou_concept_qr_check(c.clone(), key).await {
                 Ok(v) => Ok(json!({ "key": k, "ok": true, "data": v })),
                 Err(_) => Ok(json!({ "key": k, "ok": false })),
-            }
-        });
-    }
-}
-
-fn poll_netease_qr(s: &mut AppState, now: f64) {
-    let active = s.pages.music.login_ui.login_modal_provider.as_deref() == Some("netease")
-        && s.pages.music.login_ui.login_modal_tab == "qr";
-    if !active {
-        return;
-    }
-    {
-        let ui = &mut s.pages.music.login_ui;
-        if ui.ne_qr_auto_at > 0.0 && now >= ui.ne_qr_auto_at {
-            ui.ne_qr_auto_at = 0.0;
-            ui.ne_qr_nonce = ui.ne_qr_nonce.wrapping_add(1);
-        }
-        if ui.ne_qr_started_nonce != ui.ne_qr_nonce {
-            ui.ne_qr_started_nonce = ui.ne_qr_nonce;
-            ui.ne_qr_loading = true;
-            ui.ne_qr_status = "正在获取二维码...".to_string();
-            ui.ne_qr_url.clear();
-            ui.ne_qr_key.clear();
-            ui.ne_qr_next_poll = now + 5.0;
-            let c = s.ctx.clone();
-            spawn_value_task(c.clone(), "login.ne_qr_get", async move {
-                let key = music_login_qr_key().await?;
-                let url = music_login_qr_create(key.clone()).await?;
-                Ok(json!({ "key": key, "url": url }))
-            });
-        }
-    }
-
-    let should_poll = {
-        let ui = &s.pages.music.login_ui;
-        ui.ne_qr_auto_at <= 0.0
-            && !ui.ne_qr_loading
-            && !ui.ne_qr_poll_inflight
-            && !ui.ne_qr_key.is_empty()
-            && now >= ui.ne_qr_next_poll
-    };
-    if should_poll {
-        let key = s.pages.music.login_ui.ne_qr_key.clone();
-        {
-            let ui = &mut s.pages.music.login_ui;
-            ui.ne_qr_poll_inflight = true;
-            ui.ne_qr_next_poll = now + 5.0;
-        }
-        let c = s.ctx.clone();
-        let k = key.clone();
-        spawn_value_task(c.clone(), "login.ne_qr_check", async move {
-            match music_login_qr_check(c.clone(), key).await {
-                Ok(r) => {
-                    let mut info_v = Value::Null;
-                    if r.code == 803 {
-                        if let Ok(info) = music_login_status(c.clone()).await {
-                            info_v = serde_json::to_value(info).unwrap_or(Value::Null);
-                        }
-                    }
-                    Ok(json!({
-                        "key": k,
-                        "ok": true,
-                        "code": r.code,
-                        "message": r.message,
-                        "nickname": r.nickname,
-                        "loginInfo": info_v,
-                    }))
-                }
-                Err(e) => Ok(json!({ "key": k, "ok": false, "error": e })),
             }
         });
     }
@@ -2133,7 +1894,7 @@ pub fn handle_task(
             match res {
                 Ok(v) => {
                     if v.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-                        s.pages.music.login_ui.web_login_status = "已打开网页登录窗口，请在窗口中完成登录（支持扫码 / 账号登录）".to_string();
+                        s.pages.music.login_ui.web_login_status = "已打开网页登录窗口，请在窗口中完成登录".to_string();
                     } else {
                         let e = v.get("error").and_then(Value::as_str).unwrap_or("打开登录窗口失败").to_string();
                         s.pages.music.login_ui.web_login_status = format!("登录窗口打开失败：{e}");
@@ -2373,88 +2134,6 @@ pub fn handle_task(
                 return true;
             }
         }
-        "login.ne_qr_get" => {
-            let ui = &mut s.pages.music.login_ui;
-            ui.ne_qr_loading = false;
-            match res {
-                Ok(v) => {
-                    let key = v.get("key").and_then(Value::as_str).unwrap_or("").to_string();
-                    let url = v.get("url").and_then(Value::as_str).unwrap_or("").to_string();
-                    ui.ne_qr_key = key;
-                    ui.ne_qr_url = url;
-                    ui.ne_qr_status = "请使用 网易云音乐 App 扫码登录".to_string();
-                    ui.ne_qr_next_poll = now + 2.0;
-                    ui.ne_qr_auto_at = 0.0;
-                }
-                Err(e) => ui.ne_qr_status = format!("二维码获取失败：{e}"),
-            }
-            return true;
-        }
-        "login.ne_qr_check" => {
-            s.pages.music.login_ui.ne_qr_poll_inflight = false;
-            let v = match &res {
-                Ok(v) => v.clone(),
-                Err(_) => return false,
-            };
-            if v.get("key").and_then(Value::as_str).unwrap_or("") != s.pages.music.login_ui.ne_qr_key {
-                return false;
-            }
-            if !(s.pages.music.login_ui.login_modal_provider.as_deref() == Some("netease")
-                && s.pages.music.login_ui.login_modal_tab == "qr")
-            {
-                return false;
-            }
-            if !v.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-                s.pages.music.login_ui.ne_qr_next_poll = now + 3.0;
-                return false;
-            }
-            s.pages.music.login_ui.ne_qr_next_poll = now + 2.0;
-            let code = v.get("code").and_then(Value::as_i64).unwrap_or(0);
-            match code {
-                803 => {
-                    let info = v.get("loginInfo").and_then(|x| serde_json::from_value::<LoginInfo>(x.clone()).ok());
-                    if let Some(info) = info.filter(|i| i.logged_in) {
-                        let ctx = s.ctx.clone();
-                        s.pages.music.music.apply_login_success(&ctx, "netease", info, now);
-                        s.pages.music.login_ui.login_modal_provider = None;
-                    } else {
-                        // Fallback: fetch login status once more.
-                        let c = s.ctx.clone();
-                        spawn_value_task(c.clone(), "login.ne_qr_login_info", async move {
-                            let info = music_login_status(c.clone()).await?;
-                            serde_json::to_value(info).map_err(|e| e.to_string())
-                        });
-                    }
-                }
-                802 => {
-                    s.pages.music.login_ui.ne_qr_status = "已扫码，请在手机上确认登录".to_string();
-                }
-                801 => {
-                    s.pages.music.login_ui.ne_qr_status = "请使用 网易云音乐 App 扫码登录".to_string();
-                }
-                800 => {
-                    s.pages.music.login_ui.ne_qr_status = "二维码已过期，正在自动刷新...".to_string();
-                    s.pages.music.login_ui.ne_qr_auto_at = now + 1.2;
-                }
-                _ => {
-                    let m = v.get("message").and_then(Value::as_str).unwrap_or("");
-                    s.pages.music.login_ui.ne_qr_status = if m.is_empty() { "请使用 网易云音乐 App 扫码登录".to_string() } else { m.to_string() };
-                }
-            }
-            return true;
-        }
-        "login.ne_qr_login_info" => {
-            if let Ok(v) = res {
-                if let Ok(info) = serde_json::from_value::<LoginInfo>(v) {
-                    if info.logged_in {
-                        let ctx = s.ctx.clone();
-                        s.pages.music.music.apply_login_success(&ctx, "netease", info, now);
-                        s.pages.music.login_ui.login_modal_provider = None;
-                    }
-                }
-            }
-            return true;
-        }
         "login.qs_qr_get" => {
             s.pages.music.login_ui.qs_qr_get_inflight = false;
             s.pages.music.music.qishui_qr_loading = false;
@@ -2507,8 +2186,7 @@ pub fn handle_task(
             let data = v.get("data").cloned().unwrap_or(Value::Null);
             let status = data.get("status").and_then(Value::as_str).unwrap_or("waiting").to_string();
             let logged = data.get("ok").and_then(Value::as_bool).unwrap_or(false)
-                || data.get("logged_in").and_then(Value::as_bool).unwrap_or(false)
-                || status == "confirmed";
+                || data.get("logged_in").and_then(Value::as_bool).unwrap_or(false);
             if logged {
                 let info = data.get("login_info").and_then(|x| serde_json::from_value::<LoginInfo>(x.clone()).ok()).filter(|i| i.logged_in);
                 s.pages.music.music.qishui_qr_open = false;
@@ -2537,6 +2215,10 @@ pub fn handle_task(
                 }
                 "mfa" | "mfa_cancelled" => {
                     s.pages.music.music.qishui_qr_status = "需要二次验证，请在弹出窗口完成验证".to_string();
+                }
+                "confirmed" => {
+                    s.pages.music.music.qishui_qr_status = "未获取到登录 Cookie，正在刷新二维码…".to_string();
+                    s.pages.music.login_ui.qs_qr_auto_at = now + 1.5;
                 }
                 _ => s.pages.music.music.qishui_qr_status = "请用 汽水音乐App 扫码并确认登录".to_string(),
             }

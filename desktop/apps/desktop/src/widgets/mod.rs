@@ -295,6 +295,8 @@ const PAGE_PARENT: &[(&str, &str)] = &[
     ("/delta-force/random-equipment", "/delta-force"),
     ("/delta-force/stats", "/delta-force"),
     ("/delta-force/streamers", "/delta-force"),
+    ("/minecraft/downloads", "/minecraft"),
+    ("/minecraft/accounts", "/minecraft"),
 ];
 
 pub fn resolve_parent(route: &str) -> Option<&'static str> {
@@ -358,7 +360,7 @@ pub fn adaptive_title_style(s: &AppState) -> (Color, (f32, f32, f32, Color)) {
 }
 
 /// 顶层页面标题：仅在自定义背景启用时切换为自适应标题色/阴影，避免普通主题下样式回归。
-pub fn adaptive_page_title(mut el: El, s: &AppState, fallback: Color) -> El {
+pub fn adaptive_page_title(mut el: El, _s: &AppState, fallback: Color) -> El {
     match crate::shell::background_luma() {
         Some(luma) => {
             let (color, (dx, dy, blur, shadow)) = adaptive_title_for_luma(luma);

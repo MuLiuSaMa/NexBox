@@ -498,7 +498,7 @@ pub(crate) fn verify_microsoft_signature(path: &Path) -> Result<(), String> {
         return Err(format!("安装包签名校验失败: {detail}"));
     }
     match subject {
-        Some(name) if name.contains("Microsoft Corporation") => Ok(()),
+        Some(name) if name.contains("Microsoft") || name.trim() == ".NET" => Ok(()),
         Some(name) => Err(format!("安装包签名者不是 Microsoft（实际: {name}）")),
         None => Err("无法读取安装包签名者信息".to_string()),
     }

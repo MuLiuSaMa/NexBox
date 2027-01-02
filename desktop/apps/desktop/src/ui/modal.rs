@@ -59,6 +59,23 @@ pub fn modal_styled<F>(
 where
     F: Fn(&mut AppState, &mut Tx) + 'static + Clone,
 {
+    modal_styled_with_overlay(title, body, footer, Vec::new(), s, opts, on_close)
+}
+
+/// Like `modal_styled`, with extra overlay elements mounted inside the same modal portal
+/// (so anchored popovers targeting controls inside the dialog share its portal and modal scope).
+pub fn modal_styled_with_overlay<F>(
+    title: &str,
+    body: El,
+    footer: Option<El>,
+    overlay: Vec<El>,
+    s: &AppState,
+    opts: ModalOpts,
+    on_close: F,
+) -> El
+where
+    F: Fn(&mut AppState, &mut Tx) + 'static + Clone,
+{
     let pal = s.pal();
     let scrim = el()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -82,9 +99,17 @@ where
         .escape_band(rune::EscapeBand::MODAL);
 
     if !title.is_empty() || opts.show_close {
-        let mut header = row().w_full().px(24.0).py(16.0).items_center().justify_between();
+        let mut header = row().w_full().px(24.0).py(16.0).items_center().justify_between().gap(12.0);
         if !title.is_empty() {
-            header = header.child(text(title.to_string()).font(ts(20.0, 600.0)).color(pal.text));
+            header = header.child(
+                text(title.to_string())
+                    .font(ts(20.0, 600.0))
+                    .color(pal.text)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .help(title.to_string()),
+            );
         }
         if opts.show_close {
             let close_cb = on_close.clone();
@@ -124,11 +149,16 @@ where
     }
     layer = layer.child(card);
 
-    portal_modal(
-        col().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).w_full().h_full()
-            .child(scrim)
-            .child(layer),
-    )
+    let mut root = col()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .w_full()
+        .h_full()
+        .child(scrim);
+    for child in overlay {
+        root = root.child(child);
+    }
+    root = root.child(layer);
+    portal_modal(root)
 }
 
 pub fn confirm_dialog(

@@ -311,7 +311,7 @@ fn add_tool_modal(s: &AppState) -> El {
     let icon_color = if pal.dark { hex(0xCBD5E0) } else { hex(0x2D3748) }; // gray.300 / gray.700
     let text_color = if pal.dark { hex(0xFFFFFF) } else { hex(0x1A202C) }; // gray.800
 
-    let mut grid = col().w_full().equal_columns(6).gap(12.0);
+    let mut grid = col().w_full().auto_fill_columns(150.0).gap(12.0);
     for item_ref in &filtered {
         let item = **item_ref;
         let item_id = item.id.to_string();
@@ -834,13 +834,19 @@ pub static SEARCH_INDEX: &[SearchItem] = &[
     SearchItem { id: "builtin-tools", name_key: "sidebar.builtinTools", path: "/builtin-tools", icon: ToolIcon::Lucide(&icons::Package), category: "page", keywords: &["内置", "工具", "builtin", "tools"], hide_store: false },
     SearchItem { id: "optimization", name_key: "sidebar.optimization", path: "/optimization", icon: ToolIcon::Lucide(&icons::TrendingUp), category: "page", keywords: &["优化", "optimization", "性能"], hide_store: false },
     SearchItem { id: "delta-force", name_key: "sidebar.deltaForce", path: "/delta-force", icon: ToolIcon::Lucide(&icons::Crosshair), category: "page", keywords: &["三角洲", "delta", "force", "密码", "改枪码", "战绩"], hide_store: false },
-    SearchItem { id: "epic-free", name_key: "sidebar.epicFree", path: "/epic-free", icon: ToolIcon::Lucide(&icons::Gamepad2), category: "page", keywords: &["epic", "喜加一", "免费", "游戏", "free", "games", "白嫖"], hide_store: false },
+    SearchItem { id: "delta-force-streamers", name_key: "streamerSettings.title", path: "/delta-force/streamers", icon: ToolIcon::Lucide(&icons::Users), category: "page", keywords: &["主播", "主播设置", "streamer", "delta", "三角洲", "配置", "外设"], hide_store: false },
+    SearchItem { id: "delta-force-random-equipment", name_key: "deltaForce.roulette.title", path: "/delta-force/random-equipment", icon: ToolIcon::Lucide(&icons::Dices), category: "page", keywords: &["随机装备", "装备", "随机", "三角洲", "delta", "roulette", "loadout"], hide_store: false },
+    SearchItem { id: "delta-force-stats", name_key: "deltaForce.stats", path: "/delta-force/stats", icon: ToolIcon::Lucide(&icons::BarChart3), category: "page", keywords: &["战绩", "战绩分析", "统计", "数据", "三角洲", "delta", "stats"], hide_store: false },
+    SearchItem { id: "delta-force-other-platforms", name_key: "deltaForce.otherPlatforms.title", path: "/delta-force/other-platforms", icon: ToolIcon::Lucide(&icons::Globe), category: "page", keywords: &["改枪码", "改枪码平台", "其他平台", "三角洲", "delta", "gun", "codes", "platform"], hide_store: false },
     SearchItem { id: "steam", name_key: "sidebar.steam", path: "/steam", icon: ToolIcon::Lucide(&icons::Gamepad2), category: "page", keywords: &["steam", "Steam管理", "游戏管理", "账户", "游戏库", "库", "已安装", "卸载"], hide_store: false },
+    SearchItem { id: "minecraft", name_key: "sidebar.minecraft", path: "/minecraft", icon: ToolIcon::Lucide(&icons::Gamepad2), category: "page", keywords: &["mc", "minecraft", "我的世界", "MC启动器", "启动器", "正版", "离线", "实例", "下载", "联机", "launcher"], hide_store: false },
     SearchItem { id: "music", name_key: "sidebar.music", path: "/music", icon: ToolIcon::Lucide(&icons::Music), category: "page", keywords: &["音乐", "播放器", "music", "player", "网易云", "netease", "咪咕", "migu", "酷狗", "kugou", "QQ音乐", "汽水", "qishui"], hide_store: false },
-    SearchItem { id: "sponsor", name_key: "settings.sponsor", path: "/settings", icon: ToolIcon::Lucide(&icons::Heart), category: "page", keywords: &["赞助", "sponsor", "支持", "捐赠", "打赏", "donate", "support"], hide_store: false },
+    SearchItem { id: "custom", name_key: "sidebar.custom", path: "/custom", icon: ToolIcon::Lucide(&icons::LayoutGrid), category: "page", keywords: &["自定义", "自定义页面", "custom", "dashboard", "layout", "卡片"], hide_store: false },
     SearchItem { id: "settings", name_key: "sidebar.settings", path: "/settings", icon: ToolIcon::Lucide(&icons::Settings), category: "page", keywords: &["设置", "settings", "配置"], hide_store: false },
     SearchItem { id: "display-filter", name_key: "sidebar.displayFilter", path: "/display-filter", icon: ToolIcon::Lucide(&icons::Palette), category: "builtin-tool", keywords: &["滤镜", "显示器", "display", "filter", "色彩", "色温"], hide_store: false },
+    SearchItem { id: "disk-health", name_key: "sidebar.diskHealth", path: "/disk-health", icon: ToolIcon::Lucide(&icons::HardDrive), category: "builtin-tool", keywords: &["磁盘健康", "硬盘健康", "硬盘", "磁盘", "disk", "health", "smart", "温度", "检测"], hide_store: false },
     SearchItem { id: "website-acceleration", name_key: "sidebar.websiteAcceleration", path: "/website-acceleration", icon: ToolIcon::Lucide(&icons::Globe), category: "builtin-tool", keywords: &["网站加速", "网页加速", "github加速", "steam加速", "hosts", "website", "accelerate", "github"], hide_store: false },
+    SearchItem { id: "nic-aggregation", name_key: "sidebar.nicAggregation", path: "/nic-aggregation", icon: ToolIcon::Lucide(&icons::Network), category: "builtin-tool", keywords: &["网卡聚合", "多网卡", "带宽叠加", "聚合", "网卡", "代理", "nic", "aggregate", "aggregation", "proxy", "load balance", "multipath"], hide_store: false },
     SearchItem { id: "crosshair", name_key: "sidebar.crosshair", path: "/crosshair", icon: ToolIcon::Lucide(&icons::Crosshair), category: "builtin-tool", keywords: &["准心", "准星", "crosshair", "瞄准"], hide_store: false },
     SearchItem { id: "autoclicker", name_key: "sidebar.autoclicker", path: "/autoclicker", icon: ToolIcon::Lucide(&icons::MousePointerClick), category: "builtin-tool", keywords: &["连点器", "连点", "自动点击", "鼠标", "点击", "autoclicker", "clicker", "连发", "cps"], hide_store: false },
     SearchItem { id: "overlay-panel", name_key: "sidebar.overlayPanel", path: "/overlay-panel", icon: ToolIcon::Lucide(&icons::Layout), category: "builtin-tool", keywords: &["悬浮", "overlay", "面板", "监控"], hide_store: false },

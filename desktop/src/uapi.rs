@@ -7,9 +7,13 @@
 //! 设计说明：
 //! - 请求统一走 Rust 后端，避免 WebView 跨域 (CORS) 限制；
 //! - API 密钥通过 `Authorization: Bearer <KEY>` 请求头发送，密钥以 `uapi-` 开头；
-//! - 密钥读取优先级：环境变量 `UAPI_API_KEY` > 前端配置（设置页输入，经 store 持久化）。
+//! - 密钥读取优先级：环境变量 `UAPI_API_KEY` > 前端配置（设置页输入，经 store 持久化）；
+//! - 接口实际返回的图片约六成是 10-bit AVIF（文档写的是 image/jpeg），而 Rune 原生 UI 的
+//!   图片解码器不支持 AVIF，直接交给前端只会得到空白预览，因此这里先在后端把 AVIF 转成
+//!   JPEG（带透明通道时转 PNG）再返回 base64。
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use image::ImageEncoder;
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -73,6 +77,8 @@ fn resolve_api_key(frontend_key: Option<String>) -> Option<String> {
 
 /// 调用 UAPI 随机图片接口，成功时返回图片二进制（base64 编码）。
 ///
+/// AVIF 会先在后端转成 JPEG/PNG 再返回（前端 Rune 解码器不支持 AVIF）。
+///
 /// # 参数
 /// - `category`: 可选，图片主类别（acg / landscape / anime / ...），不传则全局随机
 /// - `image_type`: 可选，图片子类别（pc / mb / z4k / ...）
@@ -82,6 +88,7 @@ fn resolve_api_key(frontend_key: Option<String>) -> Option<String> {
 /// 错误信息统一格式为 `CODE|message`，`CODE` 可能取值：
 /// - `INVALID_CATEGORY` / `INVALID_TYPE`：参数校验失败
 /// - `NETWORK_ERROR` / `READ_ERROR` / `CLIENT_ERROR` / `EMPTY_RESPONSE`：网络与读取异常
+/// - `AVIF_DECODE_ERROR` / `ENCODE_ERROR` / `TRANSCODE_ERROR`：AVIF 转码失败
 /// - 文档错误码：`NOT_FOUND`、`INTERNAL_SERVER_ERROR`，以及鉴权/限流类（401/402/403/429 等）
 pub async fn get_random_image(
     category: Option<String>,
@@ -150,6 +157,11 @@ pub async fn get_random_image(
         if bytes.is_empty() {
             return Err("EMPTY_RESPONSE|接口返回了空内容".to_string());
         }
+        // AVIF 交给前端 Rune 解码器会显示空白，这里在阻塞线程池里转成 JPEG/PNG（4K 解码约 150~300ms）
+        let raw = bytes.to_vec();
+        let bytes = tokio::task::spawn_blocking(move || transcode_avif_if_needed(raw))
+            .await
+            .map_err(|e| format!("TRANSCODE_ERROR|图片转换任务失败: {e}"))??;
         return Ok(STANDARD.encode(&bytes));
     }
 
@@ -182,6 +194,37 @@ pub async fn get_random_image(
     };
 
     Err(format!("{err_code}|HTTP {status} {retry_hint}{err_message}"))
+}
+
+/// 随机图片接口返回 AVIF 时转成前端能解码的格式：不带透明通道转 JPEG，带透明通道转 PNG。
+/// 其它格式（JPEG / PNG / WebP / GIF）原样返回。
+fn transcode_avif_if_needed(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if !crate::avif::is_avif(&bytes) {
+        return Ok(bytes);
+    }
+    let img = crate::avif::decode(&bytes)
+        .map_err(|e| format!("AVIF_DECODE_ERROR|AVIF 图片解码失败: {e}"))?;
+    let mut out = Vec::new();
+    if img.has_alpha {
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(
+                &img.pixels,
+                img.width,
+                img.height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|e| format!("ENCODE_ERROR|AVIF 转 PNG 失败: {e}"))?;
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92)
+            .write_image(
+                &img.pixels,
+                img.width,
+                img.height,
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|e| format!("ENCODE_ERROR|AVIF 转 JPEG 失败: {e}"))?;
+    }
+    Ok(out)
 }
 
 /// 将随机图片的 base64 数据写入磁盘（用于「下载图片」功能）。

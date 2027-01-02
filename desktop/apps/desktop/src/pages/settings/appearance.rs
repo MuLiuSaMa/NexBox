@@ -622,17 +622,18 @@ fn build_custom_bg_group(s: &AppState) -> El {
 
         // preset thumbnails
         if mode == "preset" {
-            let preset_bytes: [&[u8]; 4] = [
+            let preset_bytes: [&[u8]; 5] = [
                 include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset1.webp")),
                 include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset2.webp")),
                 include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset3.webp")),
                 include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset4.webp")),
+                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset5.webp")),
             ];
-            let mut row_el = row().key("bg-preset-row").w_full().justify_end().gap(8.0).frame_motion(rune::Anim::INSTANT);
-            for i in 0..4usize {
+            let mut row_el = row().key("bg-preset-row").w_full().flex_wrap().justify_end().gap(8.0).frame_motion(rune::Anim::INSTANT);
+            for i in 0..preset_bytes.len() {
                 let sel = st.active_preset_index == i;
                 let bc = if sel { active_slot_border(&pal) } else { card_b };
-                let img = c::embedded_img(&format!("bg:preset{}", i + 1), preset_bytes[i], 180.0, 156.0, 86.0, SurfaceFit::Fill);
+                let img = c::embedded_img(&format!("bg:preset{}", i + 1), preset_bytes[i], 240.0, 156.0, 86.0, SurfaceFit::Fill);
                 let mut slot = el()
                     .key(format!("bg-preset-slot-{i}"))
                     .w(160.0)

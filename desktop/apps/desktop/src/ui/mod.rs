@@ -16,13 +16,13 @@ pub mod viewport;
 pub use button::{btn, danger_btn, ghost_btn, icon_btn, icon_btn_size, Button, BtnSize, BtnVariant};
 pub use controls::{badge, divider, h_divider, kbd, progress_bar, radio, spin_angle, spinner};
 pub use checkbox::checkbox;
-pub use input::{glass_input_shell, glass_input_style, input, input_sized, input_with_submit, textarea, InputSize};
-pub use modal::{confirm_dialog, modal, modal_styled, portal_modal, toast_host, APP_MODAL_ROOT, ModalOpts};
+pub use input::{glass_input_shell, glass_input_style, input, input_sized, input_sm_with_submit, input_with_submit, textarea, InputSize};
+pub use modal::{confirm_dialog, modal, modal_styled, modal_styled_with_overlay, portal_modal, toast_host, APP_MODAL_ROOT, ModalOpts};
 pub use scroll::{scroll_col, scroll_x_row, v_scroll_with_bar};
-pub use select::{custom_select, custom_select_dir, SelectOption};
+pub use select::{custom_select, custom_select_dir, custom_select_full, custom_select_full_no_spring, SelectOption};
 pub use slider::{slider, slider_size, slider_step, slider_step_live, slider_with_opts, SliderOpts};
-pub use switch::{switch, switch_keyed, switch_sized, SwitchSize};
-pub use tabs::{island_tab_bar, island_tab_bar_no_anim, island_tabs, island_tabs_full};
+pub use switch::{switch, switch_keyed, switch_no_spring, switch_sized, SwitchSize};
+pub use tabs::{island_tab_bar, island_tab_bar_no_anim, island_tabs, island_tabs_full, island_tabs_full_no_spring};
 
 pub use theme_switch::{theme_switch, theme_switch_sized, ThemeSwitchSize};
 pub use viewport::{popover_backdrop, set_viewport_size, viewport_size};

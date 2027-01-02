@@ -5,7 +5,7 @@
 use rune::{icon, row, BackdropBlur, Color, El, Spring, Tx};
 
 use crate::icons;
-use crate::shell::{close_dialog, game_mode_switch, global_search};
+use crate::shell::{close_dialog, game_mode_switch};
 use crate::shell::ui_state::with_ui;
 use crate::state::AppState;
 use crate::theme::{hex, rgba};
@@ -21,10 +21,9 @@ pub fn view(s: &AppState) -> El {
 
 pub fn view_with(s: &AppState, is_maximized: bool) -> El {
     let dark = s.dark;
-    let (is_top, search_visible, game_mode_visible, page_fs) = with_ui(|u| {
+    let (is_top, game_mode_visible, page_fs) = with_ui(|u| {
         (
             u.nav_position == "top",
-            u.search_bar_visible,
             u.game_mode_visible,
             u.page_fs,
         )
@@ -49,23 +48,15 @@ pub fn view_with(s: &AppState, is_maximized: bool) -> El {
         hex(0xE2E8F0)
     };
 
-    // Left group: ml = 16px (top nav) or 112px (left nav) + bar pl=16 -> content x = 32 or 128.
-    let mut left_group = row()
+    // Left group keeps the spacer only; the search trigger + dropdown are mounted as a live
+    // shell slot by `global_search::shell_view` (outside the memoized title bar) so search
+    // typing/open state never rebuilds or fades the glass bar.
+    let left_group = row()
         .items_center()
         .gap(12.0)
         .ml(if is_top { 16.0 } else { 112.0 })
         .no_window_drag()
         .motion(Spring::new(0.4, 0.0));
-
-    if search_visible {
-        left_group = left_group.child(
-            el_or_row()
-                .opacity(if page_fs { 0.0 } else { 1.0 })
-                .hidden(page_fs)
-                .no_window_drag()
-                .child(global_search::bar_view(s)),
-        );
-    }
 
     // Right controls HStack spacing=1 (4px), h=40px, align center.
     let mut right_group = row().h(40.0).items_center().gap(4.0).no_window_drag();

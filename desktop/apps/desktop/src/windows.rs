@@ -56,6 +56,18 @@ pub fn register_created_window(label: &str, wh: WindowHandle, ctx: &AppContext) 
     ctx.register_window_handle(label, ops);
 }
 
+/// 主窗口的 Rune 句柄（创建之后才拿得到）。
+pub(crate) fn main_window() -> Option<WindowHandle> {
+    windows_map().read().unwrap_or_else(|e| e.into_inner()).get("main").cloned()
+}
+
+/// 唤醒主事件循环，让 poll 跑一遍。供 UI 线程上拿不到 `Tx` 的地方（如窗口过程）使用。
+pub(crate) fn wake_main_app() {
+    if let Some(h) = APP_HANDLE.get() {
+        h.wake();
+    }
+}
+
 fn hwnd_cache() -> &'static RwLock<HashMap<String, isize>> {
     static CACHE: OnceLock<RwLock<HashMap<String, isize>>> = OnceLock::new();
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
@@ -276,7 +288,11 @@ impl WindowHandleOps for RuneWindowOps {
 
     fn show(&self) -> HostResult<()> {
         if self.label == "main" {
-            if let Some(h) = APP_HANDLE.get() { h.show(); return Ok(()); }
+            if let Some(h) = APP_HANDLE.get() {
+                let _ = self.set_skip_taskbar(false);
+                h.show();
+                return Ok(());
+            }
         }
         if uses_hide_on_close(&self.label) {
             self.wh.open();
@@ -320,7 +336,11 @@ impl WindowHandleOps for RuneWindowOps {
 
     fn set_focus(&self) -> HostResult<()> {
         if self.label == "main" {
-            if let Some(h) = APP_HANDLE.get() { h.focus(); return Ok(()); }
+            if let Some(h) = APP_HANDLE.get() {
+                let _ = self.set_skip_taskbar(false);
+                h.focus();
+                return Ok(());
+            }
         }
         self.wh.focus();
         if let Some(h) = hwnd_for(&self.label, &self.wh) {
@@ -331,10 +351,34 @@ impl WindowHandleOps for RuneWindowOps {
 
     fn unminimize(&self) -> HostResult<()> {
         if self.label == "main" {
-            if let Some(h) = APP_HANDLE.get() { h.open(); return Ok(()); }
+            if let Some(h) = APP_HANDLE.get() {
+                let _ = self.set_skip_taskbar(false);
+                h.open();
+                return Ok(());
+            }
         }
         self.wh.open();
         Ok(())
+    }
+
+    fn minimize(&self) -> HostResult<()> {
+        if self.label == "main" {
+            if let Some(h) = APP_HANDLE.get() {
+                h.minimize();
+                return Ok(());
+            }
+        }
+        #[cfg(windows)]
+        if let Some(h) = hwnd_for(&self.label, &self.wh) {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    h,
+                    windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE,
+                );
+            }
+            return Ok(());
+        }
+        Err("minimize not supported".into())
     }
 
     fn center(&self) -> HostResult<()> {
@@ -449,7 +493,13 @@ impl WindowHandleOps for RuneWindowOps {
             unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::*;
                 let cur = GetWindowLongPtrW(h, GWL_EXSTYLE);
-                let next = if skip { cur | WS_EX_TOOLWINDOW.0 as isize } else { cur & !(WS_EX_TOOLWINDOW.0 as isize) };
+                let next = if skip {
+                    (cur | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize)
+                } else if self.label == "main" {
+                    (cur & !(WS_EX_TOOLWINDOW.0 as isize)) | WS_EX_APPWINDOW.0 as isize
+                } else {
+                    cur & !(WS_EX_TOOLWINDOW.0 as isize)
+                };
                 SetWindowLongPtrW(h, GWL_EXSTYLE, next);
                 let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
             }

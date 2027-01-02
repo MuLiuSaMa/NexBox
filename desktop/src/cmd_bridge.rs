@@ -4542,6 +4542,434 @@ pub async fn invoke(
         })
             .await
             .map_err(|e| format!("join error: {e}"))?,
+        "mc_get_state" | "minecraft::mc_get_state" | "crate::minecraft::mc_get_state" => {
+        let v_arg_0 = ctx_owned.clone();
+        let out = (crate::minecraft::mc_get_state(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_save_config" | "minecraft::mc_save_config" | "crate::minecraft::mc_save_config" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "config", "config")?;
+        let out = (crate::minecraft::mc_save_config(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_pick_game_dir" | "minecraft::mc_pick_game_dir" | "crate::minecraft::mc_pick_game_dir" => {
+        let out = (crate::minecraft::mc_pick_game_dir()).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_pick_java" | "minecraft::mc_pick_java" | "crate::minecraft::mc_pick_java" => {
+        let out = (crate::minecraft::mc_pick_java()).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_pick_cache_dir" | "minecraft::mc_pick_cache_dir" | "crate::minecraft::mc_pick_cache_dir" => {
+        let out = (crate::minecraft::mc_pick_cache_dir()).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_pick_skin" | "minecraft::mc_pick_skin" | "crate::minecraft::mc_pick_skin" => {
+        let out = (crate::minecraft::mc_pick_skin()).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_import_skin" | "minecraft::mc_import_skin" | "crate::minecraft::mc_import_skin" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "path", "path")?;
+        let out = (crate::minecraft::mc_import_skin(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_pick_cape" | "minecraft::mc_pick_cape" | "crate::minecraft::mc_pick_cape" => {
+        let out = (crate::minecraft::mc_pick_cape()).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_import_cape" | "minecraft::mc_import_cape" | "crate::minecraft::mc_import_cape" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "path", "path")?;
+        let out = (crate::minecraft::mc_import_cape(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_refresh_java" | "minecraft::mc_refresh_java" | "crate::minecraft::mc_refresh_java" => {
+        let v_arg_0 = ctx_owned.clone();
+        let out = (crate::minecraft::mc_refresh_java(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_add_java" | "minecraft::mc_add_java" | "crate::minecraft::mc_add_java" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "path", "path")?;
+        let out = (crate::minecraft::mc_add_java(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_remove_java" | "minecraft::mc_remove_java" | "crate::minecraft::mc_remove_java" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "path", "path")?;
+        let out = (crate::minecraft::mc_remove_java(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_cancel_download" | "minecraft::mc_cancel_download" | "crate::minecraft::mc_cancel_download" => {
+        let v_arg_0 = req(&args, "task_id", "taskId")?;
+        let out = (crate::minecraft::mc_cancel_download(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_reveal_path" | "minecraft::mc_reveal_path" | "crate::minecraft::mc_reveal_path" => {
+        let v_arg_0 = req(&args, "path", "path")?;
+        let out = (crate::minecraft::mc_reveal_path(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_open_dir" | "minecraft::mc_open_dir" | "crate::minecraft::mc_open_dir" => {
+        let v_arg_0 = req(&args, "path", "path")?;
+        let out = (crate::minecraft::mc_open_dir(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_java_download_versions" | "minecraft::mc_java_download_versions" | "crate::minecraft::mc_java_download_versions" => {
+        let v_arg_0 = ctx_owned.clone();
+        let out = (crate::minecraft::mc_java_download_versions(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_download_java" | "minecraft::mc_download_java" | "crate::minecraft::mc_download_java" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "version", "version")?;
+        let out = (crate::minecraft::mc_download_java(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_memory_info" | "minecraft::mc_memory_info" | "crate::minecraft::mc_memory_info" => {
+        let out = (crate::minecraft::mc_memory_info()).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_list_versions" | "minecraft::mc_list_versions" | "crate::minecraft::mc_list_versions" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "force", "force")?;
+        let out = (crate::minecraft::mc_list_versions(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_list_loaders" | "minecraft::mc_list_loaders" | "crate::minecraft::mc_list_loaders" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "loader_type", "loaderType")?;
+        let v_arg_2 = req(&args, "mc_version", "mcVersion")?;
+        let out = (crate::minecraft::mc_list_loaders(v_arg_0, v_arg_1, v_arg_2)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_install_version" | "minecraft::mc_install_version" | "crate::minecraft::mc_install_version" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "version", "version")?;
+        let v_arg_2 = opt(&args, "loader", "loader")?;
+        let out = (crate::minecraft::mc_install_version(v_arg_0, v_arg_1, v_arg_2)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_install_modpack" | "minecraft::mc_install_modpack" | "crate::minecraft::mc_install_modpack" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "path", "path")?;
+        let v_arg_2 = req(&args, "url", "url")?;
+        let v_arg_3 = req(&args, "file_name", "fileName")?;
+        let v_arg_4 = req(&args, "sha1", "sha1")?;
+        let v_arg_5 = req(&args, "size", "size")?;
+        let v_arg_6 = req(&args, "name", "name")?;
+        let out = (crate::minecraft::mc_install_modpack(v_arg_0, v_arg_1, v_arg_2, v_arg_3, v_arg_4, v_arg_5, v_arg_6)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_uninstall_version" | "minecraft::mc_uninstall_version" | "crate::minecraft::mc_uninstall_version" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "version", "version")?;
+        let out = (crate::minecraft::mc_uninstall_version(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_instance_scan" | "minecraft::mc_instance_scan" | "crate::minecraft::mc_instance_scan" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "version", "version")?;
+        let out = (crate::minecraft::mc_instance_scan(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_instance_toggle_mod" | "minecraft::mc_instance_toggle_mod" | "crate::minecraft::mc_instance_toggle_mod" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "version", "version")?;
+        let v_arg_2 = req(&args, "file_name", "fileName")?;
+        let v_arg_3 = req(&args, "enable", "enable")?;
+        let out = (crate::minecraft::mc_instance_toggle_mod(v_arg_0, v_arg_1, v_arg_2, v_arg_3)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_instance_add_server" | "minecraft::mc_instance_add_server" | "crate::minecraft::mc_instance_add_server" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "version", "version")?;
+        let v_arg_2 = req(&args, "name", "name")?;
+        let v_arg_3 = req(&args, "address", "address")?;
+        let out = (crate::minecraft::mc_instance_add_server(v_arg_0, v_arg_1, v_arg_2, v_arg_3)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_instance_delete_server" | "minecraft::mc_instance_delete_server" | "crate::minecraft::mc_instance_delete_server" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "version", "version")?;
+        let v_arg_2 = req(&args, "address", "address")?;
+        let out = (crate::minecraft::mc_instance_delete_server(v_arg_0, v_arg_1, v_arg_2)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_instance_world_data" | "minecraft::mc_instance_world_data" | "crate::minecraft::mc_instance_world_data" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "version", "version")?;
+        let v_arg_2 = req(&args, "folder", "folder")?;
+        let out = (crate::minecraft::mc_instance_world_data(v_arg_0, v_arg_1, v_arg_2)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_search" | "minecraft::mc_resource_search" | "crate::minecraft::mc_resource_search" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "resource_type", "resourceType")?;
+        let v_arg_2 = req(&args, "query", "query")?;
+        let v_arg_3 = req(&args, "game_version", "gameVersion")?;
+        let v_arg_4 = req(&args, "category", "category")?;
+        let v_arg_5 = req(&args, "mod_loader", "modLoader")?;
+        let v_arg_6 = req(&args, "sort", "sort")?;
+        let v_arg_7 = req(&args, "page", "page")?;
+        let v_arg_8 = req(&args, "page_size", "pageSize")?;
+        let v_arg_9 = req(&args, "source", "source")?;
+        let out = (crate::minecraft::mc_resource_search(v_arg_0, v_arg_1, v_arg_2, v_arg_3, v_arg_4, v_arg_5, v_arg_6, v_arg_7, v_arg_8, v_arg_9)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_categories" | "minecraft::mc_resource_categories" | "crate::minecraft::mc_resource_categories" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "resource_type", "resourceType")?;
+        let v_arg_2 = req(&args, "source", "source")?;
+        let out = (crate::minecraft::mc_resource_categories(v_arg_0, v_arg_1, v_arg_2)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_detail" | "minecraft::mc_resource_detail" | "crate::minecraft::mc_resource_detail" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "resource_type", "resourceType")?;
+        let v_arg_2 = req(&args, "project_id", "projectId")?;
+        let v_arg_3 = req(&args, "source", "source")?;
+        let out = (crate::minecraft::mc_resource_detail(v_arg_0, v_arg_1, v_arg_2, v_arg_3)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_files" | "minecraft::mc_resource_files" | "crate::minecraft::mc_resource_files" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "resource_type", "resourceType")?;
+        let v_arg_2 = req(&args, "project_id", "projectId")?;
+        let v_arg_3 = req(&args, "game_version", "gameVersion")?;
+        let v_arg_4 = req(&args, "mod_loader", "modLoader")?;
+        let v_arg_5 = req(&args, "source", "source")?;
+        let out = (crate::minecraft::mc_resource_files(v_arg_0, v_arg_1, v_arg_2, v_arg_3, v_arg_4, v_arg_5)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_dependencies" | "minecraft::mc_resource_dependencies" | "crate::minecraft::mc_resource_dependencies" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "resource_type", "resourceType")?;
+        let v_arg_2 = req(&args, "source", "source")?;
+        let v_arg_3 = req(&args, "project_ids", "projectIds")?;
+        let out = (crate::minecraft::mc_resource_dependencies(v_arg_0, v_arg_1, v_arg_2, v_arg_3)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_translate" | "minecraft::mc_resource_translate" | "crate::minecraft::mc_resource_translate" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "items", "items")?;
+        let out = (crate::minecraft::mc_resource_translate(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_install" | "minecraft::mc_resource_install" | "crate::minecraft::mc_resource_install" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "instance_id", "instanceId")?;
+        let v_arg_2 = req(&args, "resource_type", "resourceType")?;
+        let v_arg_3 = req(&args, "file_name", "fileName")?;
+        let v_arg_4 = req(&args, "download_url", "downloadUrl")?;
+        let v_arg_5 = req(&args, "sha1", "sha1")?;
+        let v_arg_6 = req(&args, "size", "size")?;
+        let out = (crate::minecraft::mc_resource_install(v_arg_0, v_arg_1, v_arg_2, v_arg_3, v_arg_4, v_arg_5, v_arg_6)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_install_bundle" | "minecraft::mc_resource_install_bundle" | "crate::minecraft::mc_resource_install_bundle" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "instance_id", "instanceId")?;
+        let v_arg_2 = req(&args, "resource_type", "resourceType")?;
+        let v_arg_3 = req(&args, "file_name", "fileName")?;
+        let v_arg_4 = req(&args, "download_url", "downloadUrl")?;
+        let v_arg_5 = req(&args, "sha1", "sha1")?;
+        let v_arg_6 = req(&args, "size", "size")?;
+        let v_arg_7 = req(&args, "dependency_ids", "dependencyIds")?;
+        let v_arg_8 = req(&args, "source", "source")?;
+        let v_arg_9 = req(&args, "game_version", "gameVersion")?;
+        let v_arg_10 = req(&args, "mod_loader", "modLoader")?;
+        let out = (crate::minecraft::mc_resource_install_bundle(v_arg_0, v_arg_1, v_arg_2, v_arg_3, v_arg_4, v_arg_5, v_arg_6, v_arg_7, v_arg_8, v_arg_9, v_arg_10)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_install_modpack" | "minecraft::mc_resource_install_modpack" | "crate::minecraft::mc_resource_install_modpack" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "resource_type", "resourceType")?;
+        let v_arg_2 = req(&args, "file_name", "fileName")?;
+        let v_arg_3 = req(&args, "download_url", "downloadUrl")?;
+        let v_arg_4 = req(&args, "sha1", "sha1")?;
+        let v_arg_5 = req(&args, "size", "size")?;
+        let v_arg_6 = req(&args, "instance_name", "instanceName")?;
+        let v_arg_7 = req(&args, "icon_url", "iconUrl")?;
+        let out = (crate::minecraft::mc_resource_install_modpack(v_arg_0, v_arg_1, v_arg_2, v_arg_3, v_arg_4, v_arg_5, v_arg_6, v_arg_7)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_resource_download" | "minecraft::mc_resource_download" | "crate::minecraft::mc_resource_download" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "resource_type", "resourceType")?;
+        let v_arg_2 = req(&args, "file_name", "fileName")?;
+        let v_arg_3 = req(&args, "download_url", "downloadUrl")?;
+        let v_arg_4 = req(&args, "sha1", "sha1")?;
+        let v_arg_5 = req(&args, "size", "size")?;
+        let v_arg_6 = req(&args, "dest_path", "destPath")?;
+        let out = (crate::minecraft::mc_resource_download(v_arg_0, v_arg_1, v_arg_2, v_arg_3, v_arg_4, v_arg_5, v_arg_6)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_auth_begin" | "minecraft::mc_auth_begin" | "crate::minecraft::mc_auth_begin" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "mode", "mode")?;
+        let out = (crate::minecraft::mc_auth_begin(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_auth_cancel" | "minecraft::mc_auth_cancel" | "crate::minecraft::mc_auth_cancel" => {
+        let v_arg_0 = ctx_owned.clone();
+        let out = (crate::minecraft::mc_auth_cancel(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_auth_logout" | "minecraft::mc_auth_logout" | "crate::minecraft::mc_auth_logout" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "account_id", "accountId")?;
+        let out = (crate::minecraft::mc_auth_logout(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_auth_set_active" | "minecraft::mc_auth_set_active" | "crate::minecraft::mc_auth_set_active" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "account_id", "accountId")?;
+        let out = (crate::minecraft::mc_auth_set_active(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_offline_login" | "minecraft::mc_offline_login" | "crate::minecraft::mc_offline_login" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "name", "name")?;
+        let out = (crate::minecraft::mc_offline_login(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_refresh_account" | "minecraft::mc_refresh_account" | "crate::minecraft::mc_refresh_account" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "account_id", "accountId")?;
+        let out = (crate::minecraft::mc_refresh_account(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_littleskin_login" | "minecraft::mc_littleskin_login" | "crate::minecraft::mc_littleskin_login" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "username", "username")?;
+        let v_arg_2 = req(&args, "password", "password")?;
+        let out = (crate::minecraft::mc_littleskin_login(v_arg_0, v_arg_1, v_arg_2)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_littleskin_select" | "minecraft::mc_littleskin_select" | "crate::minecraft::mc_littleskin_select" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "profile_id", "profileId")?;
+        let out = (crate::minecraft::mc_littleskin_select(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_launch_game" | "minecraft::mc_launch_game" | "crate::minecraft::mc_launch_game" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "version", "version")?;
+        let v_arg_2 = opt(&args, "account_id", "accountId")?;
+        let v_arg_3 = opt(&args, "server", "server")?;
+        let v_arg_4 = opt(&args, "world", "world")?;
+        let out = (crate::minecraft::mc_launch_game(v_arg_0, v_arg_1, v_arg_2, v_arg_3, v_arg_4)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_get_launch_state" | "minecraft::mc_get_launch_state" | "crate::minecraft::mc_get_launch_state" => {
+        let out = (crate::minecraft::mc_get_launch_state()).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_kill_game" | "minecraft::mc_kill_game" | "crate::minecraft::mc_kill_game" => {
+        let out = (crate::minecraft::mc_kill_game()).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_cancel_launch" | "minecraft::mc_cancel_launch" | "crate::minecraft::mc_cancel_launch" => {
+        let v_arg_0 = ctx_owned.clone();
+        let out = (crate::minecraft::mc_cancel_launch(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_servers_list" | "minecraft::mc_servers_list" | "crate::minecraft::mc_servers_list" => {
+        let v_arg_0 = ctx_owned.clone();
+        let out = (crate::minecraft::mc_servers_list(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_server_add" | "minecraft::mc_server_add" | "crate::minecraft::mc_server_add" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "name", "name")?;
+        let v_arg_2 = req(&args, "address", "address")?;
+        let out = (crate::minecraft::mc_server_add(v_arg_0, v_arg_1, v_arg_2)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_server_update" | "minecraft::mc_server_update" | "crate::minecraft::mc_server_update" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "id", "id")?;
+        let v_arg_2 = req(&args, "name", "name")?;
+        let v_arg_3 = req(&args, "address", "address")?;
+        let out = (crate::minecraft::mc_server_update(v_arg_0, v_arg_1, v_arg_2, v_arg_3)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_server_remove" | "minecraft::mc_server_remove" | "crate::minecraft::mc_server_remove" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "id", "id")?;
+        let out = (crate::minecraft::mc_server_remove(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_server_ping" | "minecraft::mc_server_ping" | "crate::minecraft::mc_server_ping" => {
+        let v_arg_0 = req(&args, "address", "address")?;
+        let out = (crate::minecraft::mc_server_ping(v_arg_0)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
+        "mc_open_path" | "minecraft::mc_open_path" | "crate::minecraft::mc_open_path" => {
+        let v_arg_0 = ctx_owned.clone();
+        let v_arg_1 = req(&args, "which", "which")?;
+        let out = (crate::minecraft::mc_open_path(v_arg_0, v_arg_1)).await;
+        let out = out.map_err(|e| json_err(&e))?;
+        serde_json::to_value(out).map_err(|e| e.to_string())
+    },
         "game_tunnel_get_state" | "game_tunnel::game_tunnel_get_state" | "crate::game_tunnel::game_tunnel_get_state" => {
         let v_arg_0 = ctx_owned.clone();
         let out = (crate::game_tunnel::game_tunnel_get_state(v_arg_0)).await;
@@ -5320,6 +5748,62 @@ pub fn supported_commands() -> Vec<&'static str> {
         "bsod_log::bsod_collect_evidence",
         "bsod_log::bsod_open_dump_dir",
         "bsod_log::bsod_reveal_dump",
+        "minecraft::mc_get_state",
+        "minecraft::mc_save_config",
+        "minecraft::mc_pick_game_dir",
+        "minecraft::mc_pick_java",
+        "minecraft::mc_pick_cache_dir",
+        "minecraft::mc_pick_skin",
+        "minecraft::mc_import_skin",
+        "minecraft::mc_pick_cape",
+        "minecraft::mc_import_cape",
+        "minecraft::mc_refresh_java",
+        "minecraft::mc_add_java",
+        "minecraft::mc_remove_java",
+        "minecraft::mc_reveal_path",
+        "minecraft::mc_cancel_download",
+        "minecraft::mc_java_download_versions",
+        "minecraft::mc_download_java",
+        "minecraft::mc_memory_info",
+        "minecraft::mc_list_versions",
+        "minecraft::mc_list_loaders",
+        "minecraft::mc_install_version",
+        "minecraft::mc_install_modpack",
+        "minecraft::mc_uninstall_version",
+        "minecraft::mc_instance_scan",
+        "minecraft::mc_instance_toggle_mod",
+        "minecraft::mc_instance_add_server",
+        "minecraft::mc_instance_delete_server",
+        "minecraft::mc_instance_world_data",
+        "minecraft::mc_resource_search",
+        "minecraft::mc_resource_categories",
+        "minecraft::mc_resource_detail",
+        "minecraft::mc_resource_files",
+        "minecraft::mc_resource_dependencies",
+        "minecraft::mc_resource_translate",
+        "minecraft::mc_resource_install",
+        "minecraft::mc_resource_install_bundle",
+        "minecraft::mc_resource_install_modpack",
+        "minecraft::mc_resource_download",
+        "minecraft::mc_open_dir",
+        "minecraft::mc_auth_begin",
+        "minecraft::mc_auth_cancel",
+        "minecraft::mc_auth_logout",
+        "minecraft::mc_auth_set_active",
+        "minecraft::mc_offline_login",
+        "minecraft::mc_littleskin_login",
+        "minecraft::mc_littleskin_select",
+        "minecraft::mc_refresh_account",
+        "minecraft::mc_launch_game",
+        "minecraft::mc_get_launch_state",
+        "minecraft::mc_kill_game",
+        "minecraft::mc_cancel_launch",
+        "minecraft::mc_servers_list",
+        "minecraft::mc_server_add",
+        "minecraft::mc_server_update",
+        "minecraft::mc_server_remove",
+        "minecraft::mc_server_ping",
+        "minecraft::mc_open_path",
         "game_tunnel::game_tunnel_get_state",
         "game_tunnel::game_tunnel_prepare",
         "game_tunnel::game_tunnel_start_host",

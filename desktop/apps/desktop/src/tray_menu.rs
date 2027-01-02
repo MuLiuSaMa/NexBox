@@ -220,10 +220,49 @@ fn on_popup_focus(_s: &mut AppState, focused: bool, _tx: &mut Tx) {
     if focused {
         return;
     }
-    if monotonic_ms().saturating_sub(OPEN_AT_MS.load(Ordering::SeqCst)) < 350 {
+    let elapsed = monotonic_ms().saturating_sub(OPEN_AT_MS.load(Ordering::SeqCst));
+    if elapsed < 350 {
+        return;
+    }
+    // 从隐藏图标浮层里打开菜单时，浮层关闭过程中会在几十毫秒后短暂抢回前台；
+    // 这是浮层自身在退出，不是用户点了别处，尝试把前台拿回来而不是关闭菜单。
+    #[cfg(windows)]
+    if elapsed < 1000 && foreground_is_shell_overflow() {
+        reclaim_foreground();
         return;
     }
     close_popup();
+}
+
+#[cfg(windows)]
+fn foreground_is_shell_overflow() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(fg, &mut buf);
+        let class = String::from_utf16_lossy(&buf[..n.clamp(0, buf.len() as i32) as usize]);
+        matches!(
+            class.as_str(),
+            "TopLevelWindowForOverflowXamlIsland" | "NotifyIconOverflowWindow"
+        )
+    }
+}
+
+#[cfg(windows)]
+fn reclaim_foreground() {
+    use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+    let wh = popup_slot().lock().ok().and_then(|g| g.as_ref().cloned());
+    if let Some(wh) = wh {
+        if let Some(hwnd) = crate::windows::exact_hwnd_for(&wh) {
+            unsafe {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
 }
 
 fn on_popup_key(_s: &mut AppState, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
@@ -242,7 +281,6 @@ fn position_popup(wh: &WindowHandle, icon_rect: Option<[i32; 4]>, win_w_pt: f32,
             GetMonitorInfoW, MonitorFromPoint, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
         };
         use windows::Win32::UI::HiDpi::GetDpiForWindow;
-        use windows::Win32::UI::WindowsAndMessaging::MoveWindow;
 
         let Some(hwnd) = crate::windows::exact_hwnd_for(wh) else { return };
         unsafe {
@@ -252,10 +290,10 @@ fn position_popup(wh: &WindowHandle, icon_rect: Option<[i32; 4]>, win_w_pt: f32,
             }
             use windows::Win32::UI::WindowsAndMessaging::{
                 GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
-                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-                WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
-                WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SIZEBOX,
-                WS_SYSMENU,
+                HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE,
+                WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+                WS_SIZEBOX, WS_SYSMENU,
             };
             // 纯 WS_POPUP：样式里没有标题栏，DWM 不画原生红叉；NCRP 交给 Rune 自己同步，避免外部偷改导致缓存失配。
             let cur_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
@@ -272,7 +310,7 @@ fn position_popup(wh: &WindowHandle, icon_rect: Option<[i32; 4]>, win_w_pt: f32,
             let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (cur_ex & !clear_ex) as isize);
 
             // DWMWA_SYSTEMBACKDROP_TYPE (38) = DWMSBT_NONE (1)：整窗背景保持关闭，
-            // 毛玻璃交给卡片上的 El::system_material（HostBackdropBrush，二者互斥）。
+            // 菜单外观由卡片自身的不透明底色决定，避免底层窗口（如隐藏图标浮层）透出来。
             let backdrop_none: i32 = 1;
             let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop_none as *const i32 as *const core::ffi::c_void, 4);
             // DWMWA_WINDOW_CORNER_PREFERENCE (33) = DWMWCP_ROUND (2)：窗口轮廓圆角。
@@ -315,7 +353,16 @@ fn position_popup(wh: &WindowHandle, icon_rect: Option<[i32; 4]>, win_w_pt: f32,
             let max_y = (work.bottom - h_px).max(min_y);
             let px = px.clamp(min_x, max_x);
             let py = py_pref.clamp(min_y, max_y);
-            let _ = MoveWindow(hwnd, px, py, w_px, h_px, false);
+            // 直接以 HWND_TOPMOST 定位，确保菜单位于隐藏图标浮层等置顶 shell 窗口之上。
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                px,
+                py,
+                w_px,
+                h_px,
+                SWP_NOACTIVATE,
+            );
         }
     }
     #[cfg(not(windows))]
@@ -341,10 +388,10 @@ fn run_entry_action(s: &mut AppState, id: &str) {
 
 pub fn tray_menu_view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let dark = s.dark;
-    // 半透明色调叠在原生 HostBackdropBrush Acrylic 之上（alpha 保持在 0~1 之间：
-    // 既触发原生毛玻璃，又让激活前首帧回退也是半透明的，不闪黑块）。
-    let card_bg = if dark { rgba(24, 24, 30, 0.20) } else { rgba(255, 255, 255, 0.30) };
-    let border_col = if dark { rgba(255, 255, 255, 0.14) } else { rgba(0, 0, 0, 0.08) };
+    // 接近不透明的菜单底色：Windows 11 的 HostBackdropBrush Acrylic 在部分环境/窗口上
+    // 不生效，低透明度底色会让菜单发虚、把后面的隐藏图标浮层/壁纸透出来，文字难以辨认。
+    let card_bg = if dark { rgba(32, 32, 38, 0.96) } else { rgba(250, 250, 252, 0.96) };
+    let border_col = if dark { rgba(255, 255, 255, 0.16) } else { rgba(0, 0, 0, 0.12) };
     let text_col = if dark { rgba(245, 245, 248, 0.97) } else { rgba(24, 26, 30, 0.96) };
     let sep_col = if dark { rgba(255, 255, 255, 0.10) } else { rgba(0, 0, 0, 0.07) };
     let hover_bg = if dark { rgba(255, 255, 255, 0.08) } else { rgba(0, 0, 0, 0.05) };
@@ -361,14 +408,7 @@ pub fn tray_menu_view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .pr(PAD)
         .fill(card_bg)
         .radius(8.0)
-        .border(1.0, border_col)
-        .system_material_with(
-            rune::SystemMaterial::Backdrop,
-            rune::MaterialParams::new()
-                .luminosity_opacity(0.35)
-                .tint_opacity(0.0)
-                .saturation(1.4),
-        );
+        .border(1.0, border_col);
 
     for (i, &(id, label)) in entries.iter().enumerate() {
         if i > 0 {

@@ -774,11 +774,8 @@ fn execute_handle_req(label: &str, req: HandleReq) {
             let _ = unsafe { wv.ExecuteScript(PCWSTR(wide.as_ptr()), &h) };
         }
         HandleReq::Cookies(reply_tx) => {
-            let mut src_pw = PWSTR::null();
-            let src = if unsafe { wv.Source(&mut src_pw) }.is_ok() && !src_pw.is_null() {
-                take_pwstr(src_pw)
-            } else { String::new() };
-            let url_str = if src.starts_with("http://") || src.starts_with("https://") { src } else { "https://music.163.com/".to_string() };
+            // 与 Tauri cookies() 一致返回整个 profile 的 Cookie，由各平台 domain_check 过滤；
+            // 不能按当前页 URL 过滤（汽水登录页是 blob: 同源页，且子域/SSO 跳转页会漏掉目标域 Cookie）。
             let cm_opt = wv.cast::<ICoreWebView2_2>().ok()
                 .and_then(|w2| unsafe { w2.CookieManager() }.ok());
             if let Some(cm) = cm_opt {
@@ -816,8 +813,7 @@ fn execute_handle_req(label: &str, req: HandleReq) {
                     }
                     Ok(())
                 }));
-                let wide: Vec<u16> = url_str.encode_utf16().chain(std::iter::once(0)).collect();
-                if let Err(e) = unsafe { cm.GetCookies(PCWSTR(wide.as_ptr()), &handler) } {
+                if let Err(e) = unsafe { cm.GetCookies(PWSTR::null(), &handler) } {
                     let tx_opt = { tx_cell.lock().unwrap_or_else(|e| e.into_inner()).take() }; if let Some(tx) = tx_opt { let _ = tx.send(Err(e.to_string())); }
                 }
             } else {

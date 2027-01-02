@@ -1021,7 +1021,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     if !st.loadouts.is_empty() {
-        let cols = if cx.window_size().0 >= 768.0 { 2 } else { 1 };
+        let win_w = cx.window_size().0;
+        let cols = if win_w >= 1680.0 { 4 } else if win_w >= 1240.0 { 3 } else if win_w >= 768.0 { 2 } else { 1 };
         let mut grid = col().w_full().equal_columns(cols).gap(16.0);
         for item in &st.loadouts {
             grid = grid.child(loadout_card(item, s));

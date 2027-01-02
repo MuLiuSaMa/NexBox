@@ -761,8 +761,8 @@ CURATED_DESC_ZH = {
     "delta_force::apply_dlss_model_preset": "应用三角洲行动 DLSS 模型预设（写驱动/游戏配置，SystemWrite）",
     "game_mode::game_mode_get_status": "查询游戏模式当前运行与生效状态",
     "game_mode::game_mode_get_config": "获取游戏模式当前配置",
-    "game_mode::game_mode_set_preset": "设置并切换到指定游戏模式预设（会调整系统电源/优化策略，SystemWrite）",
-    "game_mode::game_mode_set_auto": "设置游戏模式自动检测开关（写入配置并调整策略）",
+    "game_mode::game_mode_set_preset": "开启或关闭游戏模式（preset 传 regular 开启、default 关闭，SystemWrite）",
+    "game_mode::game_mode_set_auto": "设置游戏启动时自动打开游戏模式的开关（写入配置并即时生效）",
     "game_launcher::launch_game": "启动指定路径的本地游戏（通过 explorer.exe 以普通桌面权限拉起）",
 
     # ---- 界面、托盘与生命周期外的宿主设置 ----

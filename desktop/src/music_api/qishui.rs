@@ -501,6 +501,9 @@ pub fn qishui_status_info(cookie: &str) -> LoginInfo {
 /// 汽水音乐登录状态命令（带个人信息；网络失败时退回纯 cookie 判定）
 pub async fn qishui_status(app: crate::host::AppContext) -> Result<LoginInfo, String> {
     let cookie = crate::music_api::load_provider_cookie(&app, "qishui").await;
+    if !qishui_cookie_has_login(&cookie) {
+        return Ok(qishui_status_info(&cookie));
+    }
     if let Some(info) = qishui_fetch_profile(&cookie).await {
         return Ok(info);
     }

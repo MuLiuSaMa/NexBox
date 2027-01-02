@@ -378,7 +378,7 @@ pub fn poll_reorder(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     if crate::glass::perf_a2() {
         if let Some(st) = s.pages.tools.views.reorder_drag.as_ref() {
-            let region_key = sortable_region_key(&st.list_id, st.is_list);
+            let region_key = sortable_region_key(&st.list_id);
             let region = sortable_region(&region_key);
             if region.is_mounted() {
                 region.token().invalidate();
@@ -666,12 +666,16 @@ fn tool_cell(
     cell
 }
 
-fn sortable_region_key(list_id: &str, is_list: bool) -> String {
-    format!("tools-sortable-{}-{}", if is_list { "list" } else { "grid" }, list_id)
+/// One retained region per sortable list (`list_id`), shared by card/grid/list modes so switching
+/// layouts keeps the same keyed host and cells (cards spring to their new frames instead of the
+/// old tree fading out and a new one fading in, which also kills the glass backdrop blur).
+fn sortable_region_key(list_id: &str) -> String {
+    format!("tools-sortable-{}", list_id)
 }
 
-/// One `RetainedRegion` handle per mounted sortable grid/list instance (`list_id` + layout kind),
-/// so `/builtin-tools` and `/optimization` never share or duplicate a region handle in one pass.
+/// One `RetainedRegion` handle per mounted sortable list instance (`list_id`), shared across
+/// grid/compact/list modes. `/builtin-tools` and `/optimization` use distinct `list_id`s so they
+/// never share or duplicate a region handle in one pass.
 fn sortable_region(region_key: &str) -> Arc<rune::RetainedRegion> {
     static REGIONS: OnceLock<Mutex<HashMap<String, Arc<rune::RetainedRegion>>>> = OnceLock::new();
     let map = REGIONS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -725,8 +729,7 @@ fn view_cards(
     let sortable = reorder_key.is_some() && on_reorder.is_some();
     if crate::glass::perf_a2() && sortable {
         let list_id = reorder_key.unwrap_or("").to_string();
-        let is_list = mode.is_list();
-        let region_key = sortable_region_key(&list_id, is_list);
+        let region_key = sortable_region_key(&list_id);
         let region = sortable_region(&region_key);
         // Owned snapshot for the `'static` region builder; layout order stays `orig_ids` throughout
         // Move/auto-scroll (only `prop::OFFSET` moves, never taffy). On `Up` release a normal root
@@ -835,7 +838,7 @@ fn handle_reorder_drag(
             if next != prev {
                 tx.animated();
                 if crate::glass::perf_a2() {
-                    let region_key = sortable_region_key(list_id, is_list);
+                    let region_key = sortable_region_key(list_id);
                     let region = sortable_region(&region_key);
                     if region.is_mounted() {
                         tx.retained_only(region.token());

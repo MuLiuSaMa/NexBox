@@ -1,40 +1,21 @@
 ﻿# ============================================================
-# NexBox MSIX 打包脚本
-# 用途：生成可侧载测试 / 提交商店的 MSIX
-# 推荐入口：npm run msix:store
-#   自动执行 Rune Store release（store-build）构建 -> 直接 staging -> Assets/PRI/Manifest -> makeappx -> 自签，
-#   不再经过 payload.zip；默认（npm run msix 无参）也走 Rune release staging，
-#   只有显式传 -FromPayload 才解旧 installer\pack-payload.ps1 产物。
-#   已手动跑过 npm run rune:build:store 时可用 -FromRelease 跳过编译直接打包。
+# NexBox MSIX 一键打包脚本（Microsoft Store 最小能力版）
+# 入口：npm run msix:store
+#   固定执行 Rune Store release 构建（npm run rune:build:store）-> staging -> Assets/PRI/Manifest
+#   -> makeappx -> 自签测试证书签名，输出 msix/NexBox_<版本>_x64_mincaps.msix。
 # ============================================================
 param(
-    # 安装目录名由 Identity Name 决定：NexBox -> WindowsApps\NexBox_版本_x64_hash
     # Identity Name / Publisher 必须与 Partner Center 保留名和账号 Publisher ID 完全一致
     [string]$IdentityName = "MuLiuSaMa.NexBox",
     [string]$Publisher = "CN=30F199CB-855A-42F4-96A9-F43088B508BF",
     [string]$PublisherDisplayName = "MuLiu_SaMa",
-    [string]$CertPassword = "NexBoxTest",
-    # 最小能力模式：去掉 unvirtualizedResources（用于排查商店预处理 5001）
-    [switch]$MinimalCaps,
-    # 直接使用已构建的 desktop/target/dist-store/（薄壳 NexBox.exe + NexBox.dll）及源码资源 staging（不重新编译、不读 payload.zip）
-    [switch]$FromRelease,
-    # 先执行 npm run rune:build:store 构建 Rune Store release，再直接 staging
-    [switch]$BuildStore,
-    # 旧流程兼容：解 installer\src-tauri\payload.zip 做 staging（默认不启用，正式 MSIX 走 Rune release）
-    [switch]$FromPayload,
-    # 最小诊断模式：只保留主程序 exe（零中文文件名/零托管 dll/零资源，用于二分定位 5001）
-    [switch]$Diagnostic,
-    # 诊断模式下额外保留的条目，逗号分隔字符串（如 "monitor,resources"），用于增量二分
-    [string]$OnlyAdd = "",
-    # 通用剔除：从 staging 移除的相对路径，逗号分隔。默认剔除 icc-tools（触发微软商店审核/预处理不过）
-    [string]$RemoveFromStaging = "resources/binaries/icc-tools"
+    [string]$CertPassword = "NexBoxTest"
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $WorkDir = $PSScriptRoot
 $Staging = Join-Path $WorkDir "staging"
-$PayloadZip = Join-Path $Root "installer\src-tauri\payload.zip"
 $IconsDir = Join-Path $Root "desktop\icons"
 
 # --- SDK 工具定位 ---
@@ -50,22 +31,19 @@ Write-Host "[1/6] SDK 工具：$($sdkVer.Name)"
 $mainCargo = Join-Path $Root "desktop\Cargo.toml"
 $conf = Get-Content $mainCargo -Raw
 if ($conf -match '(?m)^version\s*=\s*"([\d\.]+)"') { $Version = $Matches[1] } else { throw "无法从 desktop/Cargo.toml 读取版本号" }
-# MSIX 版本号必须为四段式（如 9.5.3 -> 9.5.3.0）
+# MSIX 版本号必须为四段式（如 27.2.0 -> 27.2.0.0）
 $parts = $Version.Split('.')
 while ($parts.Count -lt 4) { $parts += '0' }
 $Version = $parts -join '.'
 Write-Host "[2/6] 应用版本：$Version"
 
-$shouldBuildRune = $BuildStore -or (-not $FromRelease -and -not $FromPayload)
-if ($shouldBuildRune) {
-    Write-Host "      正在构建 Rune Store release（npm run rune:build:store）..."
-    Push-Location $Root
-    try {
-        & npm run rune:build:store
-        if ($LASTEXITCODE -ne 0) { throw "Rune Store release 构建失败 (exit=$LASTEXITCODE)" }
-    } finally {
-        Pop-Location
-    }
+Write-Host "      正在构建 Rune Store release（npm run rune:build:store）..."
+Push-Location $Root
+try {
+    & npm run rune:build:store
+    if ($LASTEXITCODE -ne 0) { throw "Rune Store release 构建失败 (exit=$LASTEXITCODE)" }
+} finally {
+    Pop-Location
 }
 
 # --- 构建最新监控器，确保 staging 不包含旧二进制 ---
@@ -74,121 +52,79 @@ if (-not (Test-Path -LiteralPath $buildMonitor)) { throw "未找到监控器构�
 & $buildMonitor
 if (-not $?) { throw "NexBoxMonitor 构建失败" }
 
-# --- 准备 staging：默认直接从 Rune release 复制，仅 -FromPayload 走旧 payload.zip ---
+# --- 准备 staging：直接从 Rune Store release 复制 ---
 if (Test-Path $Staging) { Remove-Item $Staging -Recurse -Force }
 New-Item -ItemType Directory -Path $Staging -Force | Out-Null
-$useReleaseStaging = -not $FromPayload
-if ($useReleaseStaging) {
-    $mainExe = Join-Path $Root "desktop\target\dist-store\NexBox.exe"
-    $mainDll = Join-Path $Root "desktop\target\dist-store\NexBox.dll"
-    if (-not (Test-Path -LiteralPath $mainExe) -or -not (Test-Path -LiteralPath $mainDll)) {
-        throw "未找到 Rune Store 薄壳产物（NexBox.exe + NexBox.dll）：desktop\target\dist-store\，请先运行 npm run rune:build:store（或使用 -BuildStore 自动构建）"
-    }
-    # 目标显式写为小写 nexbox.exe / nexbox.dll 文件路径（与 AppxManifest Executable 及 exe.with_extension("dll") 一致）
-    Copy-Item -LiteralPath $mainExe -Destination (Join-Path $Staging "nexbox.exe") -Force
-    Copy-Item -LiteralPath $mainDll -Destination (Join-Path $Staging "nexbox.dll") -Force
 
-    $resourceDirs = @(
-        @{ Source = "desktop\resources"; Target = "resources" },
-        @{ Source = "power-plans"; Target = "power-plans" },
-        @{ Source = "monitor\bin\Release\net48"; Target = "monitor" },
-        @{ Source = "aq_registry"; Target = "aq_registry" },
-        @{ Source = "aq_registry_restore"; Target = "aq_registry_restore" },
-        @{ Source = "public\streamer-data"; Target = "streamer-data" },
-        @{ Source = "desktop\target\dist-store\i18n"; Target = "i18n" }
-    )
-    foreach ($item in $resourceDirs) {
-        $src = Join-Path $Root $item.Source
-        $dst = Join-Path $Staging $item.Target
-        if (-not (Test-Path $src)) {
-            Write-Warning "资源目录不存在，已跳过: $($item.Source)"
-            continue
-        }
-        New-Item -ItemType Directory -Path $dst -Force | Out-Null
-        Copy-Item (Join-Path $src "*") $dst -Recurse -Force
-    }
+$mainExe = Join-Path $Root "desktop\target\dist-store\NexBox.exe"
+$mainDll = Join-Path $Root "desktop\target\dist-store\NexBox.dll"
+if (-not (Test-Path -LiteralPath $mainExe) -or -not (Test-Path -LiteralPath $mainDll)) {
+    throw "未找到 Rune Store 薄壳产物（NexBox.exe + NexBox.dll）：desktop\target\dist-store\"
+}
+# 目标显式写为小写 nexbox.exe / nexbox.dll 文件路径（与 AppxManifest Executable 及 exe.with_extension("dll") 一致）
+Copy-Item -LiteralPath $mainExe -Destination (Join-Path $Staging "nexbox.exe") -Force
+Copy-Item -LiteralPath $mainDll -Destination (Join-Path $Staging "nexbox.dll") -Force
 
-    # Rune 打包字体外置在 exe 旁 fonts/*.woff2（只读 .woff2，.ttf/.otf 不进包避免白增约 33MB）
-    $fontsSrc = Join-Path $Root "public\fonts"
-    if (Test-Path $fontsSrc) {
-        $fontsDst = Join-Path $Staging "fonts"
-        New-Item -ItemType Directory -Path $fontsDst -Force | Out-Null
-        Get-ChildItem -LiteralPath $fontsSrc -Filter "*.woff2" -File | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $fontsDst $_.Name) -Force
-        }
-    } else {
-        Write-Warning "Rune 字体目录不存在（MiSans 将回退系统字体）: $fontsSrc"
+$resourceDirs = @(
+    @{ Source = "desktop\resources"; Target = "resources" },
+    @{ Source = "power-plans"; Target = "power-plans" },
+    @{ Source = "monitor\bin\Release\net48"; Target = "monitor" },
+    @{ Source = "aq_registry"; Target = "aq_registry" },
+    @{ Source = "aq_registry_restore"; Target = "aq_registry_restore" },
+    @{ Source = "public\streamer-data"; Target = "streamer-data" },
+    @{ Source = "desktop\target\dist-store\i18n"; Target = "i18n" }
+)
+foreach ($item in $resourceDirs) {
+    $src = Join-Path $Root $item.Source
+    $dst = Join-Path $Staging $item.Target
+    if (-not (Test-Path $src)) {
+        Write-Warning "资源目录不存在，已跳过: $($item.Source)"
+        continue
     }
+    New-Item -ItemType Directory -Path $dst -Force | Out-Null
+    Copy-Item (Join-Path $src "*") $dst -Recurse -Force
+}
 
-    # PawnIO_setup.exe 只保留 resources\binaries\ 下一份；nvapi64.lib 为链接期文件不随包分发。
-    foreach ($file in @("nvidiaProfileInspector.exe", "nvidiaProfileInspector.exe.config", "Reference.xml")) {
-        $src = Join-Path $Root $file
-        if (Test-Path $src) { Copy-Item $src (Join-Path $Staging $file) -Force }
-        else { Write-Warning "根目录资源不存在，已跳过: $file" }
+# Rune 打包字体外置在 exe 旁 fonts/*.woff2（只读 .woff2，.ttf/.otf 不进包避免白增约 33MB）
+$fontsSrc = Join-Path $Root "public\fonts"
+if (Test-Path $fontsSrc) {
+    $fontsDst = Join-Path $Staging "fonts"
+    New-Item -ItemType Directory -Path $fontsDst -Force | Out-Null
+    Get-ChildItem -LiteralPath $fontsSrc -Filter "*.woff2" -File | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $fontsDst $_.Name) -Force
     }
-
-    $stagingSourceLabel = "Rune release 直接 staging 完成"
 } else {
-    if (-not (Test-Path $PayloadZip)) {
-        throw "未找到 payload.zip，请先运行 installer\pack-payload.ps1；或移除 -FromPayload 改用 Rune release staging"
-    }
-    # payload.zip 现为 Zstd (method 93) ZIP，用系统 bsdtar 解压（原生支持 Zstd ZIP）。
-    $tarExe = Join-Path $env:WINDIR "System32\tar.exe"
-    & $tarExe -xf $PayloadZip -C $Staging
-    if ($LASTEXITCODE -ne 0) {
-        throw "bsdtar 解压 payload.zip 失败（exit $LASTEXITCODE）"
-    }
-    # MSIX 由系统接管卸载，卸载器不进包
-    Remove-Item (Join-Path $Staging "Uninstnexbox.exe") -Force -ErrorAction SilentlyContinue
-    $stagingSourceLabel = "payload 解包完成"
+    Write-Warning "Rune 字体目录不存在（MiSans 将回退系统字体）: $fontsSrc"
 }
-# winapp2.ini 已压缩内嵌进 DLL，运行时只读内嵌版本或 %AppData% 覆盖文件，安装目录这份不再分发。
-Remove-Item (Join-Path $Staging "resources\winapp2.ini") -Force -ErrorAction SilentlyContinue
-# 诊断模式：剥离一切除主程序外的内容（定位服务端 5001 是否由包内文件触发）
-if ($Diagnostic) {
-    $tmpAll = "$WorkDir\staging_full"
-    if (Test-Path $tmpAll) { Remove-Item $tmpAll -Recurse -Force }
-    Copy-Item $Staging $tmpAll -Recurse -Force
-    Get-ChildItem $Staging -Exclude "nexbox.exe", "nexbox.dll" | Remove-Item -Recurse -Force
-    foreach ($keep in ($OnlyAdd -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
-        if (Test-Path "$tmpAll\$keep") { Copy-Item "$tmpAll\$keep" "$Staging\$keep" -Recurse -Force }
-        else { Write-Host "  [WARN] 附加项不存在: $keep" }
-    }
-    Remove-Item $tmpAll -Recurse -Force
-    Write-Host "  [DIAG] 基线=nexbox.exe+nexbox.dll, 额外保留: $($OnlyAdd -join ', ')"
+
+# PawnIO_setup.exe 只保留 resources\binaries\ 下一份；nvapi64.lib 为链接期文件不随包分发。
+foreach ($file in @("nvidiaProfileInspector.exe", "nvidiaProfileInspector.exe.config", "Reference.xml")) {
+    $src = Join-Path $Root $file
+    if (Test-Path $src) { Copy-Item $src (Join-Path $Staging $file) -Force }
+    else { Write-Warning "根目录资源不存在，已跳过: $file" }
 }
-# 通用剔除：从 staging 移除指定相对路径（正常/诊断模式均生效），如 icc-tools 等触发商店预处理 5001 的文件
-foreach ($rm in ($RemoveFromStaging -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+
+# winapp2.ini 已压缩内嵌进 DLL，不再随包分发；icc-tools 会触发商店审核/预处理不过，固定剔除。
+foreach ($rm in @("resources\winapp2.ini", "resources\binaries\icc-tools")) {
     $rp = Join-Path $Staging $rm
     if (Test-Path $rp) { Remove-Item $rp -Recurse -Force; Write-Host "  [EXCLUDE] 已剔除: $rm" }
-    else { Write-Host "  [WARN] 剔除目标不存在: $rm" }
 }
-Write-Host "[3/6] ${stagingSourceLabel}：$((Get-ChildItem $Staging -Recurse -File | Measure-Object).Count) 个文件"
+Write-Host "[3/6] Rune Store release staging 完成：$((Get-ChildItem $Staging -Recurse -File | Measure-Object).Count) 个文件"
 
 # --- Assets 图标 ---
-# Assets 完全由本脚本重建（Store release 直接 staging / payload.zip 都不含 Assets）。每次打包重建 staging，
-# 因此 unplated 变体必须在此处随包重新生成，不能只手工放进 staging。
+# Assets 完全由本脚本重建，unplated 变体必须每次随包重新生成，否则任务栏/开始菜单会回退主题色底板。
 $Assets = "$Staging\Assets"
 New-Item -ItemType Directory -Path $Assets -Force | Out-Null
 foreach ($icon in @("Square44x44Logo.png", "Square150x150Logo.png", "StoreLogo.png")) {
     Copy-Item "$IconsDir\$icon" "$Assets\$icon" -Force
 }
-# 生成 altform-unplated / altform-lightunplated 变体（修复开始菜单/任务栏图标
-# 因缺少 unplated 资产被系统回退渲染为主题色底板（红底）的问题）。
-# 源图用 icon.png（512x512，带 Alpha 通道）；基名与 Square44x44Logo 引用一致。
-# PaddingPercent=100：本应用图标为实心圆角方块（full-bleed）设计，铺满画布，
-# 任务栏原样显示（同 Chrome/Spotify），不留微软 glyph 图标约定的 20% 透明边距。
 & "$WorkDir\gen-assets.ps1" -SourcePng "$IconsDir\icon.png" -OutDir $Assets -BaseName "Square44x44Logo" -PaddingPercent 100
 
-# PRI 说明：必须用 makepri 生成 resources.pri，否则 Shell（任务栏）无法通过 MRT
-# 限定符解析 targetsize-N / _altform-unplated 等变体（无 PRI 时平铺的限定符文件
-# 不会被 Shell 枚举），任务栏会回退到不透明的 Square44x44Logo.png 并绘制主题色底板。
-# PRI 只存文件路径索引，体积小；全量索引 staging 是 MSIX Packaging Tool 的标准做法。
+# PRI 必须用 makepri 生成 resources.pri，否则 Shell 无法解析 targetsize-N / _altform-unplated 变体。
 $MakePri = "$($sdkVer.FullName)\x64\makepri.exe"
 & $MakePri createconfig /cf "$WorkDir\priconfig.xml" /dq zh-cn /pv 10.0.0 /o | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "makepri createconfig 失败 (exit=$LASTEXITCODE)" }
-# 去掉 packaging 节（autoResourcePackage 拆分 Scale/Language/DXFL）：单包侧载不打包 bundle，
-# 拆分出的 resources.scale-N.pri 卫星文件可能不被加载，全部并入单个 resources.pri 最稳妥
+# 去掉 packaging 节（autoResourcePackage 拆分）：全部并入单个 resources.pri
 $cfg = Get-Content "$WorkDir\priconfig.xml" -Raw
 $cfg = $cfg -replace '(?s)\s*<packaging>.*?</packaging>', ''
 [System.IO.File]::WriteAllText("$WorkDir\priconfig.xml", $cfg, (New-Object System.Text.UTF8Encoding($false)))
@@ -196,22 +132,7 @@ $cfg = $cfg -replace '(?s)\s*<packaging>.*?</packaging>', ''
 if ($LASTEXITCODE -ne 0) { throw "makepri new 失败 (exit=$LASTEXITCODE)" }
 Write-Host "  [PRI] resources.pri 已生成：$((Get-Item "$Staging\resources.pri").Length) 字节"
 
-# --- AppxManifest.xml ---
-if ($MinimalCaps) {
-    $capsBlock = @"
-  <Capabilities>
-    <rescap:Capability Name="runFullTrust" />
-  </Capabilities>
-"@
-} else {
-    $capsBlock = @"
-  <Capabilities>
-    <rescap:Capability Name="runFullTrust" />
-    <rescap:Capability Name="unvirtualizedResources" />
-  </Capabilities>
-"@
-}
-
+# --- AppxManifest.xml（最小能力：仅 runFullTrust，不带 unvirtualizedResources） ---
 $manifest = @"
 <?xml version="1.0" encoding="utf-8"?>
 <Package
@@ -237,21 +158,22 @@ $manifest = @"
       <uap:VisualElements DisplayName="新境盒" Description="NexBox 全能系统工具箱" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
     </Application>
   </Applications>
-$capsBlock
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
 </Package>
 "@
 [System.IO.File]::WriteAllText("$Staging\AppxManifest.xml", $manifest, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "[4/6] AppxManifest.xml 已生成"
 
 # --- makeappx 打包 ---
-$suffix = ""; if ($MinimalCaps) { $suffix = "_mincaps" }; if ($Diagnostic) { $suffix = "_diag" + ($(if ($OnlyAdd.Count) { "-" + ($OnlyAdd -join "-") } else { "" })) }
-$MsixOut = "$WorkDir\NexBox_${Version}_x64$suffix.msix"
+$MsixOut = "$WorkDir\NexBox_${Version}_x64_mincaps.msix"
 if (Test-Path $MsixOut) { Remove-Item $MsixOut -Force }
 & $MakeAppx pack /d $Staging /p $MsixOut /o 2>&1 | Out-Null
 if (-not (Test-Path $MsixOut)) { throw "makeappx 打包失败" }
 Write-Host ("[5/6] MSIX 已生成：{0}  ({1:N1} MB)" -f $MsixOut, ((Get-Item $MsixOut).Length / 1MB))
 
-# --- 自签测试证书 + 签名（仅供本地侧载；商店提交不需要签名包） ---
+# --- 自签测试证书 + 签名（本地侧载验证用；提交商店后由微软重新签名） ---
 $PfxPath = Join-Path $WorkDir "NexBoxTest.pfx"
 $signingCert = $null
 $needExportPfx = $false
@@ -353,4 +275,3 @@ Write-Host "[6/6] 签名完成（signtool verify /pa: $($verify | Select-Object 
 Write-Host "`n=== 完成 ===" -ForegroundColor Green
 Write-Host "MSIX : $MsixOut"
 Write-Host "证书 : $PfxPath (密码 $CertPassword)"
-Write-Host "侧载 : 以管理员运行 install-msix.ps1"

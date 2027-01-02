@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use rune::{col, el, row, text, Color, El, GridTrack, Pixels, Spring, SurfaceFit, Tx};
+use rune::{col, el, row, text, Color, Cx, El, GridTrack, Pixels, Spring, SurfaceFit, Tx};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -427,29 +427,49 @@ fn icon_px(exe_path: &str, uri: &str) -> Option<Pixels> {
     })
 }
 
-fn tracks() -> [GridTrack; 7] {
-    [
-        GridTrack::new(260.0, 1.0),
-        GridTrack::fixed(96.0),
-        GridTrack::fixed(124.0),
-        GridTrack::fixed(116.0),
-        GridTrack::fixed(116.0),
-        GridTrack::fixed(196.0),
-        GridTrack::fixed(84.0),
-    ]
+fn tracks(compact: bool) -> [GridTrack; 7] {
+    if compact {
+        [
+            GridTrack::new(150.0, 2.16),
+            GridTrack::new(48.0, 0.9),
+            GridTrack::new(86.0, 1.2),
+            GridTrack::new(78.0, 1.24),
+            GridTrack::new(80.0, 1.24),
+            GridTrack::new(136.0, 1.9),
+            GridTrack::new(60.0, 1.0),
+        ]
+    } else {
+        [
+            GridTrack::new(180.0, 2.16),
+            GridTrack::new(56.0, 0.9),
+            GridTrack::new(96.0, 1.2),
+            GridTrack::new(88.0, 1.24),
+            GridTrack::new(88.0, 1.24),
+            GridTrack::new(160.0, 1.9),
+            GridTrack::new(72.0, 1.0),
+        ]
+    }
 }
 
-fn metric_cell(col_idx: usize, txt: String, hot: bool, hot_bg: Color, text_c: Color) -> El {
+fn metric_cell(col_idx: usize, txt: String, hot: bool, hot_bg: Color, text_c: Color, compact: bool) -> El {
     row()
         .grid_place(col_idx, 1, 0, 1)
-        .px(12.0)
+        .px(if compact { 8.0 } else { 12.0 })
         .justify_end()
         .items_center()
         .fill(if hot { hot_bg } else { Color::TRANSPARENT })
-        .child(text(txt).font(ts(14.0, 400.0)).color(text_c))
+        .child(
+            text(txt)
+                .font(ts(if compact { 13.0 } else { 14.0 }, 400.0))
+                .color(text_c),
+        )
 }
 
-fn process_row(row_m: &RowModel, icon_uri: Option<&str>, glass_on: bool, s: &AppState) -> El {
+fn process_row(row_m: &RowModel, icon_uri: Option<&str>, glass_on: bool, s: &AppState, compact: bool) -> El {
+    let fs = if compact { 13.0 } else { 14.0 };
+    let sub_fs = if compact { 11.0 } else { 12.0 };
+    let cell_px = if compact { 8.0 } else { 12.0 };
+    let name_px = if compact { 12.0 } else { 16.0 };
     let pal = s.pal();
     let text_c = if pal.dark { hex(0xFFFFFF) } else { hex(0x1A202C) };
     let sub_c = if pal.dark { hex(0x9A9A9A) } else { hex(0x718096) };
@@ -514,8 +534,8 @@ fn process_row(row_m: &RowModel, icon_uri: Option<&str>, glass_on: bool, s: &App
                 .min_w(0.0)
                 .shrink()
                 .items_start()
-                .child(text(name_str).font(ts(14.0, 500.0)).color(text_c).truncate().w_full())
-                .child(text(format!("PID {}", row_m.pid)).font(ts(12.0, 400.0)).color(sub_c).truncate().w_full()),
+                .child(text(name_str).font(ts(fs, 500.0)).color(text_c).truncate().w_full())
+                .child(text(format!("PID {}", row_m.pid)).font(ts(sub_fs, 400.0)).color(sub_c).truncate().w_full()),
         )
         .child(el().grow(1.0));
 
@@ -536,40 +556,57 @@ fn process_row(row_m: &RowModel, icon_uri: Option<&str>, glass_on: bool, s: &App
 
     let name_cell = row()
         .grid_place(0, 1, 0, 1)
-        .px(16.0)
+        .px(name_px)
         .items_center()
         .child(text_and_badge);
 
-    let net_cell = row()
-        .grid_place(5, 1, 0, 1)
-        .px(12.0)
-        .justify_end()
-        .items_center()
-        .gap(12.0)
-        .fill(if row_m.net_tx + row_m.net_rx >= hot_net { hot_bg } else { Color::TRANSPARENT })
-        .child(text(format_rate(row_m.net_tx)).font(ts(14.0, 400.0)).color(text_c))
-        .child(text(format_rate(row_m.net_rx)).font(ts(14.0, 400.0)).color(text_c));
+    let net_tx = text(format_rate(row_m.net_tx)).font(ts(fs, 400.0)).color(text_c);
+    let net_rx = text(format_rate(row_m.net_rx)).font(ts(fs, 400.0)).color(text_c);
+    let net_cell = if compact {
+        row()
+            .grid_place(5, 1, 0, 1)
+            .px(cell_px)
+            .justify_end()
+            .items_center()
+            .fill(if row_m.net_tx + row_m.net_rx >= hot_net { hot_bg } else { Color::TRANSPARENT })
+            .child(col().items_end().child(net_tx).child(net_rx))
+    } else {
+        row()
+            .grid_place(5, 1, 0, 1)
+            .px(cell_px)
+            .justify_end()
+            .items_center()
+            .gap(12.0)
+            .fill(if row_m.net_tx + row_m.net_rx >= hot_net { hot_bg } else { Color::TRANSPARENT })
+            .child(net_tx)
+            .child(net_rx)
+    };
 
     el()
         .key(row_m.key.clone())
         .w_full()
-        .grid_columns(&tracks())
+        .grid_columns(&tracks(compact))
         .items_center()
         .py(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], row_border)
         .hover(hover_bg)
         .child(name_cell)
-        .child(metric_cell(1, format_cpu(row_m.cpu), row_m.cpu >= hot_cpu, hot_bg, text_c))
-        .child(metric_cell(2, format_memory(row_m.memory), row_m.memory >= hot_mem, hot_bg, text_c))
-        .child(metric_cell(3, format_rate(row_m.disk_read), row_m.disk_read >= hot_disk, hot_bg, text_c))
-        .child(metric_cell(4, format_rate(row_m.disk_write), row_m.disk_write >= hot_disk, hot_bg, text_c))
+        .child(metric_cell(1, format_cpu(row_m.cpu), row_m.cpu >= hot_cpu, hot_bg, text_c, compact))
+        .child(metric_cell(2, format_memory(row_m.memory), row_m.memory >= hot_mem, hot_bg, text_c, compact))
+        .child(metric_cell(3, format_rate(row_m.disk_read), row_m.disk_read >= hot_disk, hot_bg, text_c, compact))
+        .child(metric_cell(4, format_rate(row_m.disk_write), row_m.disk_write >= hot_disk, hot_bg, text_c, compact))
         .child(net_cell)
-        .child(metric_cell(6, row_m.threads.to_string(), false, hot_bg, text_c))
+        .child(metric_cell(6, row_m.threads.to_string(), false, hot_bg, text_c, compact))
 }
 
-pub fn view(s: &AppState) -> El {
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let pal = s.pal();
     let st = &s.pages.hardware.proc_panel;
+    let (win_w, _win_h) = cx.window_size();
+    let compact = win_w < 1020.0;
+    let fs = if compact { 13.0 } else { 14.0 };
+    let cell_px = if compact { 8.0 } else { 12.0 };
+    let name_px = if compact { 12.0 } else { 16.0 };
     let text_c = if pal.dark { hex(0xFFFFFF) } else { hex(0x1A202C) };
     let sub_c = if pal.dark { hex(0x9A9A9A) } else { hex(0x718096) };
     let row_border = if s.glass_on {
@@ -599,7 +636,7 @@ pub fn view(s: &AppState) -> El {
 
     let mut header_row = el()
         .w_full()
-        .grid_columns(&tracks())
+        .grid_columns(&tracks(compact))
         .items_center()
         .py(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], row_border);
@@ -608,18 +645,18 @@ pub fn view(s: &AppState) -> El {
         let is_active = st.sort_key == *key;
         let fg = if st.hover_col == Some(idx) { text_c } else { sub_c };
         let mut inner = row()
-            .gap(4.0)
+            .gap(if compact { 2.0 } else { 4.0 })
             .items_center()
-            .child(text(label.to_string()).font(ts(14.0, 400.0)).color(fg));
+            .child(text(label.to_string()).font(ts(fs, 400.0)).color(fg));
         if is_active {
             let ic: &'static rune::Icon = if st.sort_desc { &crate::icons::ArrowDown } else { &crate::icons::ArrowUp };
-            inner = inner.child(rune::icon(ic, 12.0).color(fg));
+            inner = inner.child(rune::icon(ic, if compact { 10.0 } else { 12.0 }).color(fg));
         }
 
         let k_owned = key.to_string();
         let mut cell = row()
             .grid_place(idx, 1, 0, 1)
-            .px(if idx == 0 { 16.0 } else { 12.0 })
+            .px(if idx == 0 { name_px } else { cell_px })
             .justify_start()
             .items_center()
             .child(inner)
@@ -636,18 +673,18 @@ pub fn view(s: &AppState) -> El {
 
     let summary_bar = row()
         .w_full()
-        .px(16.0)
+        .px(if compact { 12.0 } else { 16.0 })
         .py(8.0)
         .items_center()
         .justify_between()
         .fill(group_header_bg)
         .border_sides([0.0, 0.0, 1.0, 0.0], row_border)
-        .child(text(tf("hardware.processes.apps", &[("count", &st.group_count.to_string())])).font(ts(14.0, 600.0)).color(text_c))
-        .child(text(tf("hardware.processes.summary", &[("cpu", &format_cpu(st.sum_cpu)), ("memory", &format_memory(st.sum_memory))])).font(ts(14.0, 400.0)).color(sub_c));
+        .child(text(tf("hardware.processes.apps", &[("count", &st.group_count.to_string())])).font(ts(fs, 600.0)).color(text_c))
+        .child(text(tf("hardware.processes.summary", &[("cpu", &format_cpu(st.sum_cpu)), ("memory", &format_memory(st.sum_memory))])).font(ts(fs, 400.0)).color(sub_c));
 
     let mut table_col = col()
-        .min_w(992.0)
         .w_full()
+        .min_w(0.0)
         .child(header_row)
         .child(summary_bar);
 
@@ -665,21 +702,17 @@ pub fn view(s: &AppState) -> El {
         );
     } else {
         for rm in &st.rows {
-            table_col = table_col.child(process_row(rm, st.icons.get(&rm.exe_path).map(|s| s.as_str()), s.glass_on, s));
+            table_col = table_col.child(process_row(rm, st.icons.get(&rm.exe_path).map(|s| s.as_str()), s.glass_on, s, compact));
         }
     }
 
-    let scroller = col()
-        .w_full()
-        .scroll_x()
-        .child(table_col)
-        .on_wheel(|s: &mut AppState, _w: rune::WheelEvent, _tx: &mut Tx| -> bool {
-            s.pages.hardware.proc_panel.last_wheel = s.now;
-            false
-        });
+    let table_col = table_col.on_wheel(|s: &mut AppState, _w: rune::WheelEvent, _tx: &mut Tx| -> bool {
+        s.pages.hardware.proc_panel.last_wheel = s.now;
+        false
+    });
 
     glass_panel(
-        scroller,
+        table_col,
         CardCfg {
             pad: 0.0,
             overflow_hidden: true,

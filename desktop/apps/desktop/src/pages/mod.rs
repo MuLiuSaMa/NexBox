@@ -33,6 +33,7 @@ pub mod hidden_features;
 pub mod home;
 pub mod memory_cleanup;
 pub mod memory_limit;
+pub mod minecraft;
 pub mod mood;
 pub mod mouse_polling;
 pub mod music;
@@ -110,7 +111,9 @@ pub fn route_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
         "/nvidia-driver" => nvidia_driver::view(s, cx),
         "/nvidia-driver-download" => nvidia_driver_download::view(s, cx),
         "/steam" => steam::view(s, cx),
-        "/epic-free" => epic_free::view(s, cx),
+        "/minecraft" => minecraft::view(s, cx),
+        "/minecraft/downloads" => minecraft::download_tasks::view(s, cx),
+        "/minecraft/accounts" => minecraft::view(s, cx),
         "/music" => music::view(s, cx),
         "/custom" => custom::view(s, cx),
         "/speedtest" => speed_test::view(s, cx),
@@ -134,7 +137,8 @@ pub fn route_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
     }
 }
 pub fn poll_route(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
-    match s.route.as_str() {
+    let autosave = minecraft::poll_autosave(s, now);
+    let route_changed = match s.route.as_str() {
         "/" => home::poll(s, now, tx),
         "/tools" => tools::poll(s, now, tx),
         "/hardware" => hardware::poll(s, now, tx),
@@ -175,7 +179,9 @@ pub fn poll_route(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
         "/nvidia-driver" => nvidia_driver::poll(s, now, tx),
         "/nvidia-driver-download" => nvidia_driver_download::poll(s, now, tx),
         "/steam" => steam::poll(s, now, tx),
-        "/epic-free" => epic_free::poll(s, now, tx),
+        "/minecraft" => minecraft::poll(s, now, tx),
+        "/minecraft/downloads" => minecraft::download_tasks::poll(s, now, tx),
+        "/minecraft/accounts" => minecraft::accounts::poll(s, now, tx),
         "/music" => music::poll(s, now, tx),
         "/custom" => custom::poll(s, now, tx),
         "/speedtest" => speed_test::poll(s, now, tx),
@@ -196,5 +202,6 @@ pub fn poll_route(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
         r if r.starts_with("/delta-force/streamers/") => streamer_profile::poll(s, now, tx),
         "/optimize/ace-optimize" => anti_cheat_optimize::poll(s, now, tx),
         _ => home::poll(s, now, tx),
-    }
+    };
+    autosave || route_changed
 }

@@ -114,12 +114,17 @@ const SEARCH_INDEX: &[RawIndex] = &[
     RawIndex { id: "builtin-tools", name_key: "sidebar.builtinTools", path: "/builtin-tools", icon: "Package", category: "page", keywords: &["内置", "工具", "builtin", "tools"], non_store: false },
     RawIndex { id: "optimization", name_key: "sidebar.optimization", path: "/optimization", icon: "TrendingUp", category: "page", keywords: &["优化", "optimization", "性能"], non_store: false },
     RawIndex { id: "delta-force", name_key: "sidebar.deltaForce", path: "/delta-force", icon: "Crosshair", category: "page", keywords: &["三角洲", "delta", "force", "密码", "改枪码", "战绩"], non_store: false },
-    RawIndex { id: "epic-free", name_key: "sidebar.epicFree", path: "/epic-free", icon: "Gamepad2", category: "page", keywords: &["epic", "喜加一", "免费", "游戏", "free", "games", "白嫖"], non_store: false },
+    RawIndex { id: "delta-force-streamers", name_key: "streamerSettings.title", path: "/delta-force/streamers", icon: "Users", category: "page", keywords: &["主播", "主播设置", "streamer", "delta", "三角洲", "配置", "外设"], non_store: false },
+    RawIndex { id: "delta-force-random-equipment", name_key: "deltaForce.roulette.title", path: "/delta-force/random-equipment", icon: "Dices", category: "page", keywords: &["随机装备", "装备", "随机", "三角洲", "delta", "roulette", "loadout"], non_store: false },
+    RawIndex { id: "delta-force-stats", name_key: "deltaForce.stats", path: "/delta-force/stats", icon: "BarChart3", category: "page", keywords: &["战绩", "战绩分析", "统计", "数据", "三角洲", "delta", "stats"], non_store: false },
+    RawIndex { id: "delta-force-other-platforms", name_key: "deltaForce.otherPlatforms.title", path: "/delta-force/other-platforms", icon: "Globe", category: "page", keywords: &["改枪码", "改枪码平台", "其他平台", "三角洲", "delta", "gun", "codes", "platform"], non_store: false },
     RawIndex { id: "steam", name_key: "sidebar.steam", path: "/steam", icon: "Gamepad2", category: "page", keywords: &["steam", "Steam管理", "游戏管理", "账户", "游戏库", "库", "已安装", "卸载"], non_store: false },
+    RawIndex { id: "minecraft", name_key: "sidebar.minecraft", path: "/minecraft", icon: "Gamepad2", category: "page", keywords: &["mc", "minecraft", "我的世界", "MC启动器", "启动器", "正版", "离线", "实例", "下载", "联机", "资源", "整合包", "模组", "光影", "资源包", "数据包", "curseforge", "modrinth", "launcher"], non_store: false },
     RawIndex { id: "music", name_key: "sidebar.music", path: "/music", icon: "Music", category: "page", keywords: &["音乐", "播放器", "music", "player", "网易云", "netease", "咪咕", "migu", "酷狗", "kugou", "QQ音乐", "汽水", "qishui"], non_store: false },
-    RawIndex { id: "sponsor", name_key: "settings.sponsor", path: "/settings", icon: "Heart", category: "page", keywords: &["赞助", "sponsor", "支持", "捐赠", "打赏", "donate", "support"], non_store: false },
+    RawIndex { id: "custom", name_key: "sidebar.custom", path: "/custom", icon: "LayoutGrid", category: "page", keywords: &["自定义", "自定义页面", "custom", "dashboard", "layout", "卡片"], non_store: false },
     RawIndex { id: "settings", name_key: "sidebar.settings", path: "/settings", icon: "Settings", category: "page", keywords: &["设置", "settings", "配置"], non_store: false },
     RawIndex { id: "display-filter", name_key: "sidebar.displayFilter", path: "/display-filter", icon: "Palette", category: "builtin-tool", keywords: &["滤镜", "显示器", "display", "filter", "色彩", "色温"], non_store: false },
+    RawIndex { id: "disk-health", name_key: "sidebar.diskHealth", path: "/disk-health", icon: "HardDrive", category: "builtin-tool", keywords: &["磁盘健康", "硬盘健康", "硬盘", "磁盘", "disk", "health", "smart", "温度", "检测"], non_store: false },
     RawIndex { id: "website-acceleration", name_key: "sidebar.websiteAcceleration", path: "/website-acceleration", icon: "Globe", category: "builtin-tool", keywords: &["网站加速", "网页加速", "github加速", "steam加速", "hosts", "website", "accelerate", "github"], non_store: false },
     RawIndex { id: "nic-aggregation", name_key: "sidebar.nicAggregation", path: "/nic-aggregation", icon: "Network", category: "builtin-tool", keywords: &["网卡聚合", "多网卡", "带宽叠加", "聚合", "网卡", "代理", "nic", "aggregate", "aggregation", "proxy", "load balance", "multipath"], non_store: false },
     RawIndex { id: "crosshair", name_key: "sidebar.crosshair", path: "/crosshair", icon: "Crosshair", category: "builtin-tool", keywords: &["准心", "准星", "crosshair", "瞄准"], non_store: false },
@@ -372,10 +377,7 @@ pub fn bar_view(s: &AppState) -> El {
     let pill_h = crate::shell::TITLE_PILL_H;
     let effective_blur = if glass_on { s.glass_blur.max(0.0) } else { 0.0 };
 
-    let (is_open_now, selected_idx, debounced_query, query_changed_check) = with_ui(|u| {
-        (u.search_open, u.search_selected, u.debounced_query.clone(), u.query_live.clone())
-    });
-    let _ = query_changed_check;
+    let is_open_now = is_open();
 
     let input_bg = if glass_on {
         if dark { rgba(0, 0, 0, 0.25) } else { rgba(255, 255, 255, 0.25) }
@@ -393,10 +395,7 @@ pub fn bar_view(s: &AppState) -> El {
     };
     let text_color = if dark { hex(0xFFFFFF) } else { hex(0x2D3748) }; // gray.700 / #ffffff
     let placeholder_color = if dark { hex(0xA0AEC0) } else { hex(0x718096) }; // gray.400 / gray.500
-    let result_item_hover_bg = if dark { hex(0x2D3748) } else { hex(0xEDF2F7) }; // gray.700 / gray.100
     let kbd_bg = if dark { hex(0x2D3748) } else { hex(0xEDF2F7) };
-    let category_color = if dark { hex(0xA0AEC0) } else { hex(0x718096) }; // gray.400 / gray.500
-    let no_result_color = if dark { hex(0x718096) } else { hex(0xA0AEC0) }; // gray.500 / gray.400
 
     let edit = edit_snapshot();
     let focused = edit.focused;
@@ -470,164 +469,225 @@ pub fn bar_view(s: &AppState) -> El {
         trigger_box = trigger_box.child(glass::glow_border_overlay_round(999.0, glass::glow_ring_color(&pal), 1.5));
     }
 
-    let mut root = el()
+    let root = el()
         .size(180.0, pill_h)
         .key(SEARCH_TRIGGER_KEY)
         .no_window_drag()
         .child(trigger_box);
+    root
+}
 
-    if is_open_now {
-        let store_build = s.ctx.store_build();
-        let tools = with_ui(|u| u.thirdparty_tools.clone());
-        // Use live query for display matching (debounced by 150ms in poll; also reflect immediate trim state).
-        let query = if debounced_query.trim().is_empty() { edit.text.clone() } else { debounced_query.clone() };
-        let (groups, flat) = if edit.text.trim().is_empty() {
-            compute_results(store_build, &tools, "")
-        } else if query.trim().is_empty() {
-            compute_results(store_build, &tools, &edit.text)
+/// Shell-level search surface: pinned trigger + open dropdown/scrim, mounted by `main_layout`
+/// directly (outside the memoized title bar) so search typing rebuilds only this slot and never
+/// remounts/fades the title bar or its glass.
+pub fn shell_view(s: &AppState) -> El {
+    let (visible, top, page_fs) = with_ui(|u| (u.search_bar_visible, u.nav_position == "top", u.page_fs));
+    let mut wrap = el()
+        .key("global-search-shell")
+        .pin(Some(0.0), Some(0.0), None, None)
+        .size(0.0, 0.0);
+    if !visible || page_fs {
+        return wrap;
+    }
+    let x = if top { 32.0 } else { 128.0 };
+    let y = (48.0 - crate::shell::TITLE_PILL_H) * 0.5;
+    wrap = wrap.child(bar_view(s).pin(Some(x), Some(y), None, None));
+    if is_open() {
+        if let Some((scrim, dropdown)) = overlay_parts(s) {
+            wrap = wrap.child(scrim).child(dropdown);
+        }
+    }
+    wrap
+}
+
+fn overlay_parts(s: &AppState) -> Option<(El, El)> {
+    let pal = s.pal();
+    let dark = pal.dark;
+    let glass_on = s.glass_on;
+    let effective_blur = if glass_on { s.glass_blur.max(0.0) } else { 0.0 };
+    let selected_idx = with_ui(|u| u.search_selected);
+    let debounced_query = with_ui(|u| u.debounced_query.clone());
+    let edit = edit_snapshot();
+
+    let input_bg = if glass_on {
+        if dark { rgba(0, 0, 0, 0.25) } else { rgba(255, 255, 255, 0.25) }
+    } else if dark {
+        rgba(17, 17, 17, 0.95)
+    } else {
+        rgba(255, 255, 255, 0.9)
+    };
+    let input_border = if glass_on {
+        if dark { rgba(255, 255, 255, 0.5) } else { rgba(255, 255, 255, 0.8) }
+    } else if dark {
+        rgba(51, 51, 51, 0.5)
+    } else {
+        rgba(200, 200, 200, 0.3)
+    };
+    let text_color = if dark { hex(0xFFFFFF) } else { hex(0x2D3748) };
+    let result_item_hover_bg = if dark { hex(0x2D3748) } else { hex(0xEDF2F7) };
+    let category_color = if dark { hex(0xA0AEC0) } else { hex(0x718096) };
+    let no_result_color = if dark { hex(0x718096) } else { hex(0xA0AEC0) };
+
+    let store_build = s.ctx.store_build();
+    let tools = with_ui(|u| u.thirdparty_tools.clone());
+    // Use live query for display matching (debounced by 150ms in poll; also reflect immediate trim state).
+    let query = if debounced_query.trim().is_empty() { edit.text.clone() } else { debounced_query.clone() };
+    let (groups, flat) = if edit.text.trim().is_empty() {
+        compute_results(store_build, &tools, "")
+    } else if query.trim().is_empty() {
+        compute_results(store_build, &tools, &edit.text)
+    } else {
+        compute_results(store_build, &tools, &query)
+    };
+    let total = flat.len();
+    with_ui_mut(|u| {
+        u.search_flat_len = total;
+    });
+    let sel_idx = selected_idx.min(total.saturating_sub(1));
+
+    // Outside-press scrim (below dropdown, associated with trigger anchor).
+    let scrim = crate::ui::popover_backdrop()
+        .key("global-search-scrim")
+        .fill(rgba(0, 0, 0, 0.0))
+        .anchored_backdrop(SEARCH_TRIGGER_KEY)
+        .on_press(|s: &mut AppState, tx: &mut Tx| close_search(s, tx))
+        .transition(rune::Transition::none())
+        .raise();
+
+    let mut list_inner = col().w_full();
+
+    if total == 0 {
+        let empty_label = if !edit.text.trim().is_empty() {
+            t("search.noResults")
         } else {
-            compute_results(store_build, &tools, &query)
-        };
-        let total = flat.len();
-        with_ui_mut(|u| {
-            u.search_flat_len = total;
-        });
-        let sel_idx = selected_idx.min(total.saturating_sub(1));
-
-        // Outside-press scrim (below dropdown, associated with trigger anchor).
-        let scrim = crate::ui::popover_backdrop()
-            .fill(rgba(0, 0, 0, 0.0))
-            .anchored_backdrop(SEARCH_TRIGGER_KEY)
-            .on_press(|s: &mut AppState, tx: &mut Tx| close_search(s, tx))
-            .raise();
-
-        let mut list_inner = col().w_full();
-
-        if total == 0 {
-            let empty_label = if !edit.text.trim().is_empty() {
-                t("search.noResults")
+            let raw = t("search.typeToSearch");
+            if raw == "search.typeToSearch" || raw.trim().is_empty() {
+                "输入关键词搜索...".to_string()
             } else {
-                let raw = t("search.typeToSearch");
-                if raw == "search.typeToSearch" || raw.trim().is_empty() {
-                    "输入关键词搜索...".to_string()
-                } else {
-                    raw
-                }
-            };
-            list_inner = list_inner.child(
-                text(empty_label)
-                    .font(ts(14.0, 400.0))
-                    .color(no_result_color)
-                    .px(16.0)
-                    .py(12.0)
-                    .w_full()
-                    .align(Align::Center)
-                    .wrap(),
-            );
-        } else {
-            let mut outer_vstack = col().w_full().gap(4.0);
-            let mut global_idx = 0usize;
-            for (cat, items) in groups {
-                let mut cat_col = col().w_full();
-                cat_col = cat_col.child(
-                    text(t(category_label_key(cat)).to_uppercase())
-                        .font(ts(12.0, 500.0))
-                        .color(category_color)
-                        .px(16.0)
-                        .py(4.0)
-                        .w_full(),
-                );
-                for item in items {
-                    let this_idx = global_idx;
-                    let is_sel = this_idx == sel_idx;
-                    global_idx += 1;
-
-                    let fg = if is_sel { pal.accent_fg } else { text_color };
-                    let bg = if is_sel { pal.accent } else { Color::TRANSPARENT };
-                    let item_hover_bg = if is_sel { pal.accent } else { result_item_hover_bg };
-                    let name = display_name(&item);
-                    let ic_name = item.icon_name;
-
-                    let ic_el = if ic_name == "DotnetLogo" {
-                        el()
-                            .size(16.0, 16.0)
-                            .center()
-                            .child(crate::comp::dotnet_logo::dotnet_logo(16.0, s))
-                    } else {
-                        let base = match icons::by_name(ic_name) {
-                            Some(ic) => icon(ic, 16.0),
-                            None => icon(&icons::Wrench, 16.0),
-                        };
-                        base.color(fg)
-                    };
-
-                    let item_for_click = item.clone();
-                    let row_el = row()
-                        .key(format!("gs-item-{this_idx}"))
-                        .mx(8.0)
-                        .px(12.0)
-                        .py(8.0)
-                        .radius(16.0)
-                        .continuous_corners()
-                        .items_center()
-                        .gap(12.0)
-                        .fill(bg)
-                        .hover(item_hover_bg)
-                        .motion(rune::Spring::new(0.15, 0.0))
-                        .on_hover_change(move |_s: &mut AppState, h: bool, _tx: &mut Tx| {
-                            if h {
-                                with_ui_mut(|u| {
-                                    u.search_selected = this_idx;
-                                });
-                            }
-                        })
-                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                            run_selection(s, tx, &item_for_click);
-                        })
-                        .child(ic_el)
-                        .child(text(name).font(ts(14.0, 500.0)).color(fg).shrink().truncate());
-
-                    cat_col = cat_col.child(row_el);
-                }
-                outer_vstack = outer_vstack.child(cat_col);
+                raw
             }
-            list_inner = list_inner.child(outer_vstack);
+        };
+        list_inner = list_inner.child(
+            text(empty_label)
+                .font(ts(14.0, 400.0))
+                .color(no_result_color)
+                .px(16.0)
+                .py(12.0)
+                .w_full()
+                .align(Align::Center)
+                .wrap(),
+        );
+    } else {
+        let mut outer_vstack = col().w_full().gap(4.0);
+        let mut global_idx = 0usize;
+        for (cat, items) in groups {
+            let mut cat_col = col().w_full();
+            cat_col = cat_col.child(
+                text(t(category_label_key(cat)).to_uppercase())
+                    .font(ts(12.0, 500.0))
+                    .color(category_color)
+                    .px(16.0)
+                    .py(4.0)
+                    .w_full(),
+            );
+            for item in items {
+                let this_idx = global_idx;
+                let is_sel = this_idx == sel_idx;
+                global_idx += 1;
+
+                let fg = if is_sel { pal.accent_fg } else { text_color };
+                let bg = if is_sel { pal.accent } else { Color::TRANSPARENT };
+                let item_hover_bg = if is_sel { pal.accent } else { result_item_hover_bg };
+                let name = display_name(&item);
+                let ic_name = item.icon_name;
+
+                let ic_el = if ic_name == "DotnetLogo" {
+                    el()
+                        .size(16.0, 16.0)
+                        .center()
+                        .child(crate::comp::dotnet_logo::dotnet_logo(16.0, s))
+                } else {
+                    let base = match icons::by_name(ic_name) {
+                        Some(ic) => icon(ic, 16.0),
+                        None => icon(&icons::Wrench, 16.0),
+                    };
+                    base.color(fg)
+                };
+
+                let item_for_click = item.clone();
+                let row_el = row()
+                    .key(format!("gs-item-{this_idx}"))
+                    .mx(8.0)
+                    .px(12.0)
+                    .py(8.0)
+                    .radius(16.0)
+                    .continuous_corners()
+                    .items_center()
+                    .gap(12.0)
+                    .fill(bg)
+                    .hover(item_hover_bg)
+                    .motion(rune::Spring::new(0.15, 0.0))
+                    .on_hover_change(move |_s: &mut AppState, h: bool, _tx: &mut Tx| {
+                        if h {
+                            with_ui_mut(|u| {
+                                u.search_selected = this_idx;
+                            });
+                        }
+                    })
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        run_selection(s, tx, &item_for_click);
+                    })
+                    .child(ic_el)
+                    .child(text(name).font(ts(14.0, 500.0)).color(fg).shrink().truncate());
+
+                cat_col = cat_col.child(row_el);
+            }
+            outer_vstack = outer_vstack.child(cat_col);
         }
-
-        let scroll_list = col()
-            .key("global-search-scroll")
-            .w_full()
-            .max_h(384.0)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .child(list_inner);
-
-        let mut card = col()
-            .w(320.0)
-            .max_h(400.0)
-            .radius(24.0)
-            .continuous_corners()
-            .py(8.0)
-            .fill(input_bg)
-            .box_shadow(Shadow { x: 0.0, y: 25.0, blur: 50.0, spread: -12.0, color: rgba(0, 0, 0, 0.25), inset: false })
-            .child(scroll_list);
-
-        if glass_on {
-            card = card
-                .backdrop_blur(BackdropBlur::new(effective_blur.max(0.5)).saturate(1.0))
-                .child(glass::glow_border_overlay(24.0, if dark { rgba(255, 255, 255, 0.5) } else { rgba(255, 255, 255, 0.8) }, 1.5));
-        } else {
-            card = card.border(1.0, input_border);
-        }
-
-        let dropdown = card
-            .anchored_fit(SEARCH_TRIGGER_KEY, Side::Bottom, Align::Start, 8.0)
-            .anchored_round()
-            .raise();
-
-        root = root.child(scrim).child(dropdown);
+        list_inner = list_inner.child(outer_vstack);
     }
 
-    root
+    let scroll_list = col()
+        .key("global-search-scroll")
+        .w_full()
+        .max_h(384.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(list_inner);
+
+    // Glass surface mounts at once (no fade/offset so its backdrop blur is crisp from frame 1);
+    // only the content inside fades in place (old Chakra search-dropdown look, no upward slide).
+    let content = col()
+        .w_full()
+        .py(8.0)
+        .transition(rune::Transition::opacity())
+        .child(scroll_list);
+
+    let mut card = col()
+        .key("global-search-dropdown")
+        .w(320.0)
+        .max_h(400.0)
+        .radius(24.0)
+        .continuous_corners()
+        .fill(input_bg)
+        .box_shadow(Shadow { x: 0.0, y: 25.0, blur: 50.0, spread: -12.0, color: rgba(0, 0, 0, 0.25), inset: false })
+        .child(content);
+
+    if glass_on {
+        card = card
+            .backdrop_blur(BackdropBlur::new(effective_blur.max(0.5)).saturate(1.0))
+            .child(glass::glow_border_overlay(24.0, if dark { rgba(255, 255, 255, 0.5) } else { rgba(255, 255, 255, 0.8) }, 1.5));
+    } else {
+        card = card.border(1.0, input_border);
+    }
+
+    let dropdown = card
+        .anchored_fit(SEARCH_TRIGGER_KEY, Side::Bottom, Align::Start, 8.0)
+        .anchored_round()
+        .frame_motion(rune::Anim::INSTANT)
+        .transition(rune::Transition::none())
+        .raise();
+
+    Some((scrim, dropdown))
 }
 
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {

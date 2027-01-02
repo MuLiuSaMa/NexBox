@@ -45,7 +45,7 @@ fn manual_toggle(s: &mut AppState, on: bool, tx: &mut Tx) {
     tx.animated();
     crate::api::spawn_call("shell.gm_set_preset", "game_mode_set_preset", json!({ "preset": value }));
     if on {
-        toast_island(s, "已开启游戏模式", "blue", Some("压制后台进程（常规）"));
+        toast_island(s, "已开启游戏模式", "blue", None);
     } else {
         toast_island(s, "已关闭游戏模式", "info", None);
     }

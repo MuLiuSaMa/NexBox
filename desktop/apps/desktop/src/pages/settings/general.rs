@@ -14,7 +14,7 @@ use super::common as c;
 
 pub(crate) const MODULE_DEFAULT_NAV_ORDER: [&str; 10] = [
     "/hardware", "/tools", "/builtin-tools", "/optimization", "/system-optimizer",
-    "/music", "/delta-force", "/steam", "/epic-free", "/custom",
+    "/music", "/delta-force", "/steam", "/minecraft", "/custom",
 ];
 
 pub(crate) const STARTUP_PAGES: [(&str, &str); 11] = [
@@ -26,12 +26,12 @@ pub(crate) const STARTUP_PAGES: [(&str, &str); 11] = [
     ("/music", "sidebar.music"),
     ("/delta-force", "sidebar.deltaForce"),
     ("/steam", "sidebar.steam"),
-    ("/epic-free", "sidebar.epicFree"),
+    ("/minecraft", "sidebar.minecraft"),
     ("/custom", "sidebar.custom"),
     ("/settings", "sidebar.settings"),
 ];
 
-const BOOL_TOGGLES: [(&str, &str); 14] = [
+const BOOL_TOGGLES: [(&str, &str); 15] = [
     ("nexbox_today_popularity_enabled", "today-popularity-setting-changed"),
     ("nexbox_announcement_enabled", "announcement-setting-changed"),
     ("nexbox_random_quote_enabled", "random-quote-setting-changed"),
@@ -46,6 +46,7 @@ const BOOL_TOGGLES: [(&str, &str); 14] = [
     ("nexbox_remote_access_card_enabled", "remote-access-card-setting-changed"),
     ("nexbox_random_image_enabled", "random-image-setting-changed"),
     ("nexbox_mood_card_enabled", "mood-card-setting-changed"),
+    ("nexbox_epic_card_enabled", "epic-card-setting-changed"),
 ];
 
 const NAV_REORDER_SPRING: Spring = Spring::new(0.2, 0.0);
@@ -161,7 +162,9 @@ fn init_from_store(s: &mut AppState) {
         crate::api::write_setting("nexbox_nav_position", &"left");
     }
     g.nav_position = "left".to_string();
-    g.startup_page = crate::api::read_setting::<String>("nexbox_startup_page").filter(|s| !s.is_empty()).unwrap_or_else(|| "/".to_string());
+    g.startup_page = crate::api::read_setting::<String>("nexbox_startup_page")
+        .filter(|s| STARTUP_PAGES.iter().any(|(v, _)| v == s))
+        .unwrap_or_else(|| "/".to_string());
     g.minimized_start = read_bool("nexbox_minimized_start", false);
 
     for p in MODULE_DEFAULT_NAV_ORDER {
@@ -173,7 +176,9 @@ fn init_from_store(s: &mut AppState) {
 
     if let Some(order_str) = crate::api::read_setting::<String>("nexbox_nav_order").filter(|s| !s.is_empty()) {
         if let Ok(mut parsed) = serde_json::from_str::<Vec<String>>(&order_str) {
-            let mut changed = false;
+            let before_len = parsed.len();
+            parsed.retain(|p| MODULE_DEFAULT_NAV_ORDER.iter().any(|d| d == p));
+            let mut changed = parsed.len() != before_len;
             for p in MODULE_DEFAULT_NAV_ORDER {
                 if !parsed.iter().any(|x| x == p) {
                     parsed.push(p.to_string());
@@ -323,7 +328,7 @@ fn nav_label(path: &str) -> String {
         "/music" => "sidebar.music",
         "/delta-force" => "sidebar.deltaForce",
         "/steam" => "sidebar.steam",
-        "/epic-free" => "sidebar.epicFree",
+        "/minecraft" => "sidebar.minecraft",
         "/custom" => "sidebar.custom",
         _ => return path.to_string(),
     };
@@ -682,6 +687,7 @@ pub(crate) fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
             with_dividers(vec![
                 switch_item(s, "g-random-img", "settings.generalSettings.randomImageLabel", "nexbox_random_image_enabled"),
                 switch_item(s, "g-mood", "settings.generalSettings.moodCardLabel", "nexbox_mood_card_enabled"),
+                switch_item(s, "g-epic-card", "settings.generalSettings.epicCardLabel", "nexbox_epic_card_enabled"),
                 switch_item(s, "g-winkey", "settings.generalSettings.gameWinKeyLabel", "nexbox_game_win_key_card_enabled"),
                 switch_item(s, "g-hw-model", "settings.generalSettings.homeHardwareModelLabel", "nexbox_home_hardware_model_enabled"),
             ], &pal),

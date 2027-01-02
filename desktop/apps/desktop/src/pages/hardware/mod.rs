@@ -606,7 +606,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     match st.tab_index {
         1 => {
-            tabs_col = tabs_col.child(col().key("hw-tab-panel-processes").w_full().pt(16.0).mount_whole().transition(rune::Transition::none()).instant_changes().child(processes::view(s)));
+            tabs_col = tabs_col.child(col().key("hw-tab-panel-processes").w_full().pt(16.0).mount_whole().transition(rune::Transition::none()).instant_changes().child(processes::view(s, cx)));
         }
         2 => {
             tabs_col = tabs_col.child(col().key("hw-tab-panel-perf").w_full().pt(16.0).mount_whole().transition(rune::Transition::none()).instant_changes().child(perf::view(s, cx)));

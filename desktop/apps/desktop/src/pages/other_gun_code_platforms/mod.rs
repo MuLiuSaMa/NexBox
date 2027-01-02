@@ -45,7 +45,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .wrap()
         .mb(24.0);
 
-    let mut grid = col().w_full().equal_columns(if cx.window_size().0 >= 768.0 { 2 } else { 1 }).gap(16.0);
+    let win_w = cx.window_size().0;
+    let cols = if win_w >= 1680.0 { 4 } else if win_w >= 768.0 { 2 } else { 1 };
+    let mut grid = col().w_full().equal_columns(cols).gap(16.0);
 
     for (id, n_key, n_def, url, d_key, d_def) in platforms {
         let name = tr(n_key, n_def);

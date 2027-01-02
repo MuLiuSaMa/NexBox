@@ -57,6 +57,7 @@ NexBox（新境盒）是为 PC 玩家打造的一体化游戏工具箱：把硬�
 | **系统优化** | 内存清理与上限、CPU 核心调度与进程优化、百余项系统深度调整（带风险分级与一键还原）、存储清理、电源管理、启动项与服务、网络与着色器缓存优化 |
 | **显示与外设** | 显示滤镜与 ICC 多屏调校、准星叠加与职业选手预设、屏幕坏点/刷新率检测、鼠标轮询率调节、音频均衡器与频谱 |
 | **游戏与网络** | 游戏联机助手（虚拟局域网房间码联机）、网站加速（GitHub / Steam 等）、多线程下载加速、三角洲专区（改枪码 / 主播设置 / 战绩 / DLSS 预设）、Steam 库与 Epic 限免、NVIDIA 驱动设置/下载/录制管理 |
+| **MC 启动器** | Minecraft Java 版启动器：正版 Microsoft OAuth / 离线登录、原版与 Fabric / Quilt / Forge / NeoForge 下载安装、内存与 Java 设置、版本隔离、房间联机与服务器列表（详见 [docs/minecraft-launcher.md](docs/minecraft-launcher.md)） |
 | **音乐播放** | 网易云、QQ音乐、酷狗、酷狗概念版、咪咕、汽水六大平台；歌单登录、动态逐字歌词、桌面歌词与迷你播放 |
 | **系统工具** | 蓝屏日志分析、VC++ / DirectX / .NET 运行库补全、反作弊与 VAC 修复、应用卸载管理、右键菜单管理、Windows 隐藏功能开关、时间校准、连点器、分辨率换算 |
 | **个性化与互联** | 深浅色主题与自定义主题色、液态玻璃质感、安卓端局域网互联（剪贴板同步与文件传输）、全局热键、托盘常驻、自动更新、简中/繁中/英三语言 |
@@ -96,16 +97,14 @@ npm run rune:dev
 npm run rune:build
 ```
 
-发布产物输出在 `desktop/target/dist-release/`（薄壳 `NexBox.exe` 配合 `NexBox.dll` 运行），安装包由独立安装器工程 `installer/build-installer.ps1` 生成。
+发布产物输出在 `desktop/target/dist-release/`（薄壳 `NexBox.exe` 配合 `NexBox.dll` 运行），安装包由 `npm run release` 一条命令构建生成。
 
 | 常用命令 | 作用 |
 | --- | --- |
+| `npm run release` | 一键构建 Rune release 并打包 Windows 安装包（输出 `installer/NexBox_<版本>_Windows_x86_64.exe`） |
 | `npm run build:store` | 构建商店版 release（带 `store-build` feature），输出 `desktop/target/dist-store/` |
-| `npm run msix:store` | 一键构建商店版并打包签名 MSIX（最小能力模式，输出在 `msix/`） |
-| `npm run msix:install` | 安装本地生成的 MSIX 测试包 |
+| `npm run msix:store` | 一键构建商店版并打包签名 MSIX（最小能力模式，输出 `msix/NexBox_<版本>_x64_mincaps.msix`） |
 | `npm run clean:debug` / `clean:all` | 清理 debug 缓存 / 全部构建缓存与打包临时文件 |
-
-跳过编译直接打包已构建好的商店产物：运行 `powershell -File msix/build-msix.ps1 -FromRelease`。
 
 ## 架构与目录
 

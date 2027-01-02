@@ -468,10 +468,7 @@ fn cover_proxy_url(raw_url: &str, proxy_port: u16) -> String {
     if proxy_port == 0 {
         return raw_url.to_string();
     }
-    format!(
-        "http://127.0.0.1:{proxy_port}/cover?url={}",
-        urlencoding::encode(raw_url)
-    )
+    nexbox_lib::music_api::audio_proxy::cover_url(raw_url, proxy_port)
 }
 
 /// 歌曲封面显示/取色地址：优先本地封面路径（避免 asset.localhost 在纯 Rune 中不可解析），否则走 coverProxyUrl。

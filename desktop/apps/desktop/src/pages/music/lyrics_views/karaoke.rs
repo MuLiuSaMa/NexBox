@@ -332,11 +332,7 @@ pub(crate) fn cover_proxy_url(url: &str, proxy_port: u16) -> String {
     if proxy_port == 0 {
         return url.to_string();
     }
-    format!(
-        "http://127.0.0.1:{}/cover?url={}",
-        proxy_port,
-        urlencoding::encode(url)
-    )
+    nexbox_lib::music_api::audio_proxy::cover_url(url, proxy_port)
 }
 
 pub(crate) fn song_cover_source(s: &AppState) -> String {

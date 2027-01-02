@@ -1,10 +1,9 @@
 //! 游戏模式（Game Mode）
 //!
-//! 后台扫描并压制"游戏之外的合法后台进程"，把资源让给前台游戏，游戏结束后还原。
-//! 三档：默认 / 常规 / 竞技。
-//! - 默认：不压制。
-//! - 常规：将明显占资源的后台进程压制到 `Eco`（省电）级，保留后台可用。
-//! - 竞技：将豁免清单之外的所有后台进程压制到 `Isolated`（隔离）级，只留名单内游戏家族与前台窗口家族。
+//! 后台扫描并压制"游戏之外的明显占资源的后台进程"，把资源让给游戏，关闭后或游戏结束后还原。
+//! 只有一个游戏模式（开 / 关）：
+//! - 关：不压制。
+//! - 开：将整机 CPU 占用达到阈值的后台进程压制到省电效率模式（低于正常优先级 + EcoQoS），保留后台可用。
 //!
 //! 豁免（永不压制）：
 //! - 核心系统/系统 UI 进程（内核、DWM、explorer、输入法宿主、WSL 等，对齐 Pavise 预设白名单）
@@ -18,12 +17,11 @@
 //!   4) 拥有主流游戏引擎窗口类（Unreal/Unity/CryEngine/Source/Godot）可见窗口的进程。
 //! - 当前前台窗口的进程及其后代家族：用户正在交互的对象绝不压制
 //!
-//! 生效档位（以用户选择为准）：
-//! - 顶栏手动选择「常规/竞技/默认」：生效档位即为所选档位（手动优先）。
-//! - 弹窗可设「游戏启动时自动切换」档位（默认=关）：游戏运行时且用户未手动覆盖时，
-//!   自动切到该档位；手动覆盖仅对当前游戏会话生效，游戏退出后自动清除，
-//!   下次启动游戏仍按自动档切换（除非用户改了自动档设置）。
-//!   滤镜名单内正在运行的游戏进程家族在所有档位都豁免（常规档不能只靠前台窗口保护，
+//! 生效状态（以用户选择为准）：
+//! - 顶栏手动开启/关闭游戏模式：手动切换优先于自动打开，手动覆盖仅对当前游戏会话生效。
+//! - 弹窗可设「游戏启动时自动打开」（默认=关）：游戏运行时且用户未手动覆盖时自动开启，
+//!   游戏退出后自动恢复手动开关状态；下次启动游戏仍按自动开关设置执行。
+//!   滤镜名单内正在运行的游戏进程家族始终豁免（不能只靠前台窗口保护，
 //!   否则用户切走的瞬间游戏会被当成后台进程压制）。
 //!
 //! 压制采用"完整组合 + 快照还原"：记录每个进程的原始值（优先级/亲和/I/O/内存/EcoQoS/GPU），
@@ -50,60 +48,48 @@ const POLL_INTERVAL_SECS: u64 = 3;
 // Windows 优先级类别
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x00004000;
 // I/O 优先级
-const IO_VERY_LOW: i32 = 0;
 const IO_LOW: i32 = 1;
 // 内存页优先级
-const MEM_VERY_LOW: i32 = 1;
 const MEM_MEDIUM: i32 = 3;
-// GPU 调度优先级类
-const GPU_IDLE: i32 = 0;
 
-// 常规档 CPU 占用阈值（整机百分比，与任务管理器口径一致）：超过才压制
-const REGULAR_CPU_THRESHOLD: f32 = 5.0;
+// 游戏模式 CPU 占用阈值（整机百分比，与任务管理器口径一致）：达到才压制
+const CPU_THRESHOLD: f32 = 5.0;
 
-/// 判断进程的 CPU 占用是否达到常规档压制阈值。
+/// 判断进程的 CPU 占用是否达到游戏模式压制阈值。
 ///
 /// `sysinfo::Process::cpu_usage()` 在 Windows 上以单个逻辑核为 100%（内部按逻辑核数放大，
 /// 多线程进程可超过 100%），而本阈值按整机 CPU 百分比定义（与任务管理器一致）。
 /// 必须除以逻辑核数换算成整机占比，否则 8 线程机器上 5% 会变成实际 0.625%，
-/// 导致常规档把轻量后台进程也全部压到效率模式。
-fn is_regular_cpu_heavy(cpu_usage: f32, logical_cpus: usize) -> bool {
-    cpu_usage / logical_cpus.max(1) as f32 >= REGULAR_CPU_THRESHOLD
+/// 导致轻量后台进程也被压到效率模式。
+fn is_cpu_heavy(cpu_usage: f32, logical_cpus: usize) -> bool {
+    cpu_usage / logical_cpus.max(1) as f32 >= CPU_THRESHOLD
 }
 
 // ─── 数据结构 ───
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
 pub enum GameModePreset {
     #[default]
+    #[serde(rename = "default")]
     Default,
-    Regular,
-    Competitive,
+    // 线上序列化值保持 "regular" 兼容已有配置与客户端；旧 "competitive" 反序列化映射为开启。
+    #[serde(rename = "regular", alias = "competitive")]
+    On,
 }
 
 impl GameModePreset {
     fn as_str(&self) -> &'static str {
         match self {
             GameModePreset::Default => "default",
-            GameModePreset::Regular => "regular",
-            GameModePreset::Competitive => "competitive",
+            GameModePreset::On => "regular",
         }
     }
     fn from_str(s: &str) -> Self {
         match s {
-            "regular" => GameModePreset::Regular,
-            "competitive" => GameModePreset::Competitive,
+            "regular" | "competitive" => GameModePreset::On,
             _ => GameModePreset::Default,
         }
     }
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, PartialOrd, Debug)]
-enum SuppressionLevel {
-    None,
-    Eco,
-    Isolated,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -111,7 +97,7 @@ pub struct GameModeConfig {
     pub preset: GameModePreset,
     pub manual_enabled: bool,
     pub auto_enabled: bool,
-    /// 游戏启动时自动切换的档位；`Default` 表示「关」（不自动切换）
+    /// 游戏启动时是否自动打开；`Default` 表示「关」（不自动打开）
     #[serde(default)]
     pub auto_preset: GameModePreset,
 }
@@ -140,7 +126,6 @@ struct ProcessSnapshot {
 
 struct Entry {
     snapshot: ProcessSnapshot,
-    level: SuppressionLevel,
 }
 
 // ─── 全局状态 ───
@@ -155,7 +140,7 @@ static BLOCKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static ACTIVE: Mutex<bool> = Mutex::new(false);
 /// 滤镜名单内是否有游戏在运行（由扫描线程更新，供状态查询）
 static GAME_RUNNING: Mutex<bool> = Mutex::new(false);
-/// 当前生效档位（由扫描线程维护；游戏运行时可为自动档或用户手动选择）
+/// 当前生效开关状态（由扫描线程维护；游戏运行时可来自自动打开或用户手动选择）
 static EFFECTIVE_PRESET: Mutex<GameModePreset> = Mutex::new(GameModePreset::Default);
 /// 用户是否已手动切换过（持久覆盖）：一旦手工切换，自动切换不再生效，直至重新设置自动档
 static MANUAL_OVERRIDE: AtomicBool = AtomicBool::new(false);
@@ -598,29 +583,13 @@ fn capture_snapshot(pid: u32) -> Option<ProcessSnapshot> {
 }
 
 /// 应用压制；返回是否完全成功
-fn apply_level(pid: u32, level: SuppressionLevel, background_mask: u64) -> bool {
+fn apply_suppression(pid: u32) -> bool {
     let mut ok = true;
-    match level {
-        SuppressionLevel::Eco => {
-            // 低于正常优先级 + EcoQoS：任务管理器显示"效率模式"绿叶
-            ok &= optimization::set_process_priority_class(pid, BELOW_NORMAL_PRIORITY_CLASS);
-            ok &= optimization::set_process_io_priority(pid, IO_LOW);
-            ok &= optimization::set_process_memory_priority(pid, MEM_MEDIUM);
-            ok &= optimization::set_process_eco_qos(pid, true);
-        }
-        SuppressionLevel::Isolated => {
-            // 低于正常优先级 + EcoQoS：任务管理器显示"效率模式"绿叶
-            ok &= optimization::set_process_priority_class(pid, BELOW_NORMAL_PRIORITY_CLASS);
-            ok &= optimization::set_process_io_priority(pid, IO_VERY_LOW);
-            ok &= optimization::set_process_memory_priority(pid, MEM_VERY_LOW);
-            ok &= optimization::set_process_eco_qos(pid, true);
-            if background_mask != 0 {
-                ok &= optimization::set_process_affinity(pid, background_mask);
-            }
-            ok &= optimization::set_process_gpu_priority(pid, GPU_IDLE);
-        }
-        SuppressionLevel::None => {}
-    }
+    // 低于正常优先级 + EcoQoS：任务管理器显示"效率模式"绿叶
+    ok &= optimization::set_process_priority_class(pid, BELOW_NORMAL_PRIORITY_CLASS);
+    ok &= optimization::set_process_io_priority(pid, IO_LOW);
+    ok &= optimization::set_process_memory_priority(pid, MEM_MEDIUM);
+    ok &= optimization::set_process_eco_qos(pid, true);
     ok
 }
 
@@ -645,26 +614,18 @@ fn restore_level(pid: u32, snapshot: &ProcessSnapshot) {
     }
 }
 
-fn acquire(pid: u32, level: SuppressionLevel, background_mask: u64) -> bool {
+fn acquire(pid: u32) -> bool {
     let mut core = CORE.lock().unwrap_or_else(|e| e.into_inner());
     let map = core.get_or_insert_with(HashMap::new);
-    if let Some(entry) = map.get(&pid) {
-        if entry.level == level {
-            return true; // 已按同等级压制
-        }
-        // 等级变化：用已存快照重新压制
-        let ok = apply_level(pid, level, background_mask);
-        if let Some(e) = map.get_mut(&pid) {
-            e.level = level;
-        }
-        return ok;
+    if map.contains_key(&pid) {
+        return true; // 已在压制中
     }
 
     let Some(snapshot) = capture_snapshot(pid) else {
         return false;
     };
-    let ok = apply_level(pid, level, background_mask);
-    map.insert(pid, Entry { snapshot, level });
+    let ok = apply_suppression(pid);
+    map.insert(pid, Entry { snapshot });
     ok
 }
 
@@ -770,7 +731,6 @@ fn sweep_loop(app: crate::host::AppContext, generation: u64) {
             continue;
         }
 
-        let background_mask = anticheat::get_e_core_mask();
         let self_pid = std::process::id() as u32;
 
         // 更新会话级游戏根进程表：并入本轮识别到的游戏，剔除已退出或 PID 已被复用（进程名不同）的记录。
@@ -785,15 +745,15 @@ fn sweep_loop(app: crate::host::AppContext, generation: u64) {
                 .map(|p| p.name().to_string().to_ascii_lowercase() == *name)
                 .unwrap_or(false)
         });
-        // 所有已识别游戏根进程的后代家族：各档位一律放行。
-        // 常规档若只靠前台窗口保护，用户点开 NexBox 开关或切到任务管理器的那一轮扫描里，
-        // 游戏就不是前台窗口，会被当成"占资源的后台进程"压到低于正常甚至被绑到 E 核。
+        // 所有已识别游戏根进程的后代家族：一律放行。
+        // 若只靠前台窗口保护，用户点开 NexBox 开关或切到任务管理器的那一轮扫描里，
+        // 游戏就不是前台窗口，会被误判为占资源的后台进程而遭到压制。
         let mut game_family: HashSet<u32> = HashSet::new();
         for root_pid in sticky_game_roots.keys() {
             game_family.extend(collect_family(*root_pid, &system));
         }
 
-        // 前台窗口进程家族：无论档位与名单，用户正在交互的对象一律放行
+        // 前台窗口进程家族：用户正在交互的对象一律放行
         let fg_family = foreground_pid()
             .map(|pid| collect_family(pid, &system))
             .unwrap_or_default();
@@ -842,24 +802,16 @@ fn sweep_loop(app: crate::host::AppContext, generation: u64) {
             {
                 continue;
             }
-            // 常规档：只压明显占资源的（阈值按整机 CPU 百分比判断）
-            if effective == GameModePreset::Regular
-                && !is_regular_cpu_heavy(process.cpu_usage(), logical_cpus)
-            {
+            // 只压明显占资源的（阈值按整机 CPU 百分比判断）
+            if !is_cpu_heavy(process.cpu_usage(), logical_cpus) {
                 continue;
             }
             should_suppress.insert(pid);
         }
 
-        let level = if effective == GameModePreset::Competitive {
-            SuppressionLevel::Isolated
-        } else {
-            SuppressionLevel::Eco
-        };
-
         // 压制本期目标
         for pid in &should_suppress {
-            let ok = acquire(*pid, level, background_mask);
+            let ok = acquire(*pid);
             if !ok {
                 // 受保护/不可写：计入免压名单，本期不再重试
                 if let Some(process) = system.process(Pid::from_u32(*pid)) {
@@ -888,13 +840,14 @@ fn sweep_loop(app: crate::host::AppContext, generation: u64) {
 // ─── 初始化 ───
 
 pub async fn init(app: crate::host::AppContext) -> Result<(), String> {
-    let config = load_persisted_config(&app).await;
+    let mut config = load_persisted_config(&app).await;
+    config.auto_enabled = config.auto_preset != GameModePreset::Default;
     {
         let mut lock = CONFIG.lock().map_err(|e| e.to_string())?;
         *lock = Some(config.clone());
     }
     sync_effective_preset(&app, &config);
-    // 始终启动扫描线程（默认档也要能检测游戏运行并自动切竞技）
+    // 始终启动扫描线程（关闭状态也要检测游戏运行并支持自动打开）
     let gen = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     let app_clone = app.clone();
     thread::spawn(move || {
@@ -924,7 +877,7 @@ pub async fn game_mode_set_preset(
     if new == GameModePreset::Default {
         config.manual_enabled = false;
     } else {
-        // 顶栏选择模式即激活（等价于手动开启）
+        // 顶栏开启游戏模式即激活（等价于手动开启）
         config.manual_enabled = true;
     }
     // 手动切换即视为手动覆盖：自动切换不再生效，直至重新设置自动档
@@ -934,33 +887,26 @@ pub async fn game_mode_set_preset(
     Ok(())
 }
 
+/// 手动开启或关闭游戏模式（与顶栏开关一致）。
 pub async fn game_mode_set_manual(app: crate::host::AppContext, enabled: bool) -> Result<(), String> {
-    let mut config = get_config();
-    if config.preset == GameModePreset::Default {
-        return Err("请先选择常规或竞技模式".to_string());
-    }
-    config.manual_enabled = enabled;
-    save_persisted_config(&app, &config).await;
-    apply_config(&app, config);
-    Ok(())
+    let preset = if enabled { "regular" } else { "default" };
+    game_mode_set_preset(app, preset.to_string()).await
 }
 
 pub async fn game_mode_set_auto(app: crate::host::AppContext, enabled: bool) -> Result<(), String> {
-    let mut config = get_config();
-    config.auto_enabled = enabled;
-    save_persisted_config(&app, &config).await;
-    apply_config(&app, config);
-    Ok(())
+    let preset = if enabled { "regular" } else { "default" };
+    game_mode_set_auto_preset(app, preset.to_string()).await
 }
 
-/// 设置「游戏启动时自动切换」档位（default=关 / regular=常规 / competitive=竞技）。
-/// 重新设置自动档会清除手动覆盖标记，恢复自动切换能力。
+/// 设置「游戏启动时自动打开」（default=关 / regular=开）。
+/// 重新设置会清除手动覆盖标记，恢复自动切换能力。
 pub async fn game_mode_set_auto_preset(
     app: crate::host::AppContext,
     preset: String,
 ) -> Result<(), String> {
     let mut config = get_config();
     config.auto_preset = GameModePreset::from_str(&preset);
+    config.auto_enabled = config.auto_preset != GameModePreset::Default;
     MANUAL_OVERRIDE.store(false, Ordering::Relaxed);
     save_persisted_config(&app, &config).await;
     apply_config(&app, config);
@@ -1051,22 +997,33 @@ mod tests {
     }
 
     #[test]
-    fn regular_cpu_threshold_uses_whole_machine_usage() {
+    fn cpu_threshold_uses_whole_machine_usage() {
         // 8 线程：单核 40% = 整机 5%，刚好达到阈值；39.9% 未达到
-        assert!(is_regular_cpu_heavy(40.0, 8));
-        assert!(!is_regular_cpu_heavy(39.9, 8));
+        assert!(is_cpu_heavy(40.0, 8));
+        assert!(!is_cpu_heavy(39.9, 8));
         // 4 线程：单核 20% = 整机 5%
-        assert!(is_regular_cpu_heavy(20.0, 4));
-        assert!(!is_regular_cpu_heavy(19.9, 4));
+        assert!(is_cpu_heavy(20.0, 4));
+        assert!(!is_cpu_heavy(19.9, 4));
         // 16 线程：单核 80% = 整机 5%
-        assert!(is_regular_cpu_heavy(80.0, 16));
-        assert!(!is_regular_cpu_heavy(79.9, 16));
+        assert!(is_cpu_heavy(80.0, 16));
+        assert!(!is_cpu_heavy(79.9, 16));
         // 单核机器口径不变
-        assert!(is_regular_cpu_heavy(5.0, 1));
-        assert!(!is_regular_cpu_heavy(4.9, 1));
+        assert!(is_cpu_heavy(5.0, 1));
+        assert!(!is_cpu_heavy(4.9, 1));
         // 多线程进程可超过单核 100%：4 线程满载 400% 判定为高占用
-        assert!(is_regular_cpu_heavy(400.0, 4));
+        assert!(is_cpu_heavy(400.0, 4));
         // 防御性：逻辑核数为 0 时按 1 核处理，不出现除零
-        assert!(is_regular_cpu_heavy(5.0, 0));
+        assert!(is_cpu_heavy(5.0, 0));
+    }
+
+    #[test]
+    fn legacy_competitive_maps_to_single_game_mode() {
+        assert_eq!(GameModePreset::from_str("competitive"), GameModePreset::On);
+        assert_eq!(GameModePreset::from_str("regular"), GameModePreset::On);
+        assert_eq!(GameModePreset::from_str("default"), GameModePreset::Default);
+        let parsed: GameModePreset = serde_json::from_str("\"competitive\"").unwrap();
+        assert_eq!(parsed, GameModePreset::On);
+        assert_eq!(serde_json::to_string(&GameModePreset::On).unwrap(), "\"regular\"");
+        assert_eq!(serde_json::to_string(&GameModePreset::Default).unwrap(), "\"default\"");
     }
 }

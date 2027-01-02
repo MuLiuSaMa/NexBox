@@ -1466,12 +1466,10 @@ fn compute_dims(it: &IslandItem, hvr: &HvRender) -> Dims {
         Phase::Steady | Phase::Expanding | Phase::Collapsing if hvr.expanded_state => expanded_h,
         _ => 30.0,
     };
-    let expanded_visual = hvr.expanded_state && matches!(hvr.phase, Phase::Steady | Phase::Expanding | Phase::Collapsing);
-    let radius = if kind == Some("music") {
+    // 音乐岛与游戏联机岛用固定 22 的圆角矩形（收起时 22 会被 h/2 钳成 30 高胶囊，展开后自然呈现
+    // 圆角矩形，展开/收起全程半径不跳变）；普通岛的展开保持纯胶囊圆角 999。
+    let radius = if matches!(kind, Some("music") | Some("gameTunnel")) {
         22.0
-    } else if expanded_visual {
-        // 普通岛展开后内容占两行（标题 + 描述，高 62）时用纯胶囊圆角；单行展开保持 20（已等价于胶囊）。
-        if kind != Some("gameTunnel") && h > 40.0 { 999.0 } else { 20.0 }
     } else {
         999.0
     };

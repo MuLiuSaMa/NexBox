@@ -2,16 +2,21 @@
 //! Bounded both by entry count and by retained decoded pixel bytes so browsing many
 //! covers/wallpapers cannot pin hundreds of megabytes in the process.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use rune::{Image, ImageCache, Pixels, Waker};
 
 /// Maximum retained entries (covers many small icons cheaply).
-const MAX_ENTRIES: usize = 160;
+const MAX_ENTRIES: usize = 512;
 /// Maximum retained decoded RGBA pixel bytes (CPU-side `Pixels` kept alive by cached `Image`s).
-const MAX_BYTES: usize = 48 * 1024 * 1024;
+const MAX_BYTES: usize = 96 * 1024 * 1024;
+/// Maximum concurrent remote image fetches.
+const MAX_CONCURRENT_FETCHES: usize = 8;
+/// How long a failed remote image waits before it is retried.
+const FAILED_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 struct Store {
     map: HashMap<String, Image>,
@@ -20,10 +25,25 @@ struct Store {
     total_bytes: usize,
 }
 
+struct FetchJob {
+    key: String,
+    src: String,
+    size_pt: f32,
+    high: bool,
+}
+
+struct FetchState {
+    queue: VecDeque<FetchJob>,
+    inflight: HashMap<String, bool>,
+    failed: HashMap<String, Instant>,
+    active: usize,
+    active_high: usize,
+}
+
 pub struct ImgCache {
     cache: ImageCache,
     store: Mutex<Store>,
-    inflight: Mutex<HashMap<String, bool>>,
+    fetches: Mutex<FetchState>,
     waker: Waker,
 }
 
@@ -59,7 +79,13 @@ impl ImgCache {
                 order: Vec::new(),
                 total_bytes: 0,
             }),
-            inflight: Mutex::new(HashMap::new()),
+            fetches: Mutex::new(FetchState {
+                queue: VecDeque::new(),
+                inflight: HashMap::new(),
+                failed: HashMap::new(),
+                active: 0,
+                active_high: 0,
+            }),
             waker,
         });
         let _ = GLOBAL.set(cache.clone());
@@ -143,6 +169,26 @@ impl ImgCache {
         Some(px)
     }
 
+    /// Returns cached pixels for a remote URL without starting a fetch.
+    pub fn peek(&self, src: &str, size_pt: f32) -> Option<Pixels> {
+        if src.starts_with("http://") || src.starts_with("https://") {
+            let key = format!("url:{}:{}", src, size_pt as u32);
+            return self.cached(&key);
+        }
+        None
+    }
+
+    /// 解码失败时返回错误信息；仍在解码或已成功时为 `None`。
+    ///
+    /// `bytes()` / `file()` 返回的 `Pixels` 在后台解码完成前是 0×0 空句柄，仅凭 `size()`
+    /// 分不清「还在解码」与「解码失败」（失败后句柄会一直停在 0×0、画面永远空白），失败态查这里。
+    pub fn error(&self, key: &str) -> Option<String> {
+        let st = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        st.map
+            .get(key)
+            .and_then(|img| img.error().map(|e| e.to_string()))
+    }
+
     pub fn file(&self, path: &str, size_pt: f32) -> Option<Pixels> {
         if path.is_empty() {
             return None;
@@ -182,9 +228,19 @@ impl ImgCache {
     }
 
     /// Loads from a local path, `file://`, `data:image/...;base64,...`, or remote `http(s)://` URL.
-    /// Returns `Some(Pixels)` immediately for local/cached content; for uncached remote URLs starts
+    /// Returns `Some(Pixels)` immediately for local/cached content; for uncached remote URLs queues
     /// an async fetch and wakes the UI when decoded.
     pub fn resolve(&self, src: &str, size_pt: f32) -> Option<Pixels> {
+        self.resolve_inner(src, size_pt, false)
+    }
+
+    /// Like `resolve`, but marks the request as visible right now (first screen / open dialog).
+    /// All high-priority requests finish before queued off-screen requests start fetching.
+    pub fn resolve_high(&self, src: &str, size_pt: f32) -> Option<Pixels> {
+        self.resolve_inner(src, size_pt, true)
+    }
+
+    fn resolve_inner(&self, src: &str, size_pt: f32, high: bool) -> Option<Pixels> {
         if src.is_empty() {
             return None;
         }
@@ -203,35 +259,115 @@ impl ImgCache {
             if let Some(px) = self.cached(&key) {
                 return Some(px);
             }
-            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            if inflight.contains_key(&key) {
-                return None;
+            let mut should_pump = false;
+            {
+                let mut st = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(was_high) = st.inflight.get(&key).copied() {
+                    if high && !was_high {
+                        if let Some(idx) = st.queue.iter().position(|j| j.key == key) {
+                            st.queue[idx].high = true;
+                            st.inflight.insert(key.clone(), true);
+                            should_pump = true;
+                        }
+                    }
+                    drop(st);
+                    if should_pump {
+                        if let Some(global) = GLOBAL.get() {
+                            Self::pump(global.clone());
+                        }
+                    }
+                    return None;
+                }
+                let retry_too_soon = st
+                    .failed
+                    .get(&key)
+                    .is_some_and(|at| at.elapsed() < FAILED_RETRY_AFTER);
+                if retry_too_soon {
+                    return None;
+                }
+                st.failed.remove(&key);
+                st.inflight.insert(key.clone(), high);
+                st.queue.push_back(FetchJob {
+                    key,
+                    src: src.to_string(),
+                    size_pt,
+                    high,
+                });
+                should_pump = true;
             }
-            inflight.insert(key.clone(), true);
-            drop(inflight);
-            let waker = self.waker.clone();
-            let src_owned = src.to_string();
+            if should_pump {
+                if let Some(global) = GLOBAL.get() {
+                    Self::pump(global.clone());
+                }
+            }
+            return None;
+        }
+        self.file(src, size_pt)
+    }
+
+    fn pump(this: Arc<Self>) {
+        loop {
+            let job = {
+                let mut st = this.fetches.lock().unwrap_or_else(|e| e.into_inner());
+                if st.active >= MAX_CONCURRENT_FETCHES {
+                    break;
+                }
+                let next_idx = if let Some(idx) = st.queue.iter().position(|job| job.high) {
+                    Some(idx)
+                } else if st.active_high == 0 && !st.queue.is_empty() {
+                    Some(0)
+                } else {
+                    None
+                };
+                let Some(idx) = next_idx else {
+                    break;
+                };
+                let job = st.queue.remove(idx).unwrap();
+                if job.high {
+                    st.active_high += 1;
+                }
+                st.active += 1;
+                job
+            };
+            let worker = this.clone();
             nexbox_lib::host::enter_tokio_runtime();
             tokio::spawn(async move {
                 let fetched = match http_client() {
-                    Some(client) => match client.get(src_owned).send().await {
+                    Some(client) => match client.get(&job.src).send().await {
                         Ok(resp) => resp.bytes().await.ok().map(|b| b.to_vec()),
                         Err(_) => None,
                     },
                     None => None,
                 };
-                if let Some(global) = GLOBAL.get() {
-                    if let Some(bytes) = fetched {
-                        let img = global.cache.load_scaled(Arc::<[u8]>::from(bytes), size_pt.max(16.0), 2.0);
-                        global.insert(&key, img);
+                let ok = if let Some(bytes) = fetched {
+                    let img = worker.cache.load_scaled(
+                        Arc::<[u8]>::from(bytes),
+                        job.size_pt.max(16.0),
+                        2.0,
+                    );
+                    worker.insert(&job.key, img);
+                    true
+                } else {
+                    false
+                };
+                {
+                    let mut st = worker.fetches.lock().unwrap_or_else(|e| e.into_inner());
+                    if job.high {
+                        st.active_high = st.active_high.saturating_sub(1);
                     }
-                    global.inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
-                    (waker)();
+                    st.active = st.active.saturating_sub(1);
+                    st.inflight.remove(&job.key);
+                    if ok {
+                        st.failed.remove(&job.key);
+                    } else {
+                        st.failed.insert(job.key.clone(), Instant::now());
+                    }
                 }
+                let waker = worker.waker.clone();
+                (waker)();
+                Self::pump(worker);
             });
-            return None;
         }
-        self.file(src, size_pt)
     }
 }
 

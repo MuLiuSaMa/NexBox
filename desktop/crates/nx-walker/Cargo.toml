@@ -1,0 +1,8 @@
+[package]
+name = "nx-walker"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "nx_walker"
+path = "src/lib.rs"

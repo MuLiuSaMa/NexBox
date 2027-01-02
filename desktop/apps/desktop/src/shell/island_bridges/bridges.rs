@@ -301,7 +301,7 @@ pub fn music_cover_url(s: &AppState, is_external: bool, is_desktop: bool) -> Str
     }
     let port = s.pages.music.music.proxy_port;
     if port == 0 { return raw; }
-    format!("http://127.0.0.1:{}/cover?url={}", port, urlencoding::encode(&raw))
+    nexbox_lib::music_api::audio_proxy::cover_url(&raw, port)
 }
 
 /// `(likeSupported, isLiked)` per React `MusicIslandContent` lines 996-1008.
@@ -641,7 +641,7 @@ pub fn apply_tunnel_state(s: &mut AppState, state: Option<&Value>) {
             let ipv4 = peer.get("ipv4").and_then(|v| v.as_str()).unwrap_or("");
             !is_local && !ipv4.trim().is_empty()
         }).count() as i64
-    }).unwrap_or(0);
+    }).unwrap_or(0) + 1;
 
     let port = json_i64(state, "port");
     let host_addr = {

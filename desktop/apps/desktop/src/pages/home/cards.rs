@@ -349,6 +349,22 @@ pub fn poll(s: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
         }
     }
 
+    // 前端图片解码失败（格式不支持 / 数据损坏）：Rune 的 Pixels 句柄会永远停在 0×0，
+    // 预览框只会一直空白，这里清掉数据落到错误态，给出重试入口。
+    {
+        let ri = &mut s.pages.home.rand_img;
+        if ri.open && !ri.loading && !ri.bytes.is_empty() {
+            let key = format!("home-rand-img-{}", ri.revision);
+            if let Some(err) = ImgCache::global().and_then(|c| c.error(&key)) {
+                log::warn!("[RandomImage] 图片解码失败: {err}");
+                ri.b64.clear();
+                ri.bytes.clear();
+                ri.error = Some(t("home.randomImage.error"));
+                changed = true;
+            }
+        }
+    }
+
     if let Some(start) = s.pages.home.popularity.anim_start {
         if now - start >= 0.65 {
             s.pages.home.popularity.anim_start = None;
@@ -730,27 +746,28 @@ pub fn mood_card_view(s: &AppState) -> El {
 
     let row_el = row()
         .w_full()
-        .px(12.0)
+        .px(10.0)
         .py(8.0)
         .items_center()
-        .gap(8.0)
+        .gap(6.0)
         .on_press(|_s: &mut AppState, _tx: &mut Tx| {
             api::call_bg("open_mood_window", json!({}));
         })
-        .child(icon(&icons::FaHeart, 18.0).color(text_color))
+        .child(icon(&icons::FaHeart, 16.0).color(text_color))
         .child(
             col()
+                .grow(1.0)
                 .items_start()
                 .min_w(0.0)
                 .child(
                     text(t("home.mood.title"))
-                        .font(ts(14.0, 600.0))
+                        .font(ts(13.0, 600.0))
                         .color(text_color)
-                        .nowrap(),
+                        .truncate(),
                 )
                 .child(
                     text(t("home.mood.subtitle"))
-                        .font(ts(12.0, 400.0))
+                        .font(ts(11.0, 400.0))
                         .color(sub_color)
                         .truncate(),
                 ),
@@ -919,6 +936,9 @@ fn parse_uapi_error(raw: &str) -> String {
         "READ_ERROR" => "读取图片数据失败，请重试".to_string(),
         "EMPTY_RESPONSE" => "接口返回了空内容，请重试".to_string(),
         "EMPTY_DATA" => "图片数据为空，无法保存".to_string(),
+        "AVIF_DECODE_ERROR" | "ENCODE_ERROR" | "TRANSCODE_ERROR" => {
+            "图片解码失败，请重试".to_string()
+        }
         "401" => "API 密钥无效或已过期，请在设置中检查".to_string(),
         "402" => "积分或余额不足，无法获取图片".to_string(),
         "403" => "访问被拒绝，请检查 API 密钥与接口权限".to_string(),
@@ -930,6 +950,19 @@ fn parse_uapi_error(raw: &str) -> String {
                 format!("请求失败（{}）", code)
             }
         }
+    }
+}
+
+/// 按文件头判断随机图片的实际格式，用于下载时的默认扩展名。
+fn image_ext_for(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "png"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else if bytes.starts_with(b"GIF8") {
+        "gif"
+    } else {
+        "jpg"
     }
 }
 
@@ -976,10 +1009,10 @@ pub fn random_image_card_view(s: &AppState) -> El {
 
     let row_el = row()
         .w_full()
-        .px(12.0)
+        .px(10.0)
         .py(8.0)
         .items_center()
-        .gap(8.0)
+        .gap(6.0)
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             let ri = &mut s.pages.home.rand_img;
             ri.open = true;
@@ -987,20 +1020,21 @@ pub fn random_image_card_view(s: &AppState) -> El {
             ri.image_type.clear();
             start_load_random_image(ri);
         })
-        .child(icon(&icons::FaImage, 18.0).color(text_color))
+        .child(icon(&icons::FaImage, 16.0).color(text_color))
         .child(
             col()
+                .grow(1.0)
                 .items_start()
                 .min_w(0.0)
                 .child(
                     text(t("home.randomImage.title"))
-                        .font(ts(14.0, 600.0))
+                        .font(ts(13.0, 600.0))
                         .color(text_color)
-                        .nowrap(),
+                        .truncate(),
                 )
                 .child(
                     text(t("home.randomImage.subtitle"))
-                        .font(ts(12.0, 400.0))
+                        .font(ts(11.0, 400.0))
                         .color(sub_color)
                         .truncate(),
                 ),
@@ -1214,9 +1248,13 @@ pub fn random_image_modal_overlay(s: &AppState) -> Option<El> {
                 }
                 s.pages.home.rand_img.downloading = true;
                 let title = t("home.randomImage.downloadTitle");
+                // 接口会返回 JPEG / PNG / WebP（AVIF 已在后端转成 JPEG），按实际格式给扩展名，
+                // 避免把 WebP/PNG 存成 .jpg 打不开。
+                let ext = image_ext_for(&s.pages.home.rand_img.bytes);
                 let fname = format!(
-                    "nexbox-random-image-{}.jpg",
-                    Utc::now().format("%Y-%m-%d-%H-%M-%S")
+                    "nexbox-random-image-{}.{}",
+                    Utc::now().format("%Y-%m-%d-%H-%M-%S"),
+                    ext
                 );
                 let ok_title = t("home.randomImage.downloadSuccess");
                 let fail_title = t("home.randomImage.downloadFailed");
@@ -1224,7 +1262,7 @@ pub fn random_image_modal_overlay(s: &AppState) -> Option<El> {
                     let path_opt = tokio::task::spawn_blocking(move || {
                         rfd::FileDialog::new()
                             .set_title(&title)
-                            .add_filter("JPEG 图片", &["jpg", "jpeg"])
+                            .add_filter("图片", &["jpg", "jpeg", "png", "webp"])
                             .set_file_name(&fname)
                             .save_file()
                     })

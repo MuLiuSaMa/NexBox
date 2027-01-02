@@ -22,12 +22,14 @@ const KEY_GAME_LAUNCHER: &str = "nexbox_game_launcher_enabled";
 const KEY_HW_MODEL: &str = "nexbox_home_hardware_model_enabled";
 const KEY_WIN_KEY_CARD: &str = "nexbox_game_win_key_card_enabled";
 const KEY_MOOD_CARD: &str = "nexbox_mood_card_enabled";
+const KEY_EPIC_CARD: &str = "nexbox_epic_card_enabled";
 
 const TOGGLE_EVENTS: &[(&str, &str)] = &[
     ("game-launcher-setting-changed", KEY_GAME_LAUNCHER),
     ("home-hardware-model-setting-changed", KEY_HW_MODEL),
     ("game-win-key-card-setting-changed", KEY_WIN_KEY_CARD),
     ("mood-card-setting-changed", KEY_MOOD_CARD),
+    ("epic-card-setting-changed", KEY_EPIC_CARD),
     (
         "today-popularity-setting-changed",
         "nexbox_today_popularity_enabled",
@@ -64,6 +66,7 @@ pub struct State {
     pub home_hardware_model_enabled: bool,
     pub game_win_key_card_enabled: bool,
     pub mood_card_enabled: bool,
+    pub epic_card_enabled: bool,
     pub today_popularity_enabled: bool,
     pub today_popularity_ready: bool,
     pub announcement_enabled: bool,
@@ -110,6 +113,7 @@ impl Default for State {
             home_hardware_model_enabled: read_bool(KEY_HW_MODEL, true),
             game_win_key_card_enabled: read_bool(KEY_WIN_KEY_CARD, true),
             mood_card_enabled: read_bool(KEY_MOOD_CARD, true),
+            epic_card_enabled: read_bool(KEY_EPIC_CARD, true),
             today_popularity_enabled: read_bool("nexbox_today_popularity_enabled", true),
             today_popularity_ready: true,
             announcement_enabled: read_bool("nexbox_announcement_enabled", true),
@@ -607,6 +611,7 @@ fn sync_visibility_from_settings(st: &mut State) -> bool {
     sync_b!(home_hardware_model_enabled, KEY_HW_MODEL);
     sync_b!(game_win_key_card_enabled, KEY_WIN_KEY_CARD);
     sync_b!(mood_card_enabled, KEY_MOOD_CARD);
+    sync_b!(epic_card_enabled, KEY_EPIC_CARD);
     sync_b!(today_popularity_enabled, "nexbox_today_popularity_enabled");
     sync_b!(announcement_enabled, "nexbox_announcement_enabled");
     sync_b!(random_quote_enabled, "nexbox_random_quote_enabled");
@@ -636,6 +641,7 @@ fn set_toggle_by_key(st: &mut State, key: &str, val: bool) {
         KEY_HW_MODEL => st.home_hardware_model_enabled = val,
         KEY_WIN_KEY_CARD => st.game_win_key_card_enabled = val,
         KEY_MOOD_CARD => st.mood_card_enabled = val,
+        KEY_EPIC_CARD => st.epic_card_enabled = val,
         "nexbox_today_popularity_enabled" => st.today_popularity_enabled = val,
         "nexbox_announcement_enabled" => st.announcement_enabled = val,
         "nexbox_random_quote_enabled" => st.random_quote_enabled = val,
@@ -748,6 +754,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if st.home_cards_ready
         && (st.random_image_enabled
             || st.mood_card_enabled
+            || st.epic_card_enabled
             || st.game_win_key_card_enabled
             || st.home_hardware_model_enabled)
     {
@@ -756,20 +763,31 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .w(360.0)
             .gap(8.0)
             .items_stretch();
-        if (st.random_image_ready && st.random_image_enabled) || st.mood_card_enabled {
-            let mut pair = row().w_full().gap(8.0).items_stretch().justify_between();
-            if st.random_image_ready && st.random_image_enabled {
-                pair = pair.child(
+        let show_random = st.random_image_ready && st.random_image_enabled;
+        let show_mood = st.mood_card_enabled;
+        let show_epic = st.epic_card_enabled;
+        if show_random || show_mood || show_epic {
+            let mut cards_row = row().w_full().gap(8.0).items_stretch().justify_between();
+            if show_random {
+                cards_row = cards_row.child(
                     cards::random_image_card_view(s)
                         .grow(1.0)
                         .min_w(0.0)
                         .max_w_full(),
                 );
             }
-            if st.mood_card_enabled {
-                pair = pair.child(cards::mood_card_view(s).grow(1.0).min_w(0.0).max_w_full());
+            if show_mood {
+                cards_row = cards_row.child(cards::mood_card_view(s).grow(1.0).min_w(0.0).max_w_full());
             }
-            bl = bl.child(pair);
+            if show_epic {
+                cards_row = cards_row.child(
+                    crate::pages::epic_free::card_view(s)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .max_w_full(),
+                );
+            }
+            bl = bl.child(cards_row);
         }
         if st.game_win_key_card_enabled {
             bl = bl.child(cards::game_win_key_card_view(s));
@@ -794,6 +812,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         root = root.child(m);
     }
     if let Some(m) = cards::random_image_modal_overlay(s) {
+        root = root.child(m);
+    }
+    if let Some(m) = crate::pages::epic_free::modal_overlay(s) {
         root = root.child(m);
     }
     if let Some(m) = game_launcher::add_game_modal_overlay(s) {
@@ -891,6 +912,13 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if crate::comp::remote_access::poll(s, now, tx) {
+        changed = true;
+    }
+    if crate::pages::epic_free::poll(s, now, tx) {
+        changed = true;
+    }
+    if !s.pages.home.epic_card_enabled && s.pages.epic_free.modal_open {
+        s.pages.epic_free.modal_open = false;
         changed = true;
     }
 

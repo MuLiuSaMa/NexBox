@@ -10,12 +10,12 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -438,20 +438,20 @@ fn mirror_swap(url: &str) -> Option<String> {
     }
 }
 
-/// Prefer Microsoft's Azure Blob origin for installer downloads; Authenticode signature is verified before install.
+/// Blob mirror fallback URL for installer downloads; Authenticode signature is verified before install.
 fn download_mirror_url(url: &str) -> String {
     url.strip_prefix(CDN_HOST)
         .map(|rest| format!("{BLOB_HOST}{rest}"))
         .unwrap_or_else(|| url.to_string())
 }
 
-/// 每次下载都按「Blob 镜像 → 元数据原始地址」依次尝试，镜像缺文件或失效时自动切换
+/// 下载候选顺序：优先元数据原始地址（GET Range 支持 206），Blob 镜像仅作兜底（新版本在镜像上常 404）
 fn download_candidates(url: &str) -> Vec<String> {
     let mirror = download_mirror_url(url);
     if mirror == url {
         vec![url.to_string()]
     } else {
-        vec![mirror, url.to_string()]
+        vec![url.to_string(), mirror]
     }
 }
 
@@ -809,10 +809,59 @@ fn safe_file_name(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-/// 分片下载线程数与触发阈值
-const RANGE_THREADS: usize = 6;
+/// 多线程动态块下载参数：24 个并发连接抢 2MB 小块，避免固定大分片尾段被慢连接拖住
+const RANGE_THREADS: usize = 24;
 const RANGE_MIN_BYTES: u64 = 4 * 1024 * 1024;
-const RANGE_MIN_CHUNK_BYTES: u64 = 512 * 1024;
+const RANGE_BLOCK_BYTES: u64 = 2 * 1024 * 1024;
+const RANGE_BLOCK_ATTEMPTS: u32 = 3;
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
+
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    let (_, total) = value.trim().rsplit_once('/')?;
+    total.trim().parse::<u64>().ok()
+}
+
+/// 探测是否支持 Range 分片：优先发 GET `Range: bytes=0-0` 验证 206 与 Content-Range。
+/// 部分 CDN（builds.dotnet.microsoft.com）HEAD 不返回 Accept-Ranges，但 GET Range 实际返回 206。
+async fn probe_range_support(client: &reqwest::Client, url: &str) -> Option<u64> {
+    if let Ok(resp) = client
+        .get(url)
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        let status = resp.status();
+        let total = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_total);
+        // 主动 drop 关闭 HTTP/1.1 连接，不下载完整正文
+        drop(resp);
+        if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            if let Some(t) = total {
+                return (t >= RANGE_MIN_BYTES).then_some(t);
+            }
+        } else if status.is_success() {
+            // 返回 200 说明服务端忽略 Range，直接单流下载
+            return None;
+        }
+    }
+
+    // Range 探测网络异常或未带 Content-Range 总大小时，退回 HEAD + Accept-Ranges 兜底
+    let response = client.head(url).timeout(Duration::from_secs(10)).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let total = response.content_length()?;
+    let accept_ranges = response
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("bytes"));
+    (accept_ranges && total >= RANGE_MIN_BYTES).then_some(total)
+}
 
 async fn download_package(
     client: &reqwest::Client,
@@ -831,21 +880,6 @@ async fn download_package(
     Err(last_error)
 }
 
-/// HEAD 探测文件大小与是否支持 Range 分片
-async fn probe_range_support(client: &reqwest::Client, url: &str) -> Option<u64> {
-    let response = client.head(url).send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let total = response.content_length()?;
-    let accept_ranges = response
-        .headers()
-        .get(reqwest::header::ACCEPT_RANGES)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("bytes"));
-    (accept_ranges && total >= RANGE_MIN_BYTES).then_some(total)
-}
-
 async fn download_from_url(
     client: &reqwest::Client,
     url: &str,
@@ -860,79 +894,52 @@ async fn download_from_url(
     download_single_stream(client, url, item, dest, &part, window).await
 }
 
-async fn download_range(
-    client: reqwest::Client,
-    url: String,
-    file_name: String,
+/// 拉取单个 2MB 分块到内存，块内重试使用新连接，避免慢连接反复卡在同一条 TCP 上
+async fn fetch_range_block(
+    client: &reqwest::Client,
+    url: &str,
+    file_name: &str,
     start: u64,
     end: u64,
-    part_path: PathBuf,
-    progress: Arc<AtomicU64>,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     let expected = end - start + 1;
     let mut last_error = String::new();
-    for _attempt in 0..2 {
-        let result = async {
+    for _attempt in 0..RANGE_BLOCK_ATTEMPTS {
+        let result: Result<Vec<u8>, String> = async {
             let response = client
-                .get(&url)
+                .get(url)
                 .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                .timeout(Duration::from_secs(30))
                 .send()
                 .await
                 .map_err(|error| format!("下载 {} 失败: {}", file_name, error))?;
             if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                 return Err(format!("下载 {} 失败: 服务器未返回分片内容", file_name));
             }
-            let mut file = fs::File::create(&part_path).map_err(|error| format!("创建安装包缓存失败: {}", error))?;
             let mut stream = response.bytes_stream();
-            let mut got: u64 = 0;
+            let mut buf = Vec::with_capacity(expected as usize);
             while let Some(chunk) = stream.next().await {
-                let chunk = match chunk {
-                    Ok(chunk) => chunk,
-                    Err(error) => {
-                        progress.fetch_sub(got, Ordering::Relaxed);
-                        return Err(format!("下载 {} 失败: {}", file_name, error));
-                    }
-                };
-                if let Err(error) = file.write_all(&chunk) {
-                    progress.fetch_sub(got, Ordering::Relaxed);
-                    return Err(format!("写入安装包失败: {}", error));
+                let chunk = chunk.map_err(|error| format!("下载 {} 失败: {}", file_name, error))?;
+                buf.extend_from_slice(&chunk);
+                if buf.len() as u64 > expected {
+                    return Err(format!("下载 {} 分片大小异常", file_name));
                 }
-                got += chunk.len() as u64;
-                progress.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             }
-            file.flush().map_err(|error| format!("写入安装包失败: {}", error))?;
-            if got != expected {
-                progress.fetch_sub(got, Ordering::Relaxed);
-                return Err(format!("下载 {} 分片不完整（{}/{} 字节）", file_name, got, expected));
+            if buf.len() as u64 != expected {
+                return Err(format!("下载 {} 分片不完整（{}/{} 字节）", file_name, buf.len(), expected));
             }
-            Ok(())
+            Ok(buf)
         }
         .await;
         match result {
-            Ok(()) => return Ok(()),
+            Ok(buf) => return Ok(buf),
             Err(error) => last_error = error,
         }
     }
     Err(last_error)
 }
 
-fn merge_parts(parts: &[PathBuf], out_path: &Path) -> Result<(), String> {
-    let mut out = fs::File::create(out_path).map_err(|error| format!("创建安装包缓存失败: {}", error))?;
-    let mut buf = vec![0u8; 256 * 1024];
-    for part in parts {
-        let mut file = fs::File::open(part).map_err(|error| format!("读取分片失败: {}", error))?;
-        loop {
-            let read = file.read(&mut buf).map_err(|error| format!("读取分片失败: {}", error))?;
-            if read == 0 {
-                break;
-            }
-            out.write_all(&buf[..read]).map_err(|error| format!("写入安装包失败: {}", error))?;
-        }
-    }
-    out.flush().map_err(|error| format!("写入安装包失败: {}", error))
-}
-
-/// 多线程分片下载：Range 并发拉取到临时分片，合并后重命名为最终安装包
+/// 多线程并发分块下载：多个 worker 原子抢块，各自持独立 tokio 文件句柄按偏移直写同一 .part 文件，免去合并分片
 async fn download_ranged(
     client: &reqwest::Client,
     url: &str,
@@ -942,35 +949,56 @@ async fn download_ranged(
     total: u64,
     window: &crate::host::HostWindow,
 ) -> Result<(), String> {
-    let threads = ((total / RANGE_MIN_CHUNK_BYTES).max(1) as usize).min(RANGE_THREADS);
-    let chunk = total.div_ceil(threads as u64);
+    {
+        let file = tokio::fs::File::create(part).await.map_err(|error| format!("创建安装包缓存失败: {}", error))?;
+        file.set_len(total).await.map_err(|error| format!("预分配安装包缓存失败: {}", error))?;
+        file.sync_all().await.map_err(|error| format!("写入安装包失败: {}", error))?;
+    }
+
+    let block_count = total.div_ceil(RANGE_BLOCK_BYTES);
+    let worker_count = (RANGE_THREADS as u64).min(block_count).max(1) as usize;
+    let next_block = Arc::new(AtomicU64::new(0));
     let progress = Arc::new(AtomicU64::new(0));
     emit_progress(window, &item.id, "downloading", 0, &item.file_name);
 
-    let mut part_paths: Vec<PathBuf> = Vec::with_capacity(threads);
     let mut set = tokio::task::JoinSet::new();
-    for index in 0..threads {
-        let start = chunk * index as u64;
-        if start >= total {
-            break;
-        }
-        let end = (start + chunk).min(total) - 1;
-        let path = dest.with_file_name(format!("{}.range{index}", item.file_name));
-        part_paths.push(path.clone());
-        set.spawn(download_range(
-            client.clone(),
-            url.to_string(),
-            item.file_name.clone(),
-            start,
-            end,
-            path,
-            progress.clone(),
-        ));
+    for _ in 0..worker_count {
+        let client = client.clone();
+        let url = url.to_string();
+        let file_name = item.file_name.clone();
+        let part_path = part.to_path_buf();
+        let next_block = next_block.clone();
+        let progress = progress.clone();
+        set.spawn(async move {
+            let mut file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&part_path)
+                .await
+                .map_err(|error| format!("打开安装包缓存失败: {}", error))?;
+            loop {
+                let index = next_block.fetch_add(1, Ordering::Relaxed);
+                if index >= block_count {
+                    break;
+                }
+                let start = index * RANGE_BLOCK_BYTES;
+                let end = (start + RANGE_BLOCK_BYTES).min(total) - 1;
+                let buf = fetch_range_block(&client, &url, &file_name, start, end).await?;
+                file.seek(std::io::SeekFrom::Start(start))
+                    .await
+                    .map_err(|error| format!("定位安装包分片失败: {}", error))?;
+                file.write_all(&buf)
+                    .await
+                    .map_err(|error| format!("写入安装包失败: {}", error))?;
+                progress.fetch_add(buf.len() as u64, Ordering::Relaxed);
+            }
+            file.flush().await.map_err(|error| format!("写入安装包失败: {}", error))?;
+            Ok::<(), String>(())
+        });
     }
 
     let mut failed: Option<String> = None;
     let mut last_percent: i32 = -1;
-    let mut last_emit = Instant::now() - Duration::from_millis(80);
+    let mut last_emit = Instant::now() - Duration::from_millis(200);
     while !set.is_empty() {
         tokio::select! {
             joined = set.join_next() => {
@@ -986,14 +1014,13 @@ async fn download_ranged(
                         set.abort_all();
                         break;
                     }
-                    None => {}
+                    None => break,
                 }
             }
-            _ = tokio::time::sleep(Duration::from_millis(40)) => {}
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
         }
-        // 进度上报节流（≥80ms 且百分比变化），避免每个网络块都触发前端重绘
         let percent = ((progress.load(Ordering::Relaxed) * 100) / total).min(99) as i32;
-        if percent != last_percent && last_emit.elapsed() >= Duration::from_millis(80) {
+        if percent != last_percent && last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
             last_percent = percent;
             last_emit = Instant::now();
             emit_progress(window, &item.id, "downloading", percent as u8, &item.file_name);
@@ -1001,23 +1028,12 @@ async fn download_ranged(
     }
 
     if let Some(error) = failed {
-        for path in &part_paths {
-            let _ = fs::remove_file(path);
-        }
+        while set.join_next().await.is_some() {}
+        let _ = fs::remove_file(part);
         return Err(error);
     }
 
     emit_progress(window, &item.id, "downloading", 99, &item.file_name);
-    let merge_path = part.to_path_buf();
-    let parts_for_merge = part_paths.clone();
-    let merge_result = tokio::task::spawn_blocking(move || merge_parts(&parts_for_merge, &merge_path))
-        .await
-        .map_err(|error| format!("合并下载分片失败: {}", error))
-        .and_then(|result| result);
-    for path in &part_paths {
-        let _ = fs::remove_file(path);
-    }
-    merge_result?;
     fs::rename(part, dest).map_err(|error| format!("保存安装包失败: {}", error))?;
     Ok(())
 }
@@ -1038,27 +1054,29 @@ async fn download_single_stream(
         .error_for_status()
         .map_err(|error| format!("下载 {} 失败: {}", item.file_name, error))?;
     let total = response.content_length().unwrap_or(0);
-    let mut file = fs::File::create(part).map_err(|error| format!("创建安装包缓存失败: {}", error))?;
+    let mut file = tokio::fs::File::create(part).await.map_err(|error| format!("创建安装包缓存失败: {}", error))?;
     let mut stream = response.bytes_stream();
     let mut downloaded: u64 = 0;
     let mut last_percent: i32 = -1;
+    let mut last_emit = Instant::now() - Duration::from_millis(200);
 
     emit_progress(window, &item.id, "downloading", 0, &item.file_name);
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|error| format!("下载 {} 失败: {}", item.file_name, error))?;
-        file.write_all(&chunk).map_err(|error| format!("写入安装包失败: {}", error))?;
+        file.write_all(&chunk).await.map_err(|error| format!("写入安装包失败: {}", error))?;
         downloaded += chunk.len() as u64;
         let percent = if total > 0 {
             ((downloaded * 100) / total).min(99) as i32
         } else {
             0
         };
-        if percent != last_percent {
+        if percent != last_percent && last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
             last_percent = percent;
+            last_emit = Instant::now();
             emit_progress(window, &item.id, "downloading", percent as u8, &item.file_name);
         }
     }
-    file.flush().map_err(|error| format!("写入安装包失败: {}", error))?;
+    file.flush().await.map_err(|error| format!("写入安装包失败: {}", error))?;
     drop(file);
     fs::rename(part, dest).map_err(|error| format!("保存安装包失败: {}", error))?;
     Ok(())
@@ -1267,16 +1285,23 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_original_url_when_mirror_missing() {
+    fn prefers_original_url_then_mirror_fallback() {
         let cdn = "https://builds.dotnet.microsoft.com/dotnet/Runtime/11.0.1/dotnet-runtime-11.0.1-win-x64.exe";
         assert_eq!(
             download_candidates(cdn),
             vec![
-                "https://dotnetcli.blob.core.windows.net/dotnet/Runtime/11.0.1/dotnet-runtime-11.0.1-win-x64.exe".to_string(),
-                cdn.to_string()
+                cdn.to_string(),
+                "https://dotnetcli.blob.core.windows.net/dotnet/Runtime/11.0.1/dotnet-runtime-11.0.1-win-x64.exe".to_string()
             ]
         );
         assert_eq!(download_candidates(FRAMEWORK_48_URL), vec![FRAMEWORK_48_URL.to_string()]);
+    }
+
+    #[test]
+    fn parses_content_range_totals() {
+        assert_eq!(parse_content_range_total("bytes 0-0/236860104"), Some(236860104));
+        assert_eq!(parse_content_range_total("bytes 2097152-4194303/121346568"), Some(121346568));
+        assert_eq!(parse_content_range_total("bytes */*"), None);
     }
 
     #[test]

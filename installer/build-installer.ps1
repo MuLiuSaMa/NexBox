@@ -3,12 +3,24 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$InstallerProject = "D:\NexBox\installer"
+$MainProject = Split-Path -Parent $PSScriptRoot
+$InstallerProject = $PSScriptRoot
 
 # Read version from main project's Cargo.toml
-$mainCargo = "D:\NexBox\desktop\Cargo.toml"
+$mainCargo = "$MainProject\desktop\Cargo.toml"
 $version = (Select-String -Path $mainCargo -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
 Write-Host "Main app version: $version" -ForegroundColor Cyan
+
+# Build Rune release unless -DistDir supplies prebuilt/signed binaries
+if (-not $DistDir) {
+    Push-Location $MainProject
+    try {
+        & npm run rune:build
+        if ($LASTEXITCODE -ne 0) { throw "Main app release build failed (exit=$LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+    }
+}
 
 # Refresh the embedded payload from the current application and monitor build
 if ($DistDir) {

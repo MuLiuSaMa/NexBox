@@ -114,10 +114,41 @@ fn handle_event(ctx: &AppContext, ev: TrayEvent) {
             crate::tray_menu::close_popup();
             show_main_from_tray(ctx);
         }
-        TrayEvent::MenuOpened => crate::tray_menu::toggle_popup(ctx),
+        TrayEvent::MenuOpened => {
+            if !crate::tray_menu::is_open() {
+                admit_tray_foreground();
+            }
+            crate::tray_menu::toggle_popup(ctx);
+        }
         _ => {}
     }
 }
+
+/// Rune 的空菜单路径不会像非空原生菜单那样在托盘回调线程里 `SetForegroundWindow`，
+/// 导致自绘菜单拿不到前台、隐藏图标浮层不关闭并可能盖住菜单。这里在托盘回调线程里
+/// 用 Rune 的隐藏托盘窗口（`RuneTray`）走一遍原生托盘菜单的标准前台移交。
+#[cfg(windows)]
+fn admit_tray_foreground() {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, SetForegroundWindow,
+    };
+    unsafe {
+        let mut prev = None;
+        while let Ok(hwnd) = FindWindowExW(None, prev, w!("RuneTray"), PCWSTR::null()) {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == std::process::id() {
+                let _ = SetForegroundWindow(hwnd);
+                break;
+            }
+            prev = Some(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn admit_tray_foreground() {}
 
 pub(crate) fn clean_memory_async() {
     let gen = TOOLTIP_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
@@ -361,8 +392,13 @@ pub(crate) fn show_main_from_tray(app: &AppContext) {
     if nexbox_lib::main_window::is_rebuild_pending() {
         return;
     }
-    if app.get_webview_window("main").is_some() {
-        ensure_main_onscreen(app);
+    if let Some(w) = app.get_webview_window("main") {
+        // 托盘最小化现在走原生最小化：最小化窗口的坐标不可靠，恢复交给 Rune/系统，别按离屏处理挪位置。
+        let minimized = w.is_minimized().unwrap_or(false);
+        let _ = w.set_skip_taskbar(false);
+        if !minimized {
+            ensure_main_onscreen(app);
+        }
         crate::windows::open_main_app();
         nexbox_lib::emit_main_visibility(app, true);
         return;

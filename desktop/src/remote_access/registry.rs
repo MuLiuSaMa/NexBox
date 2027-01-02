@@ -37,7 +37,7 @@ pub fn capabilities() -> Value {
                 ],
                 "actions": [
                     { "key": "mem.optimize", "title": "一键内存优化", "needsConfirm": false, "params": [] },
-                    { "key": "sys.clean_temp", "title": "清理临时文件", "needsConfirm": false, "params": [] }
+                    { "key": "sys.clean_temp", "title": "清理临时文件", "needsConfirm": true, "params": [] }
                 ]
             },
             {
@@ -66,13 +66,13 @@ pub fn capabilities() -> Value {
                 "actions": [
                     {
                         "key": "gamemode.set_preset",
-                        "title": "设置模式档位",
+                        "title": "游戏模式开关",
                         "needsConfirm": false,
-                        "params": [ param("preset", "string", true, Some(vec!["default", "regular", "competitive"])) ]
+                        "params": [ param("preset", "string", true, Some(vec!["default", "regular"])) ]
                     },
                     {
                         "key": "gamemode.set_auto",
-                        "title": "自动切换开关",
+                        "title": "游戏启动时自动打开",
                         "needsConfirm": false,
                         "params": [ param("enabled", "bool", true, None) ]
                     }
@@ -166,8 +166,9 @@ pub fn capabilities() -> Value {
 }
 
 /// 动作是否需要二次确认（供 api 层拦截）。
+/// 清理临时文件会以管理员权限删除文件，不允许手机端一键直触。
 pub fn action_needs_confirm(key: &str) -> bool {
-    matches!(key, "power.activate")
+    matches!(key, "power.activate" | "sys.clean_temp")
 }
 
 /// 动作 key 是否属于白名单（快速拒绝未知，避免误调用）。

@@ -18,6 +18,7 @@ use proxy::{Endpoints, RunningProxy, DEFAULT_HTTP_PORT, DEFAULT_SOCKS_PORT};
 use scheduler::{RuntimeAdapter, Scheduler};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use system_proxy::{ExistingProxyView, RestoreOutcome};
@@ -96,6 +97,7 @@ struct Manager {
     last_status: StdMutex<RuntimeStatus>,
     busy: StdMutex<bool>,
     op_lock: tokio::sync::Mutex<()>,
+    shutting_down: AtomicBool,
 }
 
 fn now_ms() -> u64 {
@@ -135,7 +137,12 @@ impl Manager {
             last_status: StdMutex::new(last_status),
             busy: StdMutex::new(false),
             op_lock: tokio::sync::Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
         }
+    }
+
+    fn shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
     }
 
     fn is_busy(&self) -> bool {
@@ -209,6 +216,9 @@ impl Manager {
     }
 
     async fn start_inner(&self, config: AggConfig) -> Result<RuntimeStatus, String> {
+        if self.shutting_down() {
+            return Err("应用正在退出，已取消启动聚合".to_string());
+        }
         let normalized = config::save_config(&config)?;
         *self.config.lock().unwrap_or_else(|e| e.into_inner()) = normalized.clone();
         system_proxy::recover_if_needed();
@@ -237,6 +247,10 @@ impl Manager {
 
         let scheduler = std::sync::Arc::new(Scheduler::new(&normalized, &views, Instant::now()));
         let running = proxy::start(scheduler.clone(), DEFAULT_HTTP_PORT, DEFAULT_SOCKS_PORT).await?;
+        if self.shutting_down() {
+            running.stop().await;
+            return Err("应用正在退出，已取消启动聚合".to_string());
+        }
         let mut tun_runtime: Option<tun::TunRuntime> = None;
         let mut takeover_active = false;
         if mode == config::MODE_TUN {
@@ -272,8 +286,22 @@ impl Manager {
             }
             takeover_active = true;
         }
+        // 与 `shutdown()` 用同一把 runtime 锁串行化：退出标志置位后绝不再挂接运行态；
+        // 若启动途中被要求退出，则回滚已建立的 TUN / 系统代理接管并释放代理监听。
+        let mut slot = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down() {
+            drop(slot);
+            if let Some(tun_rt) = tun_runtime {
+                tun_rt.stop();
+            }
+            if takeover_active {
+                let _ = system_proxy::restore_if_owned();
+            }
+            running.stop().await;
+            return Err("应用正在退出，已取消启动聚合".to_string());
+        }
         let started_at_ms = now_ms();
-        *self.runtime.lock().unwrap_or_else(|e| e.into_inner()) = Some(RuntimeState {
+        *slot = Some(RuntimeState {
             proxy: running,
             scheduler,
             mode,
@@ -281,6 +309,7 @@ impl Manager {
             takeover: takeover_active,
             started_at_ms,
         });
+        drop(slot);
         Ok(self.current_status())
     }
 }
@@ -323,6 +352,9 @@ pub fn nic_aggregation_save_config(config: AggConfig) -> Result<AggConfig, Strin
 pub async fn nic_aggregation_start(config: AggConfig) -> Result<RuntimeStatus, String> {
     let mgr = manager();
     let _op = mgr.op_lock.lock().await;
+    if mgr.shutting_down() {
+        return Err("应用正在退出，已取消启动聚合".to_string());
+    }
     if mgr.runtime.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         return Err("聚合已在运行中".to_string());
     }
@@ -524,9 +556,11 @@ pub fn recover_on_startup() {
 }
 
 /// 应用退出时同步恢复系统代理并中止本地代理任务。
+/// 先置关闭标志阻止在途启动继续接管，再在 runtime 锁内回收已挂接的 TUN / 代理，
+/// 最后兜底恢复系统代理（覆盖并发启动已写入接管日志的窗口）。
 pub fn shutdown() {
-    system_proxy::recover_if_needed();
     let mgr = manager();
+    mgr.shutting_down.store(true, Ordering::SeqCst);
     let rt = mgr.runtime.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(rt) = rt {
         if let Some(tun_rt) = rt.tun {
@@ -534,6 +568,7 @@ pub fn shutdown() {
         }
         rt.proxy.abort_now();
     }
+    system_proxy::recover_if_needed();
     let cfg = mgr.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
     *mgr.last_status.lock().unwrap_or_else(|e| e.into_inner()) =
         stopped_status("disabled", &cfg.mode_id(), &cfg.strategy_id(), None);

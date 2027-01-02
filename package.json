@@ -1,6 +1,6 @@
 {
   "name": "nexbox",
-  "version": "27.1.0",
+  "version": "27.2.0",
   "private": true,
   "type": "module",
   "license": "GPL-3.0",
@@ -14,9 +14,8 @@
     "rune:dev": "python scripts/rune-hot.py",
     "rune:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-rune-thin.ps1",
     "rune:build:store": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-rune-thin.ps1 -Store",
-    "msix": "powershell -NoProfile -ExecutionPolicy Bypass -File msix/build-msix.ps1",
-    "msix:store": "powershell -NoProfile -ExecutionPolicy Bypass -File msix/build-msix.ps1 -BuildStore -MinimalCaps",
-    "msix:install": "powershell -NoProfile -ExecutionPolicy Bypass -File msix/install-msix.ps1"
+    "release": "powershell -NoProfile -ExecutionPolicy Bypass -File installer/build-installer.ps1",
+    "msix:store": "powershell -NoProfile -ExecutionPolicy Bypass -File msix/build-msix.ps1"
   },
   "dependencies": {},
   "devDependencies": {}

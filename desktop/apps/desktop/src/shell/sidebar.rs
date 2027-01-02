@@ -17,7 +17,7 @@ use crate::theme::{hex, rgba, ts_lh, Pal};
 
 pub const HIDEABLE_NAV_PATHS: &[&str] = &[
     "/hardware", "/tools", "/builtin-tools", "/optimization", "/system-optimizer",
-    "/music", "/delta-force", "/steam", "/epic-free", "/custom",
+    "/music", "/delta-force", "/steam", "/minecraft", "/custom",
 ];
 
 const NAV_LENS_SIZE: f32 = 48.0;
@@ -45,7 +45,7 @@ pub(crate) fn nav_lens_rest_fill(dark: bool) -> [f32; 4] {
 struct NavDef {
     path: &'static str,
     icon_name: &'static str,
-    custom_kind: u8, // 0 lucide, 1 deltaforce, 2 steam, 3 epic
+    custom_kind: u8, // 0 lucide, 1 deltaforce, 2 steam, 3 epic, 4 minecraft
     custom_size: f32,
     label_key: &'static str,
 }
@@ -60,7 +60,7 @@ const ALL_NAV_DEFS: &[NavDef] = &[
     NavDef { path: "/music", icon_name: "Music", custom_kind: 0, custom_size: 20.0, label_key: "sidebar.music" },
     NavDef { path: "/delta-force", icon_name: "Crosshair", custom_kind: 1, custom_size: 20.0, label_key: "sidebar.deltaForce" },
     NavDef { path: "/steam", icon_name: "Gamepad2", custom_kind: 2, custom_size: 20.0, label_key: "sidebar.steam" },
-    NavDef { path: "/epic-free", icon_name: "Gamepad2", custom_kind: 3, custom_size: 22.0, label_key: "sidebar.epicFree" },
+    NavDef { path: "/minecraft", icon_name: "Gamepad2", custom_kind: 4, custom_size: 20.0, label_key: "sidebar.minecraft" },
     NavDef { path: "/custom", icon_name: "LayoutGrid", custom_kind: 0, custom_size: 20.0, label_key: "sidebar.custom" },
     NavDef { path: "/settings", icon_name: "Settings", custom_kind: 0, custom_size: 20.0, label_key: "sidebar.settings" },
 ];
@@ -212,6 +212,17 @@ fn displayed_nav_layout(u: &ShellUiState, is_top: bool, now: f64) -> (HashMap<St
             out.insert(path.clone(), item_pos2(i, is_top));
         }
         (out, target_stage)
+    }
+}
+
+fn displayed_stage_size(u: &ShellUiState, count: usize, is_top: bool, now: f64) -> (f32, f32) {
+    let (tw, th) = stage_size(count, is_top);
+    if let Some(anim) = &u.nav_layout_anim {
+        let p = nav_layout_p(now - anim.t0);
+        let stage = lerp_pos(anim.from_stage, [tw, th], p);
+        (stage[0], stage[1])
+    } else {
+        (tw, th)
     }
 }
 
@@ -453,8 +464,11 @@ fn tick_lens(u: &mut ShellUiState, items: &[NavDef], route: &str, is_top: bool, 
     // 兜底看门狗：任何原因导致 `awake` 长时间保持为真（弹簧/淡入未收敛、按压/拖拽 Up 事件丢失等）
     // 都会让 `poll` 每帧 `wake_after(ZERO)` 顶着 180Hz 满速空转（poll 还是返回 false，CPU 飙高）。
     // 超过 2.5s 直接吸附到目标并清掉交互状态，保证空闲后必然停下来。
+    // 例外：按压/拖拽中且鼠标键确实还按着——这是用户在正常操作（按住慢慢拖），不是事件丢失，不能打断，
+    // 否则一次按住超过 2.5s 的拖拽会被拉回选中项；这段按住的时间也不计入 2.5s。
+    let held = (u.press_active || u.dragging) && primary_pointer_down();
     if awake {
-        if u.lens_awake_t0 <= 0.0 {
+        if held || u.lens_awake_t0 <= 0.0 {
             u.lens_awake_t0 = now;
         } else if now - u.lens_awake_t0 > 2.5 {
             if u.press_active || u.dragging || u.lens_releasing {
@@ -494,6 +508,7 @@ pub fn retarget_for_layout(s: &AppState) {
         let new_paths: Vec<String> = items.iter().map(|d| d.path.to_string()).collect();
         if !u.press_active && !u.dragging {
             if u.nav_layout_paths != new_paths {
+                u.nav_layout_epoch = u.nav_layout_epoch.wrapping_add(1);
                 if u.lens_init && !u.nav_layout_paths.is_empty() {
                     let (old_pos, old_stage) = displayed_nav_layout(u, is_top, now);
                     let mut from_pos = HashMap::with_capacity(new_paths.len());
@@ -616,8 +631,7 @@ fn sync_lens_live(s: &mut AppState) {
         let (left, top, w, h, _r) = lens_draw_rect(u);
         let is_top = u.nav_position == "top";
         let items = visible_items(store_build, &u.nav_visibility, &u.nav_order);
-        let (sw, sh) = stage_size(items.len(), is_top);
-        // 视图重建时会用插值中的舞台尺寸覆盖它；不重建的帧（无布局动画）目标尺寸就是对的。
+        let (sw, sh) = displayed_stage_size(u, items.len(), is_top, u.now);
         u.nav_bar_rect = [-8.0 - left, -8.0 - top, sw + 16.0, sh + 16.0];
         (left, top, w, h, u.lens_vertical, u.lens_lift)
     });
@@ -637,14 +651,100 @@ fn sync_lens_live(s: &mut AppState) {
     s.nav_lens_vertical = vertical;
 }
 
+/// 把布局动画的当前进度同步到每个导航项的 `live_offset` 与舞台/胶囊的 `live_width`/`live_height`。
+/// 逐帧只更新这些 Live 值，不重建视图（整棵根视图不提交），由 Rune 原地重排/平移。
+fn sync_nav_layout_live(s: &mut AppState, now: f64) -> bool {
+    let store_build = s.ctx.store_build();
+    let (sw, sh, offsets) = with_ui(|u| {
+        let is_top = u.nav_position == "top";
+        let items = visible_items(store_build, &u.nav_visibility, &u.nav_order);
+        let (tw, th) = stage_size(items.len(), is_top);
+        if let Some(anim) = &u.nav_layout_anim {
+            let p = nav_layout_p(now - anim.t0);
+            let stage = lerp_pos(anim.from_stage, [tw, th], p);
+            let mut offsets = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let to = item_pos2(i, is_top);
+                let from = anim
+                    .from_pos
+                    .get(item.path)
+                    .copied()
+                    .unwrap_or_else(|| clamp_pos_in_stage(to, anim.from_stage));
+                let disp = lerp_pos(from, to, p);
+                offsets.push([disp[0] - to[0], disp[1] - to[1]]);
+            }
+            (stage[0], stage[1], offsets)
+        } else {
+            (tw, th, vec![[0.0, 0.0]; items.len()])
+        }
+    });
+    let mut changed = false;
+    for (i, live) in s.nav_item_offsets.iter().enumerate() {
+        let v = offsets.get(i).copied().unwrap_or([0.0, 0.0]);
+        if live.get() != v {
+            live.set(v);
+            changed = true;
+        }
+    }
+    let (pw, ph) = (sw + 16.0, sh + 16.0);
+    for (live, v) in [
+        (&s.nav_stage_w, sw),
+        (&s.nav_stage_h, sh),
+        (&s.nav_pill_w, pw),
+        (&s.nav_pill_h, ph),
+    ] {
+        if live.get() != v {
+            live.set(v);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// 主指针键（鼠标左键）此刻是否还按着。按压/拖拽的两个看门狗（`tick_lens` 的 2.5s、`poll` 的 1.5s）
+/// 据此区分"松开事件丢了"和"用户真的还按着"：只有键已经松开才允许结束按压态。
+/// 否则一次按住较久的正常拖拽会被看门狗打断，胶囊被拉回选中项。
+#[cfg(windows)]
+fn primary_pointer_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    // SAFETY: 只读全局按键状态，不触碰其它内存
+    unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
+}
+
+/// 查不到按键状态的平台按"还按着"处理：宁可多等，也不打断正常拖拽。
+#[cfg(not(windows))]
+fn primary_pointer_down() -> bool {
+    true
+}
+
 pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
     let store_build = s.ctx.store_build();
     let route = s.route.clone();
     let lang_for_key = if s.glass_on { crate::i18n::current_lang() } else { String::new() };
+    let layout_before = with_ui(|u| u.nav_layout_anim.is_some());
+    if layout_before
+        && s.glass_on
+        && !crate::glass::lens_needs_backdrop(s.lens_bg.as_ref())
+        && with_ui(|u| {
+            u.nav_layout_anim
+                .as_ref()
+                .is_some_and(|a| now - a.t0 >= NAV_LAYOUT_SETTLE_SECS)
+        })
+    {
+        // 布局动画结束：旧捕获纹理仍停留在旧格位，先切回原生玻璃体并重新捕获，避免透镜里闪回旧图标。
+        s.lens_content = None;
+        with_ui_mut(|u| {
+            u.nav_content_key.clear();
+            u.nav_capture_refresh_key.clear();
+            u.nav_capture_refresh_at = 0.0;
+            u.nav_capture_retry_at = 0.0;
+        });
+    }
     let lens_ready_now = lens_visual_ready(s);
 
-    let (awake, sig_changed, lift_changed, has_active_nav, is_top, lpx, lpy, lw, lh, llift, lvertical, swap_began, capture_key_pre) = with_ui_mut(|u| {
+    let (awake, sig_changed, lift_changed, has_active_nav, is_top, lpx, lpy, lw, lh, llift, lvertical, swap_began, capture_key_pre, layout_active, layout_live_dirty) = with_ui_mut(|u| {
         u.now = now;
+        let layout_active_before = u.nav_layout_anim.is_some();
         if u.nav_position != "top" && u.nav_position != "left" {
             u.nav_position = "left".to_string();
         }
@@ -653,7 +753,10 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
         let has_active_nav = selected_nav_path_for(&items, &route).is_some();
         // 按压/拖拽 watchdog：Up 事件丢失（失焦/跨窗释放等）时 1.5s 强制结束按压态，避免 `awake` 永久为真
         // 导致 `poll` 每帧 `wake_after(ZERO)` 顶满 180Hz。
-        if (u.press_active || u.dragging) && u.press_t0 > 0.0 && now - u.press_t0 > 1.5 {
+        // 只在鼠标左键确实已经松开时才触发：按住不动（哪怕超过 1.5s）是正常操作，不能打断。
+        if (u.press_active || u.dragging) && u.press_t0 > 0.0 && now - u.press_t0 > 1.5
+            && !primary_pointer_down()
+        {
             u.press_active = false;
             u.dragging = false;
             u.lens_releasing = false;
@@ -688,9 +791,10 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
         }
 
         let (awake, _commit) = tick_lens(u, &items, &route, is_top, now, dt);
+        let layout_active_after = u.nav_layout_anim.is_some();
         let (left, top, w, h, _r) = lens_draw_rect(u);
         // 透镜位置每帧都同步到合成器读取的胶囊条矩形（相对透镜原点）。
-        let (sw, sh) = stage_size(items.len(), is_top);
+        let (sw, sh) = displayed_stage_size(u, items.len(), is_top, now);
         u.nav_bar_rect = [-8.0 - left, -8.0 - top, sw + 16.0, sh + 16.0];
         // Compare against the last committed signature instead of poll-entry state: input handlers
         // (press/hover) mutate `ShellUiState` before `poll` runs, so a before/after comparison
@@ -716,8 +820,10 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
         } else {
             String::new()
         };
-        (awake, sig_changed, lift_changed, has_active_nav, is_top, left, top, w, h, u.lens_lift.clamp(0.0, 1.15), u.lens_vertical, swap_began, capture_key_pre)
+        (awake, sig_changed, lift_changed, has_active_nav, is_top, left, top, w, h, u.lens_lift.clamp(0.0, 1.15), u.lens_vertical, swap_began, capture_key_pre, layout_active_after, layout_active_before || layout_active_after)
     });
+
+    let layout_live_changed = if layout_live_dirty { sync_nav_layout_live(s, now) } else { false };
 
     if swap_began && s.glass_on {
         // 玻璃模式的可见图标来自透镜捕获纹理：记下旧纹理，等新捕获到位后交叉淡化。
@@ -766,7 +872,7 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
 
     let mut want_capture = false;
     let capture_key = capture_key_pre;
-    if s.glass_on {
+    if s.glass_on && !layout_active {
         let a2 = crate::glass::perf_a2();
         want_capture = with_ui_mut(|u| {
             // A2: while a capture callback is still pending, leave `nav_content_key` untouched so the
@@ -805,6 +911,7 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
             requested
         });
     }
+    let capture_epoch = with_ui(|u| u.nav_layout_epoch);
     if want_capture {
         let key_for_event = capture_key;
         tx.capture_subtree_with(
@@ -814,6 +921,13 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
                 Ok(px) => {
                     if crate::glass::perf_a2() {
                         NAV_CAPTURE_IN_FLIGHT.with(|c| c.set(false));
+                    }
+                    let stale_layout = with_ui(|u| {
+                        u.nav_layout_epoch != capture_epoch || u.nav_layout_anim.is_some()
+                    });
+                    if stale_layout {
+                        tx.wake_after(Duration::from_millis(1));
+                        return;
                     }
                     let signature = px.signature();
                     let (w, h) = px.size();
@@ -925,7 +1039,7 @@ pub fn poll(s: &mut AppState, now: f64, dt: f32, tx: &mut Tx) -> bool {
     // The callback writes `s.lens_content` and wakes a non-commit drawn frame that runs the compositor
     // (glass lens effect slots set compositor markers, which forbid unchanged-skip).
     let changed = sig_changed || (want_capture && !a2) || swap_view || lift_region_fallback;
-    if !changed && (pos_changed || lift_changed || swap_busy || swap_updated || content_changed || (a2 && want_capture)) {
+    if !changed && (pos_changed || lift_changed || layout_live_changed || swap_busy || swap_updated || content_changed || (a2 && want_capture)) {
         tx.live_only();
     }
     changed
@@ -1203,7 +1317,9 @@ fn custom_nav_icon(
         (2, true) => ("nav-steam-dark", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/tools/Steam-dark-cropped.webp")) as &[u8]),
         (2, false) => ("nav-steam-light", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/tools/Steam-light-cropped.webp")) as &[u8]),
         (3, true) => ("nav-epic-dark", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/epic-games-dark.webp")) as &[u8]),
-        _ => ("nav-epic-light", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/epic-games.webp")) as &[u8]),
+        (3, false) => ("nav-epic-light", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/epic-games.webp")) as &[u8]),
+        (4, true) => ("nav-mc-dark", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/minecraft-dark.webp")) as &[u8]),
+        _ => ("nav-mc-light", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/minecraft-light.webp")) as &[u8]),
     };
 
     if let Some(px) = crate::images::ImgCache::global().and_then(|c| c.bytes(key, &bytes[..], 64.0)) {
@@ -1231,6 +1347,7 @@ fn custom_nav_icon(
     // Fallback vector icon while image cache is warming up.
     let fallback = match kind {
         1 => &icons::Crosshair,
+        4 => &icons::Gamepad2,
         _ => &icons::Gamepad2,
     };
     icon(fallback, size).color(fg)
@@ -1327,17 +1444,19 @@ fn custom_icon_ready_mask(dark: bool) -> u8 {
     let Some(cache) = crate::images::ImgCache::global() else {
         return 0;
     };
-    let specs: [(&str, &[u8]); 3] = if dark {
+    let specs: [(&str, &[u8]); 4] = if dark {
         [
             ("nav-df-dark", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/deltaforce-dark.webp")) as &[u8]),
             ("nav-steam-dark", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/tools/Steam-dark-cropped.webp")) as &[u8]),
             ("nav-epic-dark", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/epic-games-dark.webp")) as &[u8]),
+            ("nav-mc-dark", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/minecraft-dark.webp")) as &[u8]),
         ]
     } else {
         [
             ("nav-df-light", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/deltaforce-light.webp")) as &[u8]),
             ("nav-steam-light", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/tools/Steam-light-cropped.webp")) as &[u8]),
             ("nav-epic-light", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/epic-games.webp")) as &[u8]),
+            ("nav-mc-light", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/minecraft-light.webp")) as &[u8]),
         ]
     };
     let mut mask = 0u8;
@@ -1471,11 +1590,13 @@ pub(crate) fn view_inner(s: &AppState) -> El {
     // 管线仍在后台编译的短暂窗口（lens_pending）：用 Rune 原生 backdrop_blur + 与透镜静止态相同的
     // rest_fill 底色画同位置玻璃胶囊，主题色图标由下方普通图标层直接绘制（use_accent=true），
     // 使进主页第一帧的选中底色就是最终玻璃底色，管线就绪切回时不发生灰底→玻璃底的跳色。
+    let layout_anim_active = with_ui(|u| u.nav_layout_anim.is_some());
+    let needs_bg_backdrop = crate::glass::lens_needs_backdrop(s.lens_bg.as_ref());
     let lens_ready = lens_visual_ready(s);
-    let lens_glass = glass_on
-        && lens_ready
-        && !crate::glass::lens_needs_backdrop(s.lens_bg.as_ref());
-    let lens_pending = glass_on && !lens_ready;
+    // 布局动画期间导航项在移动，旧的捕获纹理已经对不上格位：先用原生玻璃体 + 实时图标层，
+    // 动画结束再重新捕获并切回折射透镜。
+    let lens_glass = glass_on && lens_ready && !needs_bg_backdrop && !layout_anim_active;
+    let lens_pending = glass_on && (!lens_ready || (layout_anim_active && !needs_bg_backdrop));
     let accent = pal.accent;
     let icon_color = if dark { rgba(255, 255, 255, 0.8) } else { rgba(0, 0, 0, 0.75) };
     let plain_state_bg = if dark { hex(0x333333) } else { hex(0xE8E8E8) };
@@ -1487,6 +1608,7 @@ pub(crate) fn view_inner(s: &AppState) -> El {
     struct Prepared {
         items: Vec<NavDef>,
         item_positions: Vec<[f32; 2]>,
+        item_offsets: Vec<[f32; 2]>,
         is_top: bool,
         show_label: bool,
         stage_w: f32,
@@ -1516,19 +1638,20 @@ pub(crate) fn view_inner(s: &AppState) -> El {
         }
 
         let (sw_t, sh_t) = stage_size(items.len(), is_top);
-        let (item_positions, sw, sh) = if let Some(anim) = &u.nav_layout_anim {
+        let item_positions: Vec<[f32; 2]> = (0..items.len()).map(|i| item_pos2(i, is_top)).collect();
+        let (item_offsets, sw, sh) = if let Some(anim) = &u.nav_layout_anim {
             let p = nav_layout_p(u.now - anim.t0);
             let stage = lerp_pos(anim.from_stage, [sw_t, sh_t], p);
-            let mut positions = Vec::with_capacity(items.len());
+            let mut offsets = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
-                let to = item_pos2(i, is_top);
+                let to = item_positions[i];
                 let from = anim.from_pos.get(item.path).copied().unwrap_or_else(|| clamp_pos_in_stage(to, anim.from_stage));
-                positions.push(lerp_pos(from, to, p));
+                let disp = lerp_pos(from, to, p);
+                offsets.push([disp[0] - to[0], disp[1] - to[1]]);
             }
-            (positions, stage[0], stage[1])
+            (offsets, stage[0], stage[1])
         } else {
-            let positions = (0..items.len()).map(|i| item_pos2(i, is_top)).collect();
-            (positions, sw_t, sh_t)
+            (vec![[0.0, 0.0]; items.len()], sw_t, sh_t)
         };
         let (pw, ph) = (sw + 16.0, sh + 16.0);
 
@@ -1549,7 +1672,11 @@ pub(crate) fn view_inner(s: &AppState) -> El {
         u.nav_bar_rect = [-8.0 - lens_left, -8.0 - lens_top, pw, ph];
         u.nav_bar_radius = 24.0_f32.min(pw * 0.5).min(ph * 0.5);
         u.nav_active_local = active_idx
-            .and_then(|i| item_positions.get(i).copied())
+            .and_then(|i| {
+                let to = item_positions.get(i)?;
+                let off = item_offsets.get(i)?;
+                Some([to[0] + off[0], to[1] + off[1]])
+            })
             .unwrap_or([0.0, 0.0]);
         let active_fill_visible = u.active_fill_visible;
         // 选中项切换的轻缩放交叉淡化靠 active_item 矩形定位选中项内容；stage 布局几乎不变，
@@ -1574,6 +1701,7 @@ pub(crate) fn view_inner(s: &AppState) -> El {
         Prepared {
             items,
             item_positions,
+            item_offsets,
             is_top,
             show_label: u.show_label,
             stage_w: sw,
@@ -1595,6 +1723,24 @@ pub(crate) fn view_inner(s: &AppState) -> El {
     });
 
     let has_active_nav = p.actives.iter().any(|&a| a);
+    for (i, live) in s.nav_item_offsets.iter().enumerate() {
+        let v = p.item_offsets.get(i).copied().unwrap_or([0.0, 0.0]);
+        if live.get() != v {
+            live.set(v);
+        }
+    }
+    if s.nav_stage_w.get() != p.stage_w {
+        s.nav_stage_w.set(p.stage_w);
+    }
+    if s.nav_stage_h.get() != p.stage_h {
+        s.nav_stage_h.set(p.stage_h);
+    }
+    if s.nav_pill_w.get() != p.pill_w {
+        s.nav_pill_w.set(p.pill_w);
+    }
+    if s.nav_pill_h.get() != p.pill_h {
+        s.nav_pill_h.set(p.pill_h);
+    }
     s.nav_lens_lift.snap(p.lens_lift);
     s.nav_lens_stage_off.set([
         p.lens_left + p.lens_w * 0.5 - NAV_LENS_HOST_BOX * 0.5,
@@ -1603,7 +1749,13 @@ pub(crate) fn view_inner(s: &AppState) -> El {
     s.nav_lens_neg.set([-p.lens_left, -p.lens_top]);
     LAST_LENS_LIFT_Q.with(|c| c.set(lens_lift_q(p.lens_lift)));
 
-    let mut stage = el().key("nav-stage").size(p.stage_w, p.stage_h).on_drag(stage_drag)
+    let (sw_t, sh_t) = stage_size(p.items.len(), p.is_top);
+    let mut stage = el()
+        .key("nav-stage")
+        .size(sw_t, sh_t)
+        .live_width(&s.nav_stage_w)
+        .live_height(&s.nav_stage_h)
+        .on_drag(stage_drag)
         .on_layout_tx(|_s: &mut AppState, r: [f32; 4], tx: &mut rune::Tx| {
             with_ui_mut(|u| {
                 u.nav_content_rect = r;
@@ -1705,7 +1857,9 @@ pub(crate) fn view_inner(s: &AppState) -> El {
     let mut visuals = el()
         .key("nav-visuals")
         .pin(Some(0.0), Some(0.0), None, None)
-        .size(p.stage_w, p.stage_h);
+        .size(sw_t, sh_t)
+        .live_width(&s.nav_stage_w)
+        .live_height(&s.nav_stage_h);
     for (i, item) in p.items.iter().copied().enumerate() {
         let [ix, iy] = p.item_positions.get(i).copied().unwrap_or_else(|| item_pos2(i, p.is_top));
         let use_accent = p.actives[i] && p.active_fill_visible;
@@ -1728,6 +1882,9 @@ pub(crate) fn view_inner(s: &AppState) -> El {
             swap_on,
         );
         node = node.key(format!("nav-item:{}", item.path)).pin(Some(ix), Some(iy), None, None);
+        if let Some(live) = s.nav_item_offsets.get(i) {
+            node = node.live_offset(live);
+        }
         visuals = visuals.child(node);
     }
     stage = stage.child(visuals);
@@ -1754,7 +1911,9 @@ pub(crate) fn view_inner(s: &AppState) -> El {
             .key("nav-lens-tint-inner")
             .pin(Some(0.0), Some(0.0), None, None)
             .live_offset(&s.nav_lens_neg)
-            .size(p.stage_w, p.stage_h)
+            .size(sw_t, sh_t)
+            .live_width(&s.nav_stage_w)
+            .live_height(&s.nav_stage_h)
             .pixel_snap(false)
             .transition(rune::Transition::none())
             .instant_changes()
@@ -1763,7 +1922,7 @@ pub(crate) fn view_inner(s: &AppState) -> El {
             let [ix, iy] = p.item_positions.get(i).copied().unwrap_or_else(|| item_pos2(i, p.is_top));
             let swap_incoming = p.swap_path == item.path;
             let swap_on = !p.swap_path.is_empty() && swap_incoming;
-            let node = nav_item_el(
+            let mut node = nav_item_el(
                 item,
                 p.actives[i] && p.active_fill_visible,
                 true,
@@ -1780,6 +1939,9 @@ pub(crate) fn view_inner(s: &AppState) -> El {
             )
             .key(format!("nav-tint-item:{}", item.path))
             .pin(Some(ix), Some(iy), None, None);
+            if let Some(live) = s.nav_item_offsets.get(i) {
+                node = node.live_offset(live);
+            }
             tint_inner = tint_inner.child(node);
         }
         stage = stage.child(tint.child(tint_inner));
@@ -1795,8 +1957,10 @@ pub(crate) fn view_inner(s: &AppState) -> El {
     // Outer floating pill container (`borderRadius="3xl"` = 48px, boxShadow none, py/px 8px).
     let mut pill = col()
         .key("main-sidebar")
-        .w(p.pill_w)
-        .h(p.pill_h)
+        .w(sw_t + 16.0)
+        .h(sh_t + 16.0)
+        .live_width(&s.nav_pill_w)
+        .live_height(&s.nav_pill_h)
         .padding(8.0)
         .radius(48.0)
         .continuous_corners()

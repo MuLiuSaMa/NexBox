@@ -1,3 +1,4 @@
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::panic;
 use std::process::Command;
@@ -18,6 +19,7 @@ use windows_sys::Win32::System::ProcessStatus::{
     EmptyWorkingSet, K32EnumProcesses, K32GetPerformanceInfo, K32GetProcessImageFileNameW,
     K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
 };
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
 use windows_sys::Win32::System::Memory::SetSystemFileCacheSize;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
@@ -889,6 +891,10 @@ pub struct PrivacyServiceOptimizeResult {
     stopped_services: Vec<String>,
 }
 
+/// 递归清理目录。只看目录项自身的属性（`DirEntry::metadata` 不跟随链接）：
+/// 重解析点（junction / 符号链接 / 卷挂载点）一律不递归进入，只删除链接本身。
+/// 否则低权限进程可以预先在临时目录里埋一个指向系统目录的 junction，
+/// 借管理员权限的清理把删除操作引向任意目录。
 fn clean_temp_dir(path: &Path) -> (u64, u64, u64, u64) {
     let mut scanned_files = 0;
     let mut deleted_files = 0;
@@ -901,7 +907,24 @@ fn clean_temp_dir(path: &Path) -> (u64, u64, u64, u64) {
 
     for entry in entries.flatten() {
         let entry_path = entry.path();
-        if entry_path.is_dir() {
+        let attrs = entry.metadata().map(|m| m.file_attributes()).unwrap_or(0);
+        let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            // 链接本身：RemoveDirectory / DeleteFile 对重解析点只删链接，不会触碰目标
+            let removed = if is_dir {
+                fs::remove_dir(&entry_path)
+            } else {
+                fs::remove_file(&entry_path)
+            };
+            match removed {
+                Ok(_) if is_dir => deleted_dirs += 1,
+                Ok(_) => {
+                    scanned_files += 1;
+                    deleted_files += 1;
+                }
+                Err(_) => failed_items += 1,
+            }
+        } else if is_dir {
             let (s, df, dd, f) = clean_temp_dir(&entry_path);
             scanned_files += s;
             deleted_files += df;
@@ -924,6 +947,104 @@ fn clean_temp_dir(path: &Path) -> (u64, u64, u64, u64) {
     (scanned_files, deleted_files, deleted_dirs, failed_items)
 }
 
+/// 路径归一化（仅用于比较）：小写、去掉 `\\?\` 前缀与末尾反斜杠。
+fn norm_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    s.trim_end_matches('\\').to_lowercase()
+}
+
+/// `inner` 是否严格位于 `outer` 之内（均须已归一化）。
+fn is_inside(inner: &str, outer: &str) -> bool {
+    inner.len() > outer.len() && inner.starts_with(outer) && inner[outer.len()..].starts_with('\\')
+}
+
+/// 校验待清理的临时目录，拒绝指向卷根、系统 / 程序目录、其他用户目录或当前用户的关键文件夹。
+/// 主进程是管理员权限，而 `%TEMP%` 环境变量可被同用户的普通权限进程改写，
+/// 不校验就等于允许低权限进程指定"以管理员身份清空哪个目录"。
+/// 返回实际用于清理的真实路径（已解析 junction / 符号链接，按真实位置判断）。
+fn validated_temp_root(raw: &str) -> Option<PathBuf> {
+    let raw_path = Path::new(raw);
+    if !raw_path.is_absolute() {
+        return None;
+    }
+    let real = fs::canonicalize(raw_path).ok()?;
+    if !real.is_dir() || real.parent().is_none() {
+        // 卷根目录永远不清理
+        return None;
+    }
+    let real_norm = norm_path(&real);
+
+    let sysroot = env::var("SystemRoot").ok()?;
+    let sysroot = PathBuf::from(sysroot);
+    let system_temp = sysroot.join("Temp");
+    let sysroot_norm = norm_path(&sysroot);
+    let system_temp_norm = norm_path(&system_temp);
+    let users = env::var("SystemDrive")
+        .ok()
+        .map(|d| norm_path(&PathBuf::from(format!("{d}\\Users"))));
+    let home = dirs::home_dir().map(|h| norm_path(&h));
+
+    // 系统级目录树：程序目录 / Windows / Users
+    let mut system_trees: Vec<String> = Vec::new();
+    for name in ["ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+        if let Ok(v) = env::var(name) {
+            system_trees.push(norm_path(Path::new(&v)));
+        }
+    }
+    system_trees.push(sysroot_norm.clone());
+    system_trees.extend(users.clone());
+
+    // 关键目录：待清理目录不能是它们之一，也不能是它们的上级
+    let mut not_root_of: Vec<String> = system_trees.clone();
+    not_root_of.extend(home.clone());
+    for p in [
+        dirs::data_local_dir(),
+        dirs::config_dir(),
+        dirs::desktop_dir(),
+        dirs::document_dir(),
+        dirs::download_dir(),
+        dirs::picture_dir(),
+        dirs::audio_dir(),
+        dirs::video_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        not_root_of.push(norm_path(&p));
+    }
+    if not_root_of
+        .iter()
+        .any(|p| *p == real_norm || is_inside(p, &real_norm))
+    {
+        return None;
+    }
+
+    // 也不能落在系统级目录树内部：Windows 目录下仅允许系统临时目录本身，Users 目录下仅允许当前用户自己的目录
+    let allowed_inside = |tree: &str| -> Option<String> {
+        if tree == sysroot_norm {
+            Some(system_temp_norm.clone())
+        } else if Some(tree) == users.as_deref() {
+            home.clone()
+        } else {
+            None
+        }
+    };
+    for tree in &system_trees {
+        if !is_inside(&real_norm, tree) {
+            continue;
+        }
+        let ok = allowed_inside(tree)
+            .map(|allow| real_norm == allow || is_inside(&real_norm, &allow))
+            .unwrap_or(false);
+        if !ok {
+            return None;
+        }
+    }
+
+    Some(real)
+}
+
 pub async fn clean_temp_files() -> Result<TempCleanupResult, String> {
     if !cfg!(target_os = "windows") {
         return Err("此功能仅支持 Windows 系统".to_string());
@@ -943,16 +1064,39 @@ pub async fn clean_temp_files() -> Result<TempCleanupResult, String> {
         return Err("未找到可清理的临时目录".to_string());
     }
 
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut rejected = 0usize;
+    for path in &temp_paths {
+        let dir = Path::new(path);
+        if !dir.exists() {
+            continue;
+        }
+        match validated_temp_root(path) {
+            Some(real) => {
+                if !roots.contains(&real) {
+                    roots.push(real);
+                }
+            }
+            None => {
+                rejected += 1;
+                log::warn!("[TempCleanup] 临时目录 {path} 未通过安全校验，已跳过清理");
+            }
+        }
+    }
+    if roots.is_empty() {
+        return Err(if rejected > 0 {
+            "临时目录路径未通过安全校验，已取消本次清理".to_string()
+        } else {
+            "未找到可清理的临时目录".to_string()
+        });
+    }
+
     let mut scanned_files = 0;
     let mut deleted_files = 0;
     let mut deleted_dirs = 0;
     let mut failed_items = 0;
 
-    for path in temp_paths {
-        let dir = Path::new(&path);
-        if !dir.exists() {
-            continue;
-        }
+    for dir in &roots {
         let (s, df, dd, f) = clean_temp_dir(dir);
         scanned_files += s;
         deleted_files += df;
@@ -960,14 +1104,134 @@ pub async fn clean_temp_files() -> Result<TempCleanupResult, String> {
         failed_items += f;
     }
 
+    let mut message = format!("临时文件清理完成：删除 {} 个文件，{} 个目录", deleted_files, deleted_dirs);
+    if rejected > 0 {
+        message.push_str(&format!("（已跳过 {rejected} 个未通过安全校验的目录）"));
+    }
+
     Ok(TempCleanupResult {
         success: true,
-        message: format!("临时文件清理完成：删除 {} 个文件，{} 个目录", deleted_files, deleted_dirs),
+        message,
         scanned_files,
         deleted_files,
         deleted_dirs,
         failed_items,
     })
+}
+
+#[cfg(test)]
+mod temp_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn is_inside_requires_separator_boundary() {
+        assert!(is_inside("c:\\windows\\temp", "c:\\windows"));
+        assert!(is_inside("c:\\windows\\temp", "c:"));
+        assert!(!is_inside("c:\\windows", "c:\\windows"));
+        // 不能把 c:\windowsfoo 当成 c:\windows 的子目录
+        assert!(!is_inside("c:\\windowsfoo", "c:\\windows"));
+    }
+
+    #[test]
+    fn norm_path_strips_verbatim_prefix_and_case() {
+        assert_eq!(norm_path(Path::new(r"\\?\C:\Users\")), "c:\\users");
+        assert_eq!(norm_path(Path::new(r"C:\WINDOWS\Temp")), "c:\\windows\\temp");
+    }
+
+    #[test]
+    fn junction_is_removed_without_touching_target() {
+        let base = std::env::temp_dir().join(format!("nexbox-junction-test-{}", std::process::id()));
+        let temp = base.join("temp");
+        let target = base.join("target");
+        fs::create_dir_all(temp.join("sub")).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("keep.txt"), b"keep").unwrap();
+        fs::write(temp.join("sub").join("junk.txt"), b"junk").unwrap();
+
+        // 用 mklink /J 建 junction（测试进程无需管理员权限）
+        let link = temp.join("sub").join("link");
+        let status = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .expect("spawn cmd");
+        assert!(status.success(), "mklink /J failed");
+
+        let (_s, _df, _dd, failed) = clean_temp_dir(&temp);
+
+        assert_eq!(failed, 0);
+        assert!(!link.exists(), "junction 本身应被删除");
+        assert!(
+            target.join("keep.txt").exists(),
+            "junction 目标里的文件不能被清理"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn validated_temp_root_rejects_system_locations() {
+        let sysroot = env::var("SystemRoot").expect("SystemRoot");
+        let home = dirs::home_dir().expect("home");
+        let local = dirs::data_local_dir().expect("LocalAppData");
+        let sys32 = format!(r"{sysroot}\System32");
+        let home_s = home.to_string_lossy().into_owned();
+        let local_s = local.to_string_lossy().into_owned();
+
+        // 卷根 / 系统目录 / 程序目录 / 用户根目录 / 配置根目录一律拒绝
+        for bad in [
+            r"C:\",
+            sysroot.as_str(),
+            sys32.as_str(),
+            r"C:\Program Files",
+            r"C:\ProgramData",
+            r"C:\Users",
+            home_s.as_str(),
+            local_s.as_str(),
+        ] {
+            if Path::new(bad).exists() {
+                assert!(validated_temp_root(bad).is_none(), "should reject {bad}");
+            }
+        }
+        // 相对路径与不存在的路径拒绝
+        assert!(validated_temp_root(r"Temp\relative").is_none());
+        assert!(validated_temp_root(r"Z:\definitely\missing\dir").is_none());
+
+        // 系统临时目录与用户临时目录允许
+        assert_eq!(
+            validated_temp_root(&format!(r"{sysroot}\Temp")),
+            fs::canonicalize(format!(r"{sysroot}\Temp")).ok()
+        );
+        assert_eq!(
+            validated_temp_root(&env::var("TEMP").expect("TEMP")),
+            fs::canonicalize(env::var("TEMP").unwrap()).ok()
+        );
+    }
+
+    #[test]
+    fn validated_temp_root_sees_through_junction() {
+        let sysroot = env::var("SystemRoot").expect("SystemRoot");
+        let base = std::env::temp_dir().join(format!("nexbox-root-junction-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&base);
+        let link = base.join("temp_link");
+        let status = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(format!(r"{sysroot}\System32"))
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .expect("spawn cmd");
+        assert!(status.success(), "mklink /J failed");
+
+        // TEMP 本身就是指向系统目录的 junction：按真实位置判断，必须拒绝
+        assert!(validated_temp_root(&link.to_string_lossy()).is_none());
+
+        // 先单独摘掉 junction（只删链接），再清测试目录
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&base);
+    }
 }
 
 pub async fn optimize_privacy_services() -> Result<PrivacyServiceOptimizeResult, String> {

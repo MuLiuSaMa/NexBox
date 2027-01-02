@@ -45,10 +45,10 @@ pub fn manager(app: &crate::host::AppContext) -> Arc<Manager> {
         .clone()
 }
 
-/// 程序退出时调用：结束联机组件进程与局域网广播。
+/// 程序退出时调用：结束联机组件进程与局域网广播，并阻止在途启动再把实例挂回来。
 pub fn cleanup() {
     if let Some(manager) = MANAGER.get() {
-        manager.release();
+        manager.shutdown();
     }
 }
 
@@ -151,6 +151,7 @@ pub struct Manager {
     data_dir: PathBuf,
     state: Mutex<GameTunnelState>,
     runtime: Mutex<Runtime>,
+    shutting_down: AtomicBool,
 }
 
 impl Manager {
@@ -160,6 +161,7 @@ impl Manager {
             data_dir,
             state: Mutex::new(GameTunnelState::default()),
             runtime: Mutex::new(Runtime::default()),
+            shutting_down: AtomicBool::new(false),
         }
     }
 
@@ -229,10 +231,13 @@ impl Manager {
         });
     }
 
-    fn begin(&self, role: &str, steps: &[&str]) -> (u64, Arc<AtomicBool>) {
+    fn begin(&self, role: &str, steps: &[&str]) -> Result<(u64, Arc<AtomicBool>), String> {
         let cancel = Arc::new(AtomicBool::new(false));
         let run_id = {
             let mut runtime = self.runtime.lock();
+            if self.shutting_down.load(Ordering::SeqCst) {
+                return Err("应用正在退出，无法开始联机".to_string());
+            }
             runtime.run_id = runtime.run_id.wrapping_add(1);
             runtime.cancel = Some(cancel.clone());
             runtime.instance = None;
@@ -257,7 +262,7 @@ impl Manager {
             };
         }
         self.publish();
-        (run_id, cancel)
+        Ok((run_id, cancel))
     }
 
     /// 释放运行资源：结束组件进程、停止广播、让旧的监控任务失效。
@@ -280,6 +285,12 @@ impl Manager {
         if let Some(instance) = instance {
             instance.dispose();
         }
+    }
+
+    /// 应用退出：置关闭标志（阻止在途启动继续占用）后释放一切运行资源。
+    pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        self.release();
     }
 
     pub fn stop(&self) {
@@ -391,7 +402,7 @@ impl Manager {
             return Err("已经有一个联机在运行，请先在主页点「停止联机」。".to_string());
         }
 
-        let (run_id, _cancel) = self.begin("host", &["component", "world", "network"]);
+        let (run_id, _cancel) = self.begin("host", &["component", "world", "network"])?;
         let result = self
             .run_host(run_id, game, port, protocol, uses_lan_discovery)
             .await;
@@ -471,11 +482,15 @@ impl Manager {
             .await
             .map_err(|e| format!("启动联机组件失败: {e}"))??;
         let instance = Arc::new(instance);
-        if !self.is_current(run_id) {
-            instance.dispose();
-            return Ok(());
+        {
+            let mut runtime = self.runtime.lock();
+            if self.shutting_down.load(Ordering::SeqCst) || runtime.run_id != run_id {
+                drop(runtime);
+                instance.dispose();
+                return Ok(());
+            }
+            runtime.instance = Some(instance.clone());
         }
-        self.runtime.lock().instance = Some(instance.clone());
 
         // 给发现节点一点时间，房间码发出去就能用。
         let mut nodes: Option<i32> = None;
@@ -593,7 +608,7 @@ impl Manager {
         }
 
         let (run_id, cancel) =
-            self.begin("guest", &["component", "network", "findHost", "enter"]);
+            self.begin("guest", &["component", "network", "findHost", "enter"])?;
         let result = self.run_join(run_id, invite, cancel).await;
         if let Err(err) = &result {
             self.fail(run_id, err.clone());
@@ -637,11 +652,15 @@ impl Manager {
             .await
             .map_err(|e| format!("启动联机组件失败: {e}"))??;
         let instance = Arc::new(instance);
-        if !self.is_current(run_id) {
-            instance.dispose();
-            return Ok(());
+        {
+            let mut runtime = self.runtime.lock();
+            if self.shutting_down.load(Ordering::SeqCst) || runtime.run_id != run_id {
+                drop(runtime);
+                instance.dispose();
+                return Ok(());
+            }
+            runtime.instance = Some(instance.clone());
         }
-        self.runtime.lock().instance = Some(instance.clone());
         self.set_step(run_id, "network", "done");
 
         // ── 找房主：hostname 里带着游戏端口，优先等直连，超时后再走中转 ──
@@ -771,12 +790,13 @@ impl Manager {
                 }
             );
             let announcer = LanAnnouncer::start(name, local_port, !settings.share_with_lan);
-            if self.is_current(run_id) {
-                self.runtime.lock().announcer = Some(announcer);
-            } else {
+            let mut runtime = self.runtime.lock();
+            if self.shutting_down.load(Ordering::SeqCst) || runtime.run_id != run_id {
+                drop(runtime);
                 announcer.stop();
                 return Ok(());
             }
+            runtime.announcer = Some(announcer);
         }
 
         self.update(run_id, |state| {

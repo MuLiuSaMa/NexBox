@@ -29,7 +29,7 @@ pub fn glass_input_style(e: El, focused: bool, dark: bool, blur_pt: f32, radius:
     } else {
         rgba(255, 255, 255, 0.25)
     };
-    let e = if focused { e.fill(bg) } else { e.fill(bg).border(0.0, Color::TRANSPARENT) };
+    let e = if focused { e.fill(bg) } else { e.fill(bg).border(1.0, Color::TRANSPARENT) };
     let e = e.backdrop_blur(rune::BackdropBlur::new(blur_pt.max(1.0)).saturate(1.3));
     if !focused {
         let glow = if dark { rgba(255, 255, 255, 0.5) } else { rgba(255, 255, 255, 0.8) };
@@ -62,6 +62,14 @@ where
     S: Fn(&mut AppState, &mut Tx) + 'static,
 {
     input_sized_inner(key, edit, placeholder, InputSize::Md, s, on_edit, Some(on_submit))
+}
+
+pub fn input_sm_with_submit<F, S>(key: &str, edit: &TextEdit, placeholder: &str, s: &AppState, on_edit: F, on_submit: S) -> El
+where
+    F: for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
+    S: Fn(&mut AppState, &mut Tx) + 'static,
+{
+    input_sized_inner(key, edit, placeholder, InputSize::Sm, s, on_edit, Some(on_submit))
 }
 
 pub fn input_sized<F>(key: &str, edit: &TextEdit, placeholder: &str, sz: InputSize, s: &AppState, on_edit: F) -> El

@@ -208,6 +208,7 @@ pub trait WindowHandleOps: Send + Sync {
     fn set_focus(&self) -> HostResult<()> { Err("set_focus not supported".into()) }
     fn focus(&self) -> HostResult<()> { self.set_focus() }
     fn unminimize(&self) -> HostResult<()> { Err("unminimize not supported".into()) }
+    fn minimize(&self) -> HostResult<()> { Err("minimize not supported".into()) }
     fn maximize(&self) -> HostResult<()> { Err("maximize not supported".into()) }
     fn unmaximize(&self) -> HostResult<()> { Err("unmaximize not supported".into()) }
     fn center(&self) -> HostResult<()> { Err("center not supported".into()) }
@@ -274,6 +275,7 @@ impl HostWindow {
     pub fn set_focus(&self) -> HostResult<()> { self.ops.set_focus() }
     pub fn focus(&self) -> HostResult<()> { self.ops.focus() }
     pub fn unminimize(&self) -> HostResult<()> { self.ops.unminimize() }
+    pub fn minimize(&self) -> HostResult<()> { self.ops.minimize() }
     pub fn maximize(&self) -> HostResult<()> { self.ops.maximize() }
     pub fn unmaximize(&self) -> HostResult<()> { self.ops.unmaximize() }
     pub fn center(&self) -> HostResult<()> { self.ops.center() }

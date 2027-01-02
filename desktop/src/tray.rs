@@ -89,8 +89,11 @@ pub(crate) fn show_main_window(app: &crate::host::AppContext) {
         return;
     }
     if let Some(window) = app.get_webview_window("main") {
+        let minimized = window.is_minimized().unwrap_or(false);
         let _ = window.set_skip_taskbar(false);
-        ensure_main_onscreen(app);
+        if !minimized {
+            ensure_main_onscreen(app);
+        }
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -394,7 +397,12 @@ pub async fn minimize_to_tray(window: crate::host::HostWindow) -> Result<(), Str
     {
         return Ok(());
     }
-    window.hide().map_err(|e| e.to_string())?;
+    // 托盘最小化走原生最小化而不是 hide：Rune 的 release_gpu_when_minimized 只对最小化生效，
+    // hide 路径永远不会释放 GPU 设备/交换链。先去掉任务栏按钮，最小化后就不会出现在任务栏。
+    if window.set_skip_taskbar(true).is_err() || window.minimize().is_err() {
+        let _ = window.set_skip_taskbar(false);
+        window.hide().map_err(|e| e.to_string())?;
+    }
     crate::emit_main_visibility(window.app_handle(), false);
     Ok(())
 }

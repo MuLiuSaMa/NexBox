@@ -17,16 +17,22 @@ use crate::theme::hex;
 
 use super::{close_dialog, game_mode_switch, global_search, prompt_modals, sidebar, splash, title_bar, update_modal};
 
-pub(crate) const PRESET_PATHS: [&str; 4] = [
+pub(crate) const PRESET_PATHS: [&str; 5] = [
     "/backgrounds/preset1.webp",
     "/backgrounds/preset2.webp",
     "/backgrounds/preset3.webp",
     "/backgrounds/preset4.webp",
+    "/backgrounds/preset5.webp",
 ];
+
+/// 预设壁纸源图为 1672×941。`ImgCache::bytes` 以 `size_pt × 2` 作为解码长边上限（只缩不放），
+/// 1024pt → 2048px 上限，解码保持源图原生 1672×941；此前 640pt（1280px）会把图先压到 1280×720
+/// 再铺满窗口，放大后明显发糊。
+const PRESET_DECODE_PT: f32 = 1024.0;
 
 const STARTUP_PAGE_VALUES: &[&str] = &[
     "/", "/hardware", "/builtin-tools", "/optimization", "/system-optimizer",
-    "/music", "/delta-force", "/steam", "/epic-free", "/custom", "/settings",
+    "/music", "/delta-force", "/steam", "/custom", "/settings",
 ];
 
 pub fn splash_ads() -> Value {
@@ -315,21 +321,21 @@ fn register_listeners(s: &mut AppState) {
 
 fn preset_pixels(index: usize, size_pt: f32) -> Option<rune::Pixels> {
     let cache = crate::images::ImgCache::global()?;
-    let (key, raw): (&str, &[u8]) = match index % 4 {
+    let (key, raw): (&str, &[u8]) = match index % PRESET_PATHS.len() {
         0 => ("bg-preset-1", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset1.webp")) as &[u8]),
         1 => ("bg-preset-2", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset2.webp")) as &[u8]),
         2 => ("bg-preset-3", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset3.webp")) as &[u8]),
-        _ => ("bg-preset-4", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset4.webp")) as &[u8]),
+        3 => ("bg-preset-4", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset4.webp")) as &[u8]),
+        _ => ("bg-preset-5", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public/backgrounds/preset5.webp")) as &[u8]),
     };
     cache.bytes(key, &raw[..], size_pt)
 }
 
 fn wallpaper_pixels(src: &str) -> Option<rune::Pixels> {
-    // 640pt 在 100% / 150% / 200% DPI 下分别解码为 1280 / 1920 / 2560px，刚好 1:1 覆盖约 1245pt 宽的窗口；
-    // 之前 1280pt 在 150% DPI 下会被放大成 3840×2160（31.64MB RGBA + 42MB GPU 图集），纯属过度解码。
+    // 预设图按原生分辨率解码（见 PRESET_DECODE_PT）；自定义壁纸维持 640pt 上限，避免 4K 原图过度解码。
     for (i, p) in PRESET_PATHS.iter().enumerate() {
         if *p == src {
-            return preset_pixels(i, 640.0);
+            return preset_pixels(i, PRESET_DECODE_PT);
         }
     }
     crate::images::ImgCache::global().and_then(|c| c.resolve(src, 640.0))
@@ -453,10 +459,6 @@ fn bg_layers_layer(
     container
 }
 
-thread_local! {
-    static TITLEBAR_MEMO_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 fn hash_of<T: std::hash::Hash>(v: &T) -> u64 {
     use std::hash::Hasher;
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -464,34 +466,16 @@ fn hash_of<T: std::hash::Hash>(v: &T) -> u64 {
     h.finish()
 }
 
-/// A2 titlebar memo bypass: only while the search dropdown is open (text input + caret + results
-/// sizing) run the original `title_bar::view_with` directly so typing never lags.
-/// Bumps `TITLEBAR_MEMO_EPOCH` so the first post-bypass memo call rebuilds once from fresh state.
-///
-/// Neither the game-mode switch lens/drag nor the game-mode settings popover bypasses: bypassing
-/// rebuilt the whole title bar (and its `backdrop_blur` pill/popover cards) on every commit for
-/// the whole lens animation / while the popover stayed open, which made the card flicker and drop
-/// its blur. Their discrete visual inputs are part of `titlebar_memo_version` instead, so the
-/// memo stays warm (element identity + backdrop blur preserved) and the lens still animates
-/// through its `Live` bindings.
-fn titlebar_memo_bypass(_s: &AppState) -> bool {
-    let search_open = with_ui(|u| u.search_open);
-    if search_open {
-        TITLEBAR_MEMO_EPOCH.with(|c| c.set(c.get().wrapping_add(1)));
-    }
-    search_open
-}
-
-/// A2 titlebar memo version for the non-bypassed tree (`search_open == false`).
+/// A2 titlebar memo version.
 /// Hashes only discrete/theme/language settings read by `view_with` and its children
-/// (`bar_view` closed trigger, `game_mode_switch::view` pill + popover + switch lens/drag state, win controls).
+/// (`game_mode_switch::view` pill + popover + switch lens/drag state, win controls). Search UI
+/// lives in its own shell slot (`global_search::shell_view`) and is not part of this version.
 /// Window width is excluded (layout repositions window controls on commit), except the viewport
 /// size hashed for the popover scrim, which is built at viewport size.
 fn titlebar_memo_version(
     s: &AppState,
     is_maximized: bool,
     window_focused: bool,
-    caret_bits: Option<(u32, u32, u32, u32)>,
 ) -> u64 {
     let accent = (
         s.accent.r.to_bits(),
@@ -501,7 +485,6 @@ fn titlebar_memo_version(
     );
     let glass_blur = s.glass_blur.to_bits();
     let lang = crate::i18n::current_lang();
-    let epoch = TITLEBAR_MEMO_EPOCH.with(std::cell::Cell::get);
     // Game-mode switch discrete visual inputs read by `theme_switch_sized` at build time:
     // which switch owns the lens, whether the lens/ring children are mounted (`lift > 0.0005`
     // threshold, the only per-frame value that changes the element tree) and the drag preview
@@ -525,7 +508,6 @@ fn titlebar_memo_version(
             u.game_mode_visible,
             u.page_fs,
             u.gm_settings_open,
-            u.query_live.as_str(),
             u.gm_preset.as_str(),
             u.gm_auto_on,
         ))
@@ -534,8 +516,7 @@ fn titlebar_memo_version(
     let (vp_w, vp_h) = crate::ui::viewport_size();
     let viewport = (vp_w.to_bits(), vp_h.to_bits());
     hash_of(&(
-        epoch,
-        (is_maximized, window_focused, caret_bits),
+        (is_maximized, window_focused),
         (s.dark, s.glass_on, glass_blur, accent),
         (lang.as_str(), s.font_key.as_str(), ui_h),
         gm_switch,
@@ -592,6 +573,15 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .h_full()
         .fill(base_bg)
         .on_key_preview(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| global_search::handle_key(s, ev, tx));
+    if s.route == "/minecraft"
+        && (s.pages.minecraft.tab == 0 || s.pages.minecraft.tab == 2)
+        && !s.pages.minecraft.loading
+        && s.pages.minecraft.load_error.is_none()
+    {
+        root = root.on_pointer_move_local(|s: &mut AppState, ev: rune::PointerEvent, tx: &mut Tx| {
+            crate::pages::minecraft::walker::on_window_pointer_move(s, ev.window_x, ev.window_y, tx);
+        });
+    }
 
     // 1) Background layer stack (zIndex 0, fixed, non-interactive). Video renders first so a
     // wallpaper fading in over a lingering video frame stays visible above it.
@@ -645,8 +635,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // 页面切换不要过渡动画：入场整棵子树直接挂载（mount_whole），
     // 离场同样无动画。默认的 opacity 淡入淡出会让液态玻璃卡片的
     // backdrop blur 在动画期间失效（先透明、动画结束才恢复模糊）。
+    let page_key = if s.route == "/minecraft/accounts" {
+        "/minecraft".to_string()
+    } else {
+        s.route.clone()
+    };
     let page_view = crate::pages::route_view(s, cx)
-        .key(s.route.clone())
+        .key(page_key)
         .w_full()
         .min_h(inner_min_h)
         .mount_whole()
@@ -709,14 +704,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         None => expanded_host,
     };
     root = root.child(expanded_host);
-    let titlebar_el = if crate::glass::perf_a2() && !titlebar_memo_bypass(s) {
+    let titlebar_el = if crate::glass::perf_a2() {
         // Extract `Cx` values before `memo`: no `Cx` borrow enters or crosses the build closure.
         let is_maximized = cx.is_maximized();
         let window_focused = cx.window_focused();
-        let caret_bits = cx.caret("global-search-input").map(|r| {
-            (r[0].to_bits(), r[1].to_bits(), r[2].to_bits(), r[3].to_bits())
-        });
-        let version = titlebar_memo_version(s, is_maximized, window_focused, caret_bits);
+        let version = titlebar_memo_version(s, is_maximized, window_focused);
         rune::memo("shell-titlebar", version, move || {
             crate::ui::squircleize(title_bar::view_with(s, is_maximized))
         })
@@ -724,6 +716,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         title_bar::view_with(s, cx.is_maximized())
     };
     root = root.child(titlebar_el);
+    // Search trigger + dropdown live in their own un-memoized shell slot above the title bar, so
+    // typing/open state never rebuilds or fades the title bar glass and the dropdown animates in place.
+    root = root.child(global_search::shell_view(s));
     root = root.child(
         rune::el()
             .key("app-modal-host")

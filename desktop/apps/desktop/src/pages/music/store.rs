@@ -134,7 +134,7 @@ pub(crate) fn cover_proxy_url(url: &str, proxy_port: u16) -> String {
     if proxy_port == 0 {
         return url.to_string();
     }
-    format!("http://127.0.0.1:{proxy_port}/cover?url={}", urlencoding::encode(url))
+    audio_proxy::cover_url(url, proxy_port)
 }
 
 fn value_f64(v: &Value) -> Option<f64> {
@@ -335,11 +335,7 @@ async fn play_target_from_url(
     }
     let proxy_port = if port > 0 { port } else { proxy_port_hint };
     if proxy_port > 0 {
-        let target = format!(
-            "http://127.0.0.1:{proxy_port}/audio?url={}",
-            urlencoding::encode(url)
-        );
-        (false, target, proxy_port)
+        (false, audio_proxy::audio_url(url, proxy_port), proxy_port)
     } else {
         (false, url.to_string(), 0)
     }
@@ -1473,7 +1469,7 @@ impl MusicState {
                         if p > 0 {
                             (
                                 false,
-                                format!("http://127.0.0.1:{p}/audio?url={}", urlencoding::encode(&raw_url)),
+                                audio_proxy::audio_url(&raw_url, p),
                                 p,
                             )
                         } else {

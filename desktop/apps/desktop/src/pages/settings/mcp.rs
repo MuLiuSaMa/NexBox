@@ -1034,7 +1034,6 @@ fn logs_card(s: &AppState) -> El {
 }
 
 pub(crate) fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
-    let pal = s.pal();
     let st = &s.pages.settings.mcp;
 
     let cfg_snap = if st.inited { None } else { Some(mcp_server::config_view()) };

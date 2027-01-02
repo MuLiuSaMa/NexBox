@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use rune::{col, el, icon, row, text, Align, Color, Side, Spring, Transition};
 use serde_json::{json, Value};
@@ -124,7 +123,6 @@ pub struct State {
     pub help_open: bool,
     pub open_menu_item: Option<String>,
     pub inbox: Arc<Mutex<VecDeque<DotnetMsg>>>,
-    pub last_poll_at: f64,
 }
 
 impl Default for State {
@@ -144,9 +142,14 @@ impl Default for State {
             help_open: false,
             open_menu_item: None,
             inbox: Arc::new(Mutex::new(VecDeque::new())),
-            last_poll_at: 0.0,
         }
     }
+}
+
+fn loop_spinner(size: f32, color: Color) -> rune::El {
+    icon(&icons::Loader2, size)
+        .color(color)
+        .looping(rune::LoopSpec::rotation(0.9).essential(true))
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(r: Result<Value, String>) -> Result<T, String> {
@@ -411,7 +414,7 @@ fn item_row(
             .outline()
             .xs()
             .min_w(76.0)
-            .loading(true)
+            .icon(loop_spinner(14.0, pal.accent))
             .fg(pal.accent)
             .disabled(true);
         if !s.glass_on {
@@ -735,12 +738,16 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
         s.pages.dotnet_completion.help_open = true;
         s.pages.dotnet_completion.open_menu_item = None;
     });
+    let refresh_ic = if st.is_scanning {
+        loop_spinner(16.0, pal.text)
+    } else {
+        icon(&icons::RefreshCw, 14.0).color(pal.text)
+    };
     let mut refresh_spec = ActionBtn::new(t("dotnetCompletion.refresh"))
         .outline()
         .sm()
-        .icon(icon(&icons::RefreshCw, 14.0).color(pal.text))
-        .loading(st.is_scanning)
-        .disabled(st.active_item_id.is_some());
+        .icon(refresh_ic)
+        .disabled(st.active_item_id.is_some() || st.is_scanning);
     if !s.glass_on {
         refresh_spec = refresh_spec
             .bg(pal.solid_btn_bg())
@@ -764,7 +771,7 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
                     .items_center()
                     .gap(12.0)
                     .py(24.0)
-                    .child(common::spinner(20.0, pal.accent, s))
+                    .child(loop_spinner(20.0, pal.accent))
                     .child(text(t("dotnetCompletion.checking")).font(ts(14.0, 400.0)).color(sub_label_color(&pal))),
                 24.0,
                 s,
@@ -906,9 +913,8 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
     root
 }
 
-pub fn poll(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
+pub fn poll(s: &mut AppState, _now: f64, _tx: &mut rune::Tx) -> bool {
     let mut changed = false;
-    let just_inited = !s.pages.dotnet_completion.inited;
     if !s.pages.dotnet_completion.inited {
         s.pages.dotnet_completion.inited = true;
         if s.pages.dotnet_completion.listener_id.is_none() {
@@ -931,21 +937,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
         }
         start_scan(s);
         changed = true;
-    }
-
-    if just_inited {
-        s.pages.dotnet_completion.last_poll_at = now;
-    } else {
-        let prev_poll = s.pages.dotnet_completion.last_poll_at;
-        s.pages.dotnet_completion.last_poll_at = now;
-        if prev_poll > 0.0
-            && now - prev_poll > 2.0
-            && !s.pages.dotnet_completion.is_scanning
-            && s.pages.dotnet_completion.active_item_id.is_none()
-        {
-            start_scan(s);
-            changed = true;
-        }
     }
 
     let msgs = common::drain_inbox(&s.pages.dotnet_completion.inbox);
@@ -993,11 +984,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
                 }
             }
         }
-    }
-
-    // 加载转圈由 s.now 驱动：约 30fps 重绘，避免 80ms 间隔导致的卡顿感
-    if s.pages.dotnet_completion.is_scanning || s.pages.dotnet_completion.active_item_id.is_some() {
-        tx.wake_after(Duration::from_millis(33));
     }
 
     changed

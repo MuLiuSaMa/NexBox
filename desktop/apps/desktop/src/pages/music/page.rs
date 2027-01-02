@@ -2777,7 +2777,21 @@ fn main_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(login::view(s));
 
     let left_card = left_panel_view(s, cx);
-    let right_col = right_column_view(s, cx);
+    // 全屏/宽屏：左侧歌单栏收窄到固定栏宽，把空间留给右侧推荐/榜单面板，避免左右各占一半留大片空白。
+    let win_w = cx.window_size().0;
+    let top_nav = crate::shell::with_ui(|u| u.nav_position == "top");
+    let side_pad = if top_nav { 32.0 + 40.0 } else { 128.0 + 40.0 };
+    let page_w = (win_w - side_pad - 48.0).max(320.0);
+    let wide = page_w >= 1200.0;
+    let left_w = if wide { (page_w * 0.30).clamp(360.0, 420.0) } else { ((page_w - 16.0) * 0.5).max(200.0) };
+    let right_w = (page_w - 16.0 - left_w - 32.0).max(200.0);
+    let chart_cols = (((right_w + 8.0) / 176.0).round() as usize).clamp(3, 10);
+    let left_card = if wide {
+        col().w(left_w).min_w(left_w).min_h(0.0).items_stretch().child(left_card)
+    } else {
+        left_card
+    };
+    let right_col = right_column_view(s, cx, chart_cols);
 
     let panels_row = row()
         .w_full()
@@ -3266,13 +3280,13 @@ fn qishui_deps_banner(s: &AppState) -> El {
 
 // ── Right column ────────────────────────────────────────────────────
 
-fn right_column_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+fn right_column_view(s: &AppState, cx: &mut Cx<AppState>, chart_cols: usize) -> El {
     let search = search_box_view(s, cx);
-    let panel = right_panel_card(s);
+    let panel = right_panel_card(s, chart_cols);
     col().w_full().grow(1.0).min_w(0.0).min_h(0.0).gap(16.0).child(search).child(panel)
 }
 
-fn right_panel_card(s: &AppState) -> El {
+fn right_panel_card(s: &AppState, chart_cols: usize) -> El {
     let mode = s.pages.music.right_panel.as_str();
     let p = s.pages.music.music.playback_source.as_str();
     let inner = if mode == "daily" {
@@ -3282,7 +3296,7 @@ fn right_panel_card(s: &AppState) -> El {
     } else if p == "qishui" {
         qishui_modes_content(s)
     } else {
-        right_recommend_content(s)
+        right_recommend_content(s, chart_cols)
     };
     let key = if mode == "daily" {
         "music-right-daily"
@@ -3554,7 +3568,7 @@ fn qishui_mode_card(s: &AppState, mode: &Value) -> El {
 fn square_chart_cover(src: &str, s: &AppState, fallback: El) -> El {
     let resolved = lists::cover_proxy_url(src, s.pages.music.music.proxy_port);
     if !resolved.is_empty() {
-        if let Some(px) = crate::images::ImgCache::global().and_then(|c| c.resolve(&resolved, 96.0)) {
+        if let Some(px) = crate::images::ImgCache::global().and_then(|c| c.resolve(&resolved, 160.0)) {
             return el()
                 .w_full()
                 .aspect_ratio(1.0)
@@ -3574,7 +3588,7 @@ fn square_chart_cover(src: &str, s: &AppState, fallback: El) -> El {
         .child(fallback)
 }
 
-fn right_recommend_content(s: &AppState) -> El {
+fn right_recommend_content(s: &AppState, chart_cols: usize) -> El {
     let st = &s.pages.music;
     let m = &st.music;
     let logged = m.login_info.as_ref().map(|i| i.logged_in).unwrap_or(false);
@@ -3611,7 +3625,7 @@ fn right_recommend_content(s: &AppState) -> El {
         );
 
         if chart_is_grid {
-            let grid = chart_grid(s);
+            let grid = chart_grid(s, chart_cols);
             chart_sec = chart_sec.child(ui::scroll_col("music-charts-grid-scroll", grid));
             // For kugou/qq, chart grid fills the panel; no bottom rec list in source.
             return c.child(chart_sec.w_full().grow(1.0).min_h(0.0));
@@ -3639,33 +3653,31 @@ fn right_recommend_content(s: &AppState) -> El {
     c
 }
 
-fn chart_grid(s: &AppState) -> El {
+fn chart_grid(s: &AppState, cols: usize) -> El {
     let charts = &s.pages.music.official_charts;
+    let cols = cols.max(1);
     if charts.is_empty() {
         let mut g = col().w_full().gap(8.0);
-        for row_i in 0..2 {
+        for _row_i in 0..2 {
             let mut r = row().w_full().gap(8.0);
-            for _ in 0..3 {
+            for _ in 0..cols {
                 r = r.child(el().grow(1.0).min_w(0.0).child(el().w_full().aspect_ratio(1.0).radius(R_LG).continuous_corners().fill(lists::item_hover_bg(s))));
             }
-            let _ = row_i;
             g = g.child(r);
         }
         return g;
     }
 
     let mut g = col().w_full().gap(8.0);
-    for (chunk_idx, chunk) in charts.chunks(3).enumerate() {
+    for chunk in charts.chunks(cols) {
         let mut r = row().w_full().gap(8.0);
-        for (j, pl) in chunk.iter().enumerate() {
+        for pl in chunk.iter() {
             let pl_c = pl.clone();
             let cover = square_chart_cover(
                 &pl.cover,
                 s,
                 icon(&icons::TrendingUp, 14.0).color(lists::soft_sub_color(s)),
             );
-            let _ = chunk_idx;
-            let _ = j;
             r = r.child(
                 row().grow(1.0).min_w(0.0).child(
                     col()
@@ -3679,7 +3691,7 @@ fn chart_grid(s: &AppState) -> El {
                 ),
             );
         }
-        for _ in chunk.len()..3 {
+        for _ in chunk.len()..cols {
             r = r.child(el().grow(1.0).min_w(0.0).h(1.0));
         }
         g = g.child(r);

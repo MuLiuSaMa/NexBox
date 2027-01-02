@@ -35,12 +35,29 @@ pub fn switch_sized(key: &str, sz: SwitchSize, on: bool, s: &AppState, on_change
     switch_sized_with(key, sz, on, &pal, s.drag_preview.get(key).copied(), on_change)
 }
 
+pub fn switch_no_spring(key: &str, on: bool, s: &AppState, on_change: impl Fn(&mut AppState, bool, &mut Tx) + 'static) -> El {
+    let pal = s.pal();
+    switch_build(key, SwitchSize::Md, on, &pal, s.drag_preview.get(key).copied(), true, on_change)
+}
+
 pub fn switch_sized_with(
     key: &str,
     sz: SwitchSize,
     on: bool,
     pal: &Pal,
     preview: Option<f32>,
+    on_change: impl Fn(&mut AppState, bool, &mut Tx) + 'static,
+) -> El {
+    switch_build(key, sz, on, pal, preview, false, on_change)
+}
+
+fn switch_build(
+    key: &str,
+    sz: SwitchSize,
+    on: bool,
+    pal: &Pal,
+    preview: Option<f32>,
+    no_spring: bool,
     on_change: impl Fn(&mut AppState, bool, &mut Tx) + 'static,
 ) -> El {
     let (tw, th, td, pad) = sz.metrics();
@@ -60,17 +77,23 @@ pub fn switch_sized_with(
     let thumb = el()
         .size(td, td)
         .radius(999.0)
+        .continuous_corners()
         .fill(Color::WHITE)
         .box_shadow(rune::Shadow { x: 0.0, y: 1.0, blur: 3.0, spread: 0.0, color: rgba(0, 0, 0, 0.25), inset: false })
-        .pin(Some(thumb_left), Some(((th - td) * 0.5).max(0.0)), None, None)
-        .motion(Spring::new(0.28, 0.0));
+        .pin(Some(thumb_left), Some(((th - td) * 0.5).max(0.0)), None, None);
+    let thumb = if no_spring {
+        thumb.frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT))
+    } else {
+        thumb.motion(Spring::new(0.28, 0.0))
+    };
 
     let track = el()
         .w(tw)
         .h(th)
         .radius(999.0)
+        .continuous_corners()
         .fill(track_color)
-        .motion(Spring::new(0.3, 0.0))
+        .motion(if no_spring { Spring::NONE } else { Spring::new(0.3, 0.0) })
         .checked(on)
         .role("switch")
         .child(thumb);
