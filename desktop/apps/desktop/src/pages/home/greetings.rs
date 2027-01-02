@@ -5,7 +5,6 @@ use chrono::{Datelike, Timelike};
 use rune::Color;
 
 use crate::state::AppState;
-use crate::theme::{hex, rgba};
 
 use super::rand_f64;
 
@@ -401,28 +400,7 @@ pub struct AdaptiveTextColor {
     pub shadow_color: Color,
 }
 
-fn pick_color(mode_luma: Option<f32>) -> AdaptiveTextColor {
-    let dark = mode_luma.map(|l| l > 0.5).unwrap_or(false);
-    if dark {
-        AdaptiveTextColor {
-            text: hex(0x141414),
-            shadow_dx: 0.0,
-            shadow_dy: 1.0,
-            shadow_blur: 2.0,
-            shadow_color: rgba(255, 255, 255, 0.22),
-        }
-    } else {
-        AdaptiveTextColor {
-            text: hex(0xFFFFFF),
-            shadow_dx: 0.0,
-            shadow_dy: 2.0,
-            shadow_blur: 6.0,
-            shadow_color: rgba(0, 0, 0, 0.45),
-        }
-    }
-}
-
 pub fn adaptive_text_color(s: &AppState) -> AdaptiveTextColor {
-    let theme_luma = if s.dark { 0.02 } else { 0.97 };
-    pick_color(Some(crate::shell::background_luma().unwrap_or(theme_luma)))
+    let (text, (shadow_dx, shadow_dy, shadow_blur, shadow_color)) = crate::widgets::adaptive_title_style(s);
+    AdaptiveTextColor { text, shadow_dx, shadow_dy, shadow_blur, shadow_color }
 }

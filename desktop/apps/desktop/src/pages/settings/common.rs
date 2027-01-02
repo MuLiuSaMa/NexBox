@@ -152,8 +152,12 @@ pub(crate) fn card_group_text(label: String, badge: Option<El>, card_body: El, s
         .child(glass_card_pad(card_body, 16.0, 12.0, s))
 }
 
-pub(crate) fn page_title(text_str: &str, pal: &Pal) -> El {
-    text(text_str.to_string()).font(ts(18.0, 700.0)).color(title_color(pal)).mb(24.0)
+pub(crate) fn page_title(text_str: &str, s: &AppState) -> El {
+    crate::widgets::adaptive_page_title(
+        text(text_str.to_string()).font(ts(18.0, 700.0)),
+        s,
+        title_color(&s.pal()),
+    ).mb(24.0)
 }
 
 pub(crate) fn label_desc_col(label: String, desc: Option<String>, weight: f32, pal: &Pal, sub_c: Color) -> El {

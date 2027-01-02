@@ -151,7 +151,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     let mut root = col().w_full().min_w(0.0);
-    root = root.child(text(c::tr("settings.advanced.label", "高级")).font(ts(18.0, 700.0)).color(title_c).mb(24.0));
+    root = root.child(crate::widgets::adaptive_page_title(
+        text(c::tr("settings.advanced.label", "高级")).font(ts(18.0, 700.0)),
+        s,
+        title_c,
+    ).mb(24.0));
 
     // ── PawnIO card (商店版隐藏) ──
     if !store_build {

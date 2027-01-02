@@ -536,7 +536,7 @@ pub(crate) fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let sub_c = c::sub_label_color(&pal);
 
     let mut root = col().w_full().min_w(0.0);
-    root = root.child(c::page_title(&c::t("settings.generalSettings.title"), &pal));
+    root = root.child(c::page_title(&c::t("settings.generalSettings.title"), s));
 
     // ── 启动 ──
     {

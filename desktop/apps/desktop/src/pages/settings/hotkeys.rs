@@ -182,7 +182,7 @@ fn single_hk_row(def: &HkDef, s: &AppState) -> El {
 
 pub(crate) fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let mut root = col().w_full().min_w(0.0);
-    root = root.child(c::page_title(&c::tr("hotkeySettings.title", "热键设置"), &s.pal()));
+    root = root.child(c::page_title(&c::tr("hotkeySettings.title", "热键设置"), s));
 
     // 全部热键总开关 (size="lg" ThemeSwitch)
     root = root.child(

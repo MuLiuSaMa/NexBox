@@ -410,7 +410,11 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
             .child(batch_btn)
             .child(disable_btn);
 
-        let title_el = text(c::t("systemOptimizer.pageTitle")).font(ts_lh(30.0, 700.0, 36.0)).color(heading_color);
+        let title_el = crate::widgets::adaptive_page_title(
+            text(c::t("systemOptimizer.pageTitle")).font(ts_lh(30.0, 700.0, 36.0)),
+            s,
+            heading_color,
+        );
 
         let header_bar: El = if vw >= 768.0 {
             row().w_full().justify_between().items_center().gap(12.0).flex_wrap().child(title_el).child(actions_row)

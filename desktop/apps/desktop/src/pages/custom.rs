@@ -712,7 +712,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 .items_center()
                 .gap(8.0)
                 .child(icon(&icons::LayoutGrid, 20.0).color(header_color))
-                .child(text(t("customPage.title")).font(ts(18.0, 700.0)).color(pal.text)),
+                .child(crate::widgets::adaptive_page_title(text(t("customPage.title")).font(ts(18.0, 700.0)), s, pal.text)),
         )
         .child(toolbar_right);
 

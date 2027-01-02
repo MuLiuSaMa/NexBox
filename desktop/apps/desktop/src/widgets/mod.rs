@@ -340,6 +340,37 @@ pub fn page_header(title: &str, right_actions: Option<El>, show_back: bool, s: &
     page_header_mb(title, right_actions, show_back, 24.0, s)
 }
 
+/// 自适应标题色（与三角洲/硬件/主页共用同一套深/浅阈值与描边）：
+/// 自定义图片或预设背景启用时，按背景亮度切换深/浅标题色并附带阴影；
+/// 未启用自定义背景时沿用调用方传入的主题标题色且不加阴影。
+fn adaptive_title_for_luma(luma: f32) -> (Color, (f32, f32, f32, Color)) {
+    if luma > 0.5 {
+        (hex(0x141414), (0.0, 1.0, 2.0, rgba(255, 255, 255, 0.22)))
+    } else {
+        (hex(0xFFFFFF), (0.0, 2.0, 6.0, rgba(0, 0, 0, 0.45)))
+    }
+}
+
+/// 始终启用自适应标题色，无自定义背景时以当前主题深浅兜底。
+pub fn adaptive_title_style(s: &AppState) -> (Color, (f32, f32, f32, Color)) {
+    let theme_luma = if s.dark { 0.02 } else { 0.97 };
+    adaptive_title_for_luma(crate::shell::background_luma().unwrap_or(theme_luma))
+}
+
+/// 顶层页面标题：仅在自定义背景启用时切换为自适应标题色/阴影，避免普通主题下样式回归。
+pub fn adaptive_page_title(mut el: El, s: &AppState, fallback: Color) -> El {
+    match crate::shell::background_luma() {
+        Some(luma) => {
+            let (color, (dx, dy, blur, shadow)) = adaptive_title_for_luma(luma);
+            el = el.color(color).text_shadow(dx, dy, blur, shadow);
+        }
+        None => {
+            el = el.color(fallback);
+        }
+    }
+    el
+}
+
 pub fn page_header_mb(title: &str, right_actions: Option<El>, show_back: bool, mb: f32, s: &AppState) -> El {
     let pal = s.pal();
     let mut bar = el()
@@ -366,7 +397,11 @@ pub fn page_header_mb(title: &str, right_actions: Option<El>, show_back: bool, m
         el()
             .max_w_frac(0.72)
             .self_center()
-            .child(text(title.to_string()).font(ts_lh(30.0, 700.0, 36.0)).color(pal.text).align(rune::Align::Center)),
+            .child(adaptive_page_title(
+                text(title.to_string()).font(ts_lh(30.0, 700.0, 36.0)),
+                s,
+                pal.text,
+            ).align(rune::Align::Center)),
     );
 
     if let Some(actions) = right_actions {

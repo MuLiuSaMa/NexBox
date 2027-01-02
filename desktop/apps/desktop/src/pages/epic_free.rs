@@ -226,7 +226,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .mb(24.0)
         .shrink_by(0.0)
         .child(icon_el)
-        .child(text(t("epic.title")).font(ts_lh(30.0, 700.0, 36.0)).color(pal.text));
+        .child(crate::widgets::adaptive_page_title(text(t("epic.title")).font(ts_lh(30.0, 700.0, 36.0)), s, pal.text));
 
     let should_fill_height = st.games.len() >= 1 && st.games.len() <= 3;
 
