@@ -33,7 +33,7 @@ fn shell(inner: El, s: &AppState) -> El {
     })
 }
 
-fn memory_summary(mems: &[hw_data::MemoryInfo]) -> Option<String> {
+fn memory_summary(mems: &[hw_data::MemoryInfo], display_count: usize) -> Option<String> {
     if mems.is_empty() {
         return None;
     }
@@ -51,6 +51,10 @@ fn memory_summary(mems: &[hw_data::MemoryInfo]) -> Option<String> {
             } else {
                 counts.push((pn, 1));
             }
+        }
+        // 固件漏报内存条时，若上报的型号一致，条数按后端推断的展示条数修正
+        if counts.len() == 1 && display_count > mems.len() {
+            counts[0].1 = display_count;
         }
         let parts: Vec<String> = counts
             .into_iter()
@@ -124,8 +128,9 @@ pub fn hardware_model_card(s: &AppState) -> El {
         lines.push((label, g.name.clone()));
     }
 
-    if let Some(mem_summary) = memory_summary(&hardware.memory) {
-        let total_gb: f64 = hardware.memory.iter().map(|m| m.capacity_gb).sum();
+    let (mem_total_gb, mem_count) = hw_data::memory_display_totals(&hardware);
+    if let Some(mem_summary) = memory_summary(&hardware.memory, mem_count) {
+        let total_gb = mem_total_gb;
         let total_str = if total_gb % 1.0 == 0.0 {
             format!("{}GB", total_gb.round() as i64)
         } else {

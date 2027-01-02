@@ -138,11 +138,25 @@ pub struct HardwareInfo {
     pub cpu: CpuInfo,
     pub gpu: Vec<GpuInfo>,
     pub memory: Vec<MemoryInfo>,
+    /// 后端已结合系统物理内存纠正固件漏报的内存总容量与条数
+    pub memory_total_gb: f64,
+    pub memory_count: usize,
     pub motherboard: MotherboardInfo,
     pub disk: Vec<DiskDetailInfo>,
     pub sound_card: Vec<SoundCardInfo>,
     pub network_card: Vec<NetworkCardInfo>,
     pub monitor: Vec<MonitorInfo>,
+}
+
+/// 内存卡片/详情/分享统一口径：优先用后端纠正后的总容量与条数；
+/// 读取旧版缓存或字段缺失时回退到 WMI 明细汇总，保持向后兼容。
+pub fn memory_display_totals(hw: &HardwareInfo) -> (f64, usize) {
+    if hw.memory_total_gb > 0.0 && hw.memory_count > 0 {
+        (hw.memory_total_gb, hw.memory_count)
+    } else {
+        let total: f64 = hw.memory.iter().map(|m| m.capacity_gb).sum();
+        (total, hw.memory.len())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -481,11 +495,12 @@ pub fn build_gpu_specs(gpu: &GpuInfo) -> Vec<SpecItem> {
     specs
 }
 
-pub fn build_memory_specs(mems: &[MemoryInfo]) -> Vec<SpecItem> {
+pub fn build_memory_specs(hw: &HardwareInfo) -> Vec<SpecItem> {
+    let mems = &hw.memory;
+    let (total_gb, count) = memory_display_totals(hw);
     let mut specs = Vec::new();
-    let total_gb: f64 = mems.iter().map(|m| m.capacity_gb).sum();
     specs.push(sp(t("hardware.totalCapacity"), format!("{} GB", bridge::to_fixed(total_gb, 0))));
-    specs.push(sp(t("hardware.count"), mems.len().to_string()));
+    specs.push(sp(t("hardware.count"), count.to_string()));
     for (i, mem) in mems.iter().enumerate() {
         let prefix = if mems.len() > 1 { format!("[{}] ", i + 1) } else { String::new() };
         specs.push(sp(format!("{}{}", prefix, t("hardware.bankLabel")), mem.bank_label.clone()));
@@ -633,8 +648,9 @@ pub fn gpu_summary(gpu: &GpuInfo) -> Vec<(String, String)> {
     items
 }
 
-pub fn memory_summary(mems: &[MemoryInfo]) -> Vec<(String, String)> {
-    let total_capacity: f64 = mems.iter().map(|m| m.capacity_gb).sum();
+pub fn memory_summary(hw: &HardwareInfo) -> Vec<(String, String)> {
+    let mems = &hw.memory;
+    let (total_capacity, count) = memory_display_totals(hw);
     let brand = mems.iter().find(|m| !m.manufacturer.is_empty() && m.manufacturer != "未知").map(|m| m.manufacturer.clone());
     let model = mems.iter().find(|m| !m.part_number.is_empty() && m.part_number != "未知").map(|m| m.part_number.clone());
     let mut items = Vec::new();
@@ -646,7 +662,7 @@ pub fn memory_summary(mems: &[MemoryInfo]) -> Vec<(String, String)> {
     }
     items.push((t("hardware.totalCapacity"), format!("{} GB", bridge::to_fixed(total_capacity, 0))));
     items.push((t("hardware.speed"), if !mems.is_empty() { format!("{} MHz", mems[0].speed_mhz) } else { "--".to_string() }));
-    items.push((t("hardware.count"), mems.len().to_string()));
+    items.push((t("hardware.count"), count.to_string()));
     items
 }
 
@@ -712,7 +728,7 @@ pub fn build_share_sections(hw: &HardwareInfo) -> Vec<ShareSection> {
     for gpu in &hw.gpu {
         sections.push(ShareSection { title: t("hardware.gpu"), icon: "gpu".to_string(), specs: build_gpu_specs(gpu) });
     }
-    sections.push(ShareSection { title: t("hardware.ram"), icon: "ram".to_string(), specs: build_memory_specs(&hw.memory) });
+    sections.push(ShareSection { title: t("hardware.ram"), icon: "ram".to_string(), specs: build_memory_specs(hw) });
     sections.push(ShareSection { title: t("hardware.motherboard"), icon: "motherboard".to_string(), specs: build_motherboard_specs(&hw.motherboard) });
     if !hw.disk.is_empty() {
         sections.push(ShareSection { title: t("hardware.storage"), icon: "storage".to_string(), specs: build_storage_specs(&hw.disk) });

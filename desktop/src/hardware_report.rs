@@ -941,9 +941,10 @@ function populateHardwareOverview() {
         html += hwCard('GPU ' + (i + 1), '#e74c3c', gpuItems, gpuSvg);
     });
     // 内存
-    var totalMem = hw.memory.reduce(function(s, m) { return s + m.capacity_gb; }, 0);
+    var totalMem = hw.memory_total_gb > 0 ? hw.memory_total_gb : hw.memory.reduce(function(s, m) { return s + m.capacity_gb; }, 0);
+    var memCount = hw.memory_count > 0 ? hw.memory_count : hw.memory.length;
     var memItems = [
-        ['总容量', totalMem.toFixed(0) + ' GB'], ['内存条数', hw.memory.length + ' 条'],
+        ['总容量', totalMem.toFixed(0) + ' GB'], ['内存条数', memCount + ' 条'],
     ];
     if (hw.memory.length > 0) memItems.push(['频率', hw.memory[0].speed_mhz + ' MHz']);
     hw.memory.forEach(function(m, i) {
