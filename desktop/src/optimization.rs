@@ -5009,6 +5009,103 @@ fn scan_reg_content_grouped(content: &str) -> bool {
     })
 }
 
+/// 读取指定注册表路径下的 DWORD 值；键/值不存在或类型不是 DWORD 时返回 None。
+fn read_registry_dword(path: &str, value_name: &str) -> Option<u32> {
+    let key = open_reg_key_readonly(path).ok()?;
+    key.get_value::<u32, _>(value_name).ok()
+}
+
+/// 在通用精确匹配之外，补充少数优化项的等价状态判定。
+///
+/// 通用扫描要求 `.reg` 中每个值都完全一致；但部分系统优化在用其他工具或 Windows 设置
+/// 配置过后，实际状态已经生效，只是值的组合/位置与 `.reg` 不同。这里仅在这些项
+/// 精确匹配失败时按实际生效条件兜底，未知项仍保持原精确匹配结果。
+fn resolve_registry_tweak_applied<F>(name: &str, exact_applied: bool, lookup_dword: F) -> bool
+where
+    F: Fn(&str, &str) -> Option<u32>,
+{
+    if exact_applied {
+        return true;
+    }
+
+    let equals = |path: &str, value: &str, expected: u32| lookup_dword(path, value) == Some(expected);
+    match name {
+        "gameMode" => match lookup_dword(
+            r"HKEY_CURRENT_USER\Software\Microsoft\GameBar",
+            "AutoGameModeEnabled",
+        ) {
+            // Windows 10/11 默认开启游戏模式，未写入该值不是关闭状态
+            None => true,
+            Some(v) => v == 1,
+        },
+        "disableGameDVR" => {
+            let policy_off = equals(
+                r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\GameDVR",
+                "AllowGameDVR",
+                0,
+            );
+            let recording_off = equals(
+                r"HKEY_CURRENT_USER\System\GameConfigStore",
+                "GameDVR_Enabled",
+                0,
+            ) && equals(
+                r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\GameDVR",
+                "AppCaptureEnabled",
+                0,
+            );
+            policy_off || recording_off
+        }
+        "disableAdvertisingId" => {
+            let settings_off = equals(
+                r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo",
+                "Enabled",
+                0,
+            );
+            let policy_off = equals(
+                r"HKEY_CURRENT_USER\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo",
+                "DisabledByGroupPolicy",
+                1,
+            ) || equals(
+                r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo",
+                "DisabledByGroupPolicy",
+                1,
+            );
+            settings_off || policy_off
+        }
+        "disableTailoredExperiences" => {
+            let settings_off = equals(
+                r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Privacy",
+                "TailoredExperiencesWithDiagnosticDataEnabled",
+                0,
+            );
+            let policy_off = equals(
+                r"HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\CloudContent",
+                "DisableTailoredExperiencesWithDiagnosticData",
+                1,
+            ) || equals(
+                r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\CloudContent",
+                "DisableTailoredExperiencesWithDiagnosticData",
+                1,
+            );
+            settings_off || policy_off
+        }
+        "disableEdgeStartupBoost" => {
+            let startup_boost_off = equals(
+                r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge",
+                "StartupBoostEnabled",
+                0,
+            );
+            let background_off = equals(
+                r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge",
+                "BackgroundModeEnabled",
+                0,
+            );
+            startup_boost_off && background_off
+        }
+        _ => false,
+    }
+}
+
 /// 单个优化项的扫描结果
 #[derive(serde::Serialize)]
 pub struct TweakScanResult {
@@ -5038,7 +5135,10 @@ pub async fn scan_registry_tweaks(
                 .map(|s| s.as_str())
                 .filter(|s| !s.trim().is_empty());
             let (applied, available) = match read_expanded_reg(name, false, vendor) {
-                Ok((content, available)) => (scan_reg_content_grouped(&content), available),
+                Ok((content, available)) => {
+                    let exact = scan_reg_content_grouped(&content);
+                    (resolve_registry_tweak_applied(name.as_str(), exact, read_registry_dword), available)
+                }
                 Err(_) => (false, true),
             };
             results.push(TweakScanResult {
@@ -5051,6 +5151,140 @@ pub async fn scan_registry_tweaks(
     })
     .await
     .map_err(|e| format!("扫描线程异常: {}", e))?
+}
+
+#[cfg(test)]
+mod registry_tweak_state_tests {
+    use super::*;
+
+    fn eval(name: &str, exact: bool, entries: &[(&str, &str, u32)]) -> bool {
+        resolve_registry_tweak_applied(name, exact, |path, value| {
+            entries
+                .iter()
+                .find(|(p, v, _)| *p == path && *v == value)
+                .map(|(_, _, data)| *data)
+        })
+    }
+
+    #[test]
+    fn game_mode_defaults_to_on_when_value_missing() {
+        let game_bar = r"HKEY_CURRENT_USER\Software\Microsoft\GameBar";
+        assert!(eval("gameMode", false, &[]));
+        assert!(!eval("gameMode", false, &[(game_bar, "AutoGameModeEnabled", 0)]));
+        assert!(eval("gameMode", false, &[(game_bar, "AutoGameModeEnabled", 1)]));
+        assert!(eval("gameMode", true, &[(game_bar, "AutoGameModeEnabled", 0)]));
+    }
+
+    #[test]
+    fn game_dvr_recognizes_core_switches() {
+        let game_config = r"HKEY_CURRENT_USER\System\GameConfigStore";
+        let game_dvr = r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\GameDVR";
+        let policy = r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\GameDVR";
+        assert!(eval(
+            "disableGameDVR",
+            false,
+            &[
+                (game_config, "GameDVR_Enabled", 0),
+                (game_dvr, "AppCaptureEnabled", 0),
+            ],
+        ));
+        assert!(eval(
+            "disableGameDVR",
+            false,
+            &[(policy, "AllowGameDVR", 0)],
+        ));
+        assert!(!eval(
+            "disableGameDVR",
+            false,
+            &[(game_config, "GameDVR_Enabled", 0)],
+        ));
+        assert!(!eval(
+            "disableGameDVR",
+            false,
+            &[
+                (game_config, "GameDVR_Enabled", 1),
+                (game_dvr, "AppCaptureEnabled", 0),
+            ],
+        ));
+    }
+
+    #[test]
+    fn advertising_id_accepts_settings_or_policy_disable() {
+        let advertising = r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo";
+        let policy_hkcu = r"HKEY_CURRENT_USER\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo";
+        let policy_hklm = r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo";
+        assert!(eval("disableAdvertisingId", false, &[(advertising, "Enabled", 0)]));
+        assert!(eval(
+            "disableAdvertisingId",
+            false,
+            &[(policy_hkcu, "DisabledByGroupPolicy", 1)],
+        ));
+        assert!(eval(
+            "disableAdvertisingId",
+            false,
+            &[(policy_hklm, "DisabledByGroupPolicy", 1)],
+        ));
+        assert!(!eval("disableAdvertisingId", false, &[]));
+        assert!(!eval("disableAdvertisingId", false, &[(advertising, "Enabled", 1)]));
+    }
+
+    #[test]
+    fn tailored_experiences_accept_explicit_policy_value() {
+        let privacy = r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Privacy";
+        let policy_hkcu = r"HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\CloudContent";
+        let policy_hklm = r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\CloudContent";
+        assert!(eval(
+            "disableTailoredExperiences",
+            false,
+            &[(privacy, "TailoredExperiencesWithDiagnosticDataEnabled", 0)],
+        ));
+        assert!(eval(
+            "disableTailoredExperiences",
+            false,
+            &[(policy_hkcu, "DisableTailoredExperiencesWithDiagnosticData", 1)],
+        ));
+        assert!(eval(
+            "disableTailoredExperiences",
+            false,
+            &[(policy_hklm, "DisableTailoredExperiencesWithDiagnosticData", 1)],
+        ));
+        assert!(!eval(
+            "disableTailoredExperiences",
+            false,
+            &[(privacy, "TailoredExperiencesWithDiagnosticDataEnabled", 1)],
+        ));
+    }
+
+    #[test]
+    fn edge_startup_boost_requires_both_core_policies() {
+        let edge = r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge";
+        assert!(eval(
+            "disableEdgeStartupBoost",
+            false,
+            &[
+                (edge, "StartupBoostEnabled", 0),
+                (edge, "BackgroundModeEnabled", 0),
+            ],
+        ));
+        assert!(!eval(
+            "disableEdgeStartupBoost",
+            false,
+            &[(edge, "StartupBoostEnabled", 0)],
+        ));
+        assert!(!eval(
+            "disableEdgeStartupBoost",
+            false,
+            &[
+                (edge, "StartupBoostEnabled", 0),
+                (edge, "BackgroundModeEnabled", 1),
+            ],
+        ));
+    }
+
+    #[test]
+    fn unknown_tweaks_keep_exact_match_result() {
+        assert!(!eval("someOtherTweak", false, &[]));
+    }
 }
 
 /// 判断注册表写入错误是否为拒绝访问（os error 5 / ACL / 未提权）
