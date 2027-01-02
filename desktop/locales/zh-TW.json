@@ -2037,6 +2037,9 @@
   },
   "tray": {
     "show": "顯示主視窗",
+    "openMain": "開啟主視窗",
+    "cleanMemory": "清理記憶體",
+    "checkUpdate": "檢查更新",
     "exit": "退出"
   },
   "hotkeySettings": {

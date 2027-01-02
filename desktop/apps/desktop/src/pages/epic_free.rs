@@ -474,15 +474,24 @@ pub fn modal_overlay(s: &AppState) -> Option<El> {
 pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
+    let epic_enabled = s.pages.home.epic_card_enabled;
     if !s.pages.epic_free.inited {
         s.pages.epic_free.inited = true;
         s.pages.epic_free.lang = s.language.clone();
-        start_fetch(s);
+        if epic_enabled {
+            start_fetch(s);
+        } else {
+            s.pages.epic_free.loading = false;
+        }
         changed = true;
     } else if s.pages.epic_free.lang != s.language {
         // Mirrors React `useEffect(..., [t])` refetch on language change.
         s.pages.epic_free.lang = s.language.clone();
-        start_fetch(s);
+        if epic_enabled {
+            start_fetch(s);
+        } else {
+            s.pages.epic_free.loading = false;
+        }
         changed = true;
     }
 
