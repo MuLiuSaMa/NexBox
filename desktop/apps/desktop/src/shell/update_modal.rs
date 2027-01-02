@@ -158,17 +158,6 @@ pub fn manual_check(s: &mut AppState) {
     spawn_fetch_release(3);
 }
 
-pub fn handle_check_update_event(s: &mut AppState) {
-    if s.ctx.store_build() {
-        return;
-    }
-    s.navigate("/settings");
-    crate::api::emit("settings:open-section", Value::String("about".to_string()));
-    with_ui_mut(|u| {
-        u.upd_tray_check_pending_at = u.now + 0.5;
-    });
-}
-
 pub fn set_auto_update(s: &mut AppState, enabled: bool) {
     crate::api::write_setting("nexbox_auto_update", &enabled);
     with_ui_mut(|u| {
@@ -401,27 +390,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx, startup_complete: bool) -> 
         }
     }
 
-    // Tray check-update delayed trigger (500ms like React).
-    let tray_due = with_ui_mut(|u| {
-        if u.upd_tray_check_pending_at > 0.0 && now >= u.upd_tray_check_pending_at {
-            u.upd_tray_check_pending_at = 0.0;
-            true
-        } else {
-            false
-        }
-    });
-    if tray_due && !store_build {
-        if !with_ui(|u| u.upd_auto_enabled) {
-            let title = t_or("settings.generalSettings.autoUpdate", "自动静默更新");
-            let desc = t_or("settings.aboutSettings.autoUpdateDisabledHint", "已关闭，开启后自动更新");
-            toast_with_island(s, "info", &format!("{title}: {desc}"), "info");
-        } else if with_ui(|u| u.upd_download_started) {
-            open_modal(s);
-        } else {
-            spawn_fetch_release(2);
-        }
-    }
-
     // Release fetch results.
     let releases: Vec<(u8, Result<Value, String>)> = release_queue()
         .lock()
@@ -446,22 +414,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx, startup_complete: bool) -> 
                                 open_modal(s);
                             }
                         }
-                    }
-                }
-            }
-            2 => {
-                match res {
-                    Ok(rel) => {
-                        let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-                        if compare_versions(CURRENT_VERSION, tag) {
-                            start_download(s, rel.clone(), false, false);
-                            open_modal(s);
-                        } else {
-                            toast_with_island(s, "success", &t_or("settings.aboutSettings.noUpdate", "已是最新版本"), "success");
-                        }
-                    }
-                    Err(_) => {
-                        toast_with_island(s, "error", &t_or("settings.aboutSettings.checkFailed", "检查更新失败"), "error");
                     }
                 }
             }

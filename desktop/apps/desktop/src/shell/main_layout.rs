@@ -211,7 +211,15 @@ fn register_listeners(s: &mut AppState) {
     });
 
     s.listen("check-update", |s: &mut AppState, _p: &Value| {
-        update_modal::handle_check_update_event(s);
+        if s.ctx.store_build() {
+            return;
+        }
+        s.pages.settings.active_section = "about".to_string();
+        s.pages.settings.section_epoch += 1;
+        s.pages.settings.about.pending_tray_check = true;
+        if s.route != "/settings" {
+            s.navigate("/settings");
+        }
     });
 
     s.listen("immersive-page-fullscreen", |_s: &mut AppState, p: &Value| {
