@@ -134,6 +134,8 @@ pub fn run() {
     api::init_context(ctx.clone());
     // 恢复上次异常退出遗留的网卡聚合系统代理设置（仅当仍归本程序所有）
     nexbox_lib::nic_aggregation::recover_on_startup();
+    // 恢复上次异常退出遗留的网站加速 Hosts 重定向
+    nexbox_lib::website_acceleration::init_recover();
 
     // 立即在纯后台线程预编译（或从磁盘读取）透镜 WGSL 的 DXBC 字节码，与字体/硬件/GPU 初始化并行；
     // 之后 worker 只需用 create_shader_dxbc 几毫秒建管线，透镜在 Splash 预挂载期就就绪，进主页后不发生底色切换。
@@ -1296,9 +1298,10 @@ pub fn cleanup_backend_once(ctx: &AppContext) {
     CLEANUP_ONCE.call_once(move || {
         log::info!("[nexbox-rune] running exit cleanup");
         // 先同步结束所有会占用系统网络状态的模块（游戏联机 / MC 联机共用的 EasyTier 会话与广播、
-        // 网卡聚合的 TUN / 代理 / 系统代理接管），避免后续清理阻塞时它们还在系统里残留。
+        // 网卡聚合的 TUN / 代理 / 系统代理接管、网站加速的 Hosts 重定向），避免后续清理阻塞时它们还在系统里残留。
         nexbox_lib::game_tunnel::session::cleanup();
         nexbox_lib::nic_aggregation::shutdown();
+        nexbox_lib::website_acceleration::shutdown();
         nexbox_lib::utils::lyrics_btn::cleanup();
         nexbox_lib::main_window::save_current_position(&ctx);
         nexbox_lib::sensor::stop_sensor_process(&ctx);
@@ -1325,6 +1328,5 @@ pub fn cleanup_backend_once(ctx: &AppContext) {
         nexbox_lib::hardware_report::stop_recording();
         nexbox_lib::remote_access::shutdown();
         nexbox_lib::mcp_server::shutdown();
-        nexbox_lib::website_acceleration::shutdown();
     });
 }
