@@ -2748,7 +2748,11 @@ fn main_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .items_center()
         .gap(12.0)
         .child(icon(&icons::Music, 24.0).color(s.accent))
-        .child(text("音乐播放器".to_string()).font(ts(20.0, 700.0)).color(lists::main_text_color(s)))
+        .child(crate::widgets::adaptive_page_title(
+            text("音乐播放器".to_string()).font(ts(20.0, 700.0)),
+            s,
+            lists::main_text_color(s),
+        ))
         .child(
             row()
                 .px(10.0)

@@ -64,7 +64,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .w_full()
         .justify_between()
         .items_center()
-        .child(text(t("builtinTools.title")).font(ts_lh(30.0, 700.0, 36.0)).color(pal.text))
+        .child(crate::widgets::adaptive_page_title(text(t("builtinTools.title")).font(ts_lh(30.0, 700.0, 36.0)), s, pal.text))
         .child(crate::pages::tools::views::layout_toggle_card(&mode, s));
 
     let body = if mode == "list" {

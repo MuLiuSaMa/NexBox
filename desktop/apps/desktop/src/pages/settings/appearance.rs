@@ -898,7 +898,7 @@ pub(crate) fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let card_b = c::card_border(&pal);
 
     let mut root = col().w_full().min_w(0.0);
-    root = root.child(c::page_title(&c::t("settings.appearanceSettings.title"), &pal));
+    root = root.child(c::page_title(&c::t("settings.appearanceSettings.title"), s));
 
     let perf_a2 = crate::glass::perf_a2();
     let theme_ver = if perf_a2 {

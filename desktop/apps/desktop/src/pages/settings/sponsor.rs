@@ -41,7 +41,11 @@ pub(crate) fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let card_b = c::card_border(&pal);
 
     let mut root = col().w_full().min_w(0.0);
-    root = root.child(text(c::t("settings.sponsorSettings.title")).font(ts(18.0, 700.0)).color(title_c).mb(8.0));
+    root = root.child(crate::widgets::adaptive_page_title(
+        text(c::t("settings.sponsorSettings.title")).font(ts(18.0, 700.0)),
+        s,
+        title_c,
+    ).mb(8.0));
     root = root.child(text(c::t("settings.sponsorSettings.description")).font(ts(14.0, 400.0)).color(sub_c).mb(24.0).wrap());
 
     let qr_card = |key: &str, bytes: &[u8], label_key: &str, s: &AppState| -> El {

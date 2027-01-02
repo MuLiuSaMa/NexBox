@@ -387,7 +387,7 @@ pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
                         .items_center()
                         .justify_center()
                         .gap(8.0)
-                        .child(text(c::t("hiddenFeatures.title")).font(ts_lh(30.0, 700.0, 36.0)).color(pal.text))
+                        .child(crate::widgets::adaptive_page_title(text(c::t("hiddenFeatures.title")).font(ts_lh(30.0, 700.0, 36.0)), s, pal.text))
                         .child(beta_badge),
                 ),
         )

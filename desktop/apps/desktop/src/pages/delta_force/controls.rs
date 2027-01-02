@@ -496,17 +496,8 @@ pub fn card_solid_radius(content: El, pad: f32, radius: f32, hover_bg: Option<Co
     e
 }
 
-fn ad_pick(luma: f32) -> (Color, (f32, f32, f32, Color)) {
-    if luma > 0.5 {
-        (hex(0x141414), (0.0, 1.0, 2.0, rgba(255, 255, 255, 0.22)))
-    } else {
-        (hex(0xFFFFFF), (0.0, 2.0, 6.0, rgba(0, 0, 0, 0.45)))
-    }
-}
-
 pub fn adaptive_title_style(s: &AppState) -> (Color, (f32, f32, f32, Color)) {
-    let theme_luma = if s.dark { 0.02 } else { 0.97 };
-    ad_pick(crate::shell::background_luma().unwrap_or(theme_luma))
+    crate::widgets::adaptive_title_style(s)
 }
 
 use rune::{Cx, Spring};

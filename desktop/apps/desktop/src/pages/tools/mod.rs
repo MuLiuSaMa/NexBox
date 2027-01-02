@@ -107,10 +107,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     }
 
     let mut content = col().w_full().pb(32.0).child(
-        text(t("tools.title"))
-            .font(ts_lh(30.0, 700.0, 36.0))
-            .color(pal.text)
-            .mb(24.0),
+        crate::widgets::adaptive_page_title(
+            text(t("tools.title")).font(ts_lh(30.0, 700.0, 36.0)),
+            s,
+            pal.text,
+        ).mb(24.0),
     );
 
     if !store_build {

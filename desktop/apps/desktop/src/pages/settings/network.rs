@@ -190,7 +190,11 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         row().w_full().mb(24.0).items_center().justify_between().gap(12.0)
             .child(
                 col().min_w(0.0).grow(1.0)
-                    .child(text(c::t("settings.networkSettings.title")).font(ts(18.0, 700.0)).color(c::title_color(&pal)))
+                    .child(crate::widgets::adaptive_page_title(
+                        text(c::t("settings.networkSettings.title")).font(ts(18.0, 700.0)),
+                        s,
+                        c::title_color(&pal),
+                    ))
                     .child(text(c::t("settings.networkSettings.description")).font(ts(14.0, 400.0)).color(sub_c).mt(4.0).wrap()),
             )
             .child(header_btn),

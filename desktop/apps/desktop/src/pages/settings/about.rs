@@ -260,7 +260,7 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     let mut root = col().w_full().min_w(0.0);
-    root = root.child(c::page_title(&c::t("settings.aboutSettings.title"), &pal));
+    root = root.child(c::page_title(&c::t("settings.aboutSettings.title"), s));
 
     // ── Logo banner (team Logo | 竖线 | 新境盒 Logo, click once opens nexbox.cn) ──
     {

@@ -1047,7 +1047,7 @@ pub(crate) fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
     let root = col()
         .w_full()
         .min_w(0.0)
-        .child(c::page_title(&c::tr("settings.mcp.title", "MCP 服务"), &pal))
+        .child(c::page_title(&c::tr("settings.mcp.title", "MCP 服务"), s))
         .child(status_card(cfg, status, s))
         .child(connection_card(cfg, status, st, s, cx))
         .child(security_card(cfg, s))
