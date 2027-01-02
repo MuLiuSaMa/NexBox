@@ -50,6 +50,7 @@ pub mod pso_cache;
 pub mod resolution_converter;
 pub mod runtime_repair;
 pub mod screen_test;
+pub mod security_config;
 pub mod sensor_monitor;
 pub mod settings;
 pub mod shader_cache;
@@ -104,6 +105,7 @@ pub fn route_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
         "/optimize/network-optimizer" => network_optimizer::view(s, cx),
         "/optimize/peripheral-optimize" => peripheral_optimize::view(s, cx),
         "/optimize/windows-update" => windows_update::view(s, cx),
+        "/optimize/security-config" => security_config::view(s, cx),
         "/optimize/cpu-scheduler" => cpu_scheduler::view(s, cx),
         "/dlss-preset" => d_l_s_s_preset::view(s, cx),
         "/audio-eq" => audio_eq::view(s, cx),
@@ -169,6 +171,7 @@ pub fn poll_route(s: &mut AppState, now: f64, tx: &mut rune::Tx) -> bool {
         "/optimize/network-optimizer" => network_optimizer::poll(s, now, tx),
         "/optimize/peripheral-optimize" => peripheral_optimize::poll(s, now, tx),
         "/optimize/windows-update" => windows_update::poll(s, now, tx),
+        "/optimize/security-config" => security_config::poll(s, now, tx),
         "/optimize/cpu-scheduler" => cpu_scheduler::poll(s, now, tx),
         "/dlss-preset" => d_l_s_s_preset::poll(s, now, tx),
         "/audio-eq" => audio_eq::poll(s, now, tx),

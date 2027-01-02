@@ -57,6 +57,7 @@ pub mod nvidia_recording;
 pub mod runtime_repair;
 pub mod dotnet_completion;
 pub mod optimization;
+pub mod security_config;
 pub mod overlay_panel;
 pub mod performance;
 pub mod process_detail;

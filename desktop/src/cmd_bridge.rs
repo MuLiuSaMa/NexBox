@@ -1839,6 +1839,13 @@ pub async fn invoke(
         })
             .await
             .map_err(|e| format!("join error: {e}"))?,
+        "get_security_config_status" | "security_config::get_security_config_status" | "crate::security_config::get_security_config_status" => tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+            let out = crate::security_config::get_security_config_status();
+            let out = out.map_err(|e| json_err(&e))?;
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        })
+            .await
+            .map_err(|e| format!("join error: {e}"))?,
         "delete_power_plan" | "optimization::delete_power_plan" | "crate::optimization::delete_power_plan" => {
         let v_arg_0 = req(&args, "guid", "guid")?;
         let out = (crate::optimization::delete_power_plan(v_arg_0)).await;
@@ -4903,6 +4910,7 @@ pub fn supported_commands() -> Vec<&'static str> {
         "optimization::check_windows_update_state",
         "optimization::check_pause_update_state",
         "optimization::check_defender_state",
+        "security_config::get_security_config_status",
         "optimization::delete_power_plan",
         "optimization::get_peripheral_status",
         "optimization::set_peripheral_settings",

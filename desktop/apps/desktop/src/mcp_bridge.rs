@@ -64,6 +64,7 @@ const VALID_ROUTES: &[&str] = &[
     "/optimize/network-optimizer",
     "/optimize/peripheral-optimize",
     "/optimize/windows-update",
+    "/optimize/security-config",
     "/optimize/cpu-scheduler",
     "/dlss-preset",
     "/audio-eq",

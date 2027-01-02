@@ -289,6 +289,7 @@ const PAGE_PARENT: &[(&str, &str)] = &[
     ("/optimize/network-optimizer", "/optimization"),
     ("/optimize/peripheral-optimize", "/optimization"),
     ("/optimize/windows-update", "/optimization"),
+    ("/optimize/security-config", "/optimization"),
     ("/optimize/cpu-scheduler", "/optimization"),
     ("/optimize/game-process-optimize", "/optimization"),
     ("/delta-force/other-platforms", "/delta-force"),

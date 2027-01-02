@@ -4662,5 +4662,52 @@
     "serviceCount": "{{count}} 项服务",
     "unselectGroup": "取消本组",
     "selectGroup": "全选本组"
+  },
+  "securityConfig": {
+    "pageTitle": "安全配置",
+    "pageDesc": "只读查看 Windows 安全中心、卡巴斯基与火绒的防护状态，供玩家参考。",
+    "masterTitle": "启用安全状态查看",
+    "masterDesc": "默认关闭。开启后仅在打开本页面或手动刷新时只读查询，不会在后台持续监控，不会修改安全软件设置，也不会请求管理员权限。",
+    "offTitle": "功能未启用",
+    "offDesc": "当前不会读取任何安全软件状态。打开上方开关后，才会在需要时进行只读检查。",
+    "checking": "正在读取安全软件状态…",
+    "refresh": "刷新状态",
+    "lastChecked": "最近检查：{{time}}",
+    "errorTitle": "读取失败",
+    "footerNote": "状态来自 Windows 安全中心聚合信息或系统安装信息，仅作参考，不代表安全软件的全部防护能力。",
+    "unavailableDefault": "此功能不可用",
+    "unavailableNoRecord": "此功能不可用，不记录防护状态。",
+    "notInstalledDesc": "未检测到该安全软件。",
+    "registryHint": "未在 Windows 安全中心查询到实时状态，仅根据安装信息判断为已安装；防护状态未知。",
+    "providers": {
+      "defender": "Windows 安全中心",
+      "kaspersky": "卡巴斯基",
+      "huorong": "火绒安全"
+    },
+    "detail": {
+      "detectedName": "识别名称",
+      "realtimeProtection": "防护状态",
+      "signature": "病毒库",
+      "source": "数据来源"
+    },
+    "status": {
+      "enabled": "已开启",
+      "disabled": "未开启",
+      "snoozed": "已暂停",
+      "expired": "已过期",
+      "unknown": "状态未知",
+      "unavailable": "不可用",
+      "notInstalled": "未安装"
+    },
+    "signature": {
+      "upToDate": "正常/最新",
+      "outdated": "已过期"
+    },
+    "source": {
+      "windowsSecurityCenter": "Windows 安全中心（只读）",
+      "defenderWmi": "Defender 只读接口",
+      "registry": "安装信息（状态未知）",
+      "none": "未获取"
+    }
   }
 }

@@ -4613,5 +4613,52 @@
     "serviceCount": "{{count}} services",
     "unselectGroup": "Deselect group",
     "selectGroup": "Select group"
+  },
+  "securityConfig": {
+    "pageTitle": "Security Configuration",
+    "pageDesc": "Read-only protection status for Windows Security, Kaspersky, and Huorong, for gamer reference.",
+    "masterTitle": "Enable Security Status",
+    "masterDesc": "Off by default. Once enabled, status is queried read-only only when you open this page or click refresh. No background monitoring, no security software settings are changed, and no administrator permission is requested.",
+    "offTitle": "Feature Disabled",
+    "offDesc": "No security software status is read while disabled. Turn on the switch above to run a read-only check on demand.",
+    "checking": "Reading security software status…",
+    "refresh": "Refresh Status",
+    "lastChecked": "Last checked: {{time}}",
+    "errorTitle": "Failed to Read Status",
+    "footerNote": "Status comes from aggregated Windows Security Center information or installation data. It is for reference only and does not represent every protection capability of the software.",
+    "unavailableDefault": "This feature is unavailable",
+    "unavailableNoRecord": "This feature is unavailable; no protection status is recorded.",
+    "notInstalledDesc": "This security software was not detected.",
+    "registryHint": "No live status was found in Windows Security Center. Installed status is inferred from installation data; protection state is unknown.",
+    "providers": {
+      "defender": "Windows Security",
+      "kaspersky": "Kaspersky",
+      "huorong": "Huorong Security"
+    },
+    "detail": {
+      "detectedName": "Detected Name",
+      "realtimeProtection": "Protection",
+      "signature": "Signatures",
+      "source": "Data Source"
+    },
+    "status": {
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "snoozed": "Snoozed",
+      "expired": "Expired",
+      "unknown": "Unknown",
+      "unavailable": "Unavailable",
+      "notInstalled": "Not Installed"
+    },
+    "signature": {
+      "upToDate": "Up to Date",
+      "outdated": "Outdated"
+    },
+    "source": {
+      "windowsSecurityCenter": "Windows Security Center (read-only)",
+      "defenderWmi": "Defender read-only interface",
+      "registry": "Installation data (state unknown)",
+      "none": "Not available"
+    }
   }
 }
