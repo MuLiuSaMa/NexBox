@@ -23,9 +23,10 @@ pub fn perform_close_app(s: &mut AppState) {
     s.perform_exit();
 }
 
-fn save_behavior_pref(behavior: &str) {
+fn save_behavior_pref(s: &mut AppState, behavior: &str) {
     crate::api::write_setting("nexbox_close_behavior", &behavior);
     nexbox_lib::tray::set_close_behavior(behavior.to_string());
+    s.pages.settings.general.close_behavior = behavior.to_string();
     with_ui_mut(|u| u.close_behavior = behavior.to_string());
 }
 
@@ -139,7 +140,7 @@ fn dialog_el(s: &AppState) -> El {
                 v
             });
             if save {
-                save_behavior_pref("minimize");
+                save_behavior_pref(s, "minimize");
             }
             perform_minimize_to_tray(s);
         })
@@ -161,7 +162,7 @@ fn dialog_el(s: &AppState) -> El {
                 v
             });
             if save {
-                save_behavior_pref("close");
+                save_behavior_pref(s, "close");
             }
             perform_close_app(s);
         });

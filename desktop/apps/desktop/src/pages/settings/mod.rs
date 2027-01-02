@@ -1,7 +1,7 @@
 //! 1:1 Rune port of `src/pages/SettingsPage.tsx` (directory module; private submodules inside this folder).
 //! Exports required by `state::PageStates` and `pages/mod.rs`: `State`, `view`, `poll`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use rune::{col, icon, row, Cx, El, Tx};
 
@@ -23,7 +23,6 @@ const SECTION_IDS: [&str; 8] = ["general", "appearance", "advanced", "hotkeys", 
 
 thread_local! {
     static SECTION_REQ: RefCell<Option<String>> = RefCell::new(None);
-    static TRIGGER_UPDATE: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) fn is_valid_section(id: &str) -> bool {
@@ -48,12 +47,6 @@ pub fn request_section(section: &str) {
     if is_valid_section(section) {
         SECTION_REQ.with(|c| *c.borrow_mut() = Some(section.to_string()));
     }
-}
-
-/// Request a tray-style update check and jump to the About section (consumed in `poll`).
-pub fn trigger_update_check() {
-    request_section("about");
-    TRIGGER_UPDATE.with(|c| c.set(true));
 }
 
 pub struct State {
@@ -214,16 +207,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if !s.pages.settings.inited {
         s.pages.settings.inited = true;
         s.pages.settings.last_route = s.route.clone();
-
-        let lid = s.listen("check-update", |s: &mut AppState, _p: &serde_json::Value| {
-            s.pages.settings.active_section = "about".to_string();
-            s.pages.settings.section_epoch += 1;
-            s.pages.settings.about.pending_tray_check = true;
-            if s.route != "/settings" {
-                s.navigate("/settings");
-            }
-        });
-        s.pages.settings.listener_ids.push(lid);
         changed = true;
     }
 
@@ -238,17 +221,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             }
             changed = true;
         }
-    }
-
-    if TRIGGER_UPDATE.with(|c| c.get()) {
-        TRIGGER_UPDATE.with(|c| c.set(false));
-        if s.pages.settings.active_section != "about" {
-            s.pages.settings.active_section = "about".to_string();
-            s.pages.settings.section_epoch += 1;
-            tx.scroll_to_instant("app-main-scroll", 0.0, 0.0);
-        }
-        s.pages.settings.about.pending_tray_check = true;
-        changed = true;
     }
 
     // Route `?section=` changes (when route string carries query).
