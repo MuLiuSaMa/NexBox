@@ -3716,6 +3716,9 @@
   },
   "tray": {
     "show": "显示主窗口",
+    "openMain": "打开主窗口",
+    "cleanMemory": "清理内存",
+    "checkUpdate": "检查更新",
     "exit": "退出"
   },
   "hotkeySettings": {

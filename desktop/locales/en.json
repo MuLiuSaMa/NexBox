@@ -3487,6 +3487,9 @@
   },
   "tray": {
     "show": "Show Main Window",
+    "openMain": "Open Main Window",
+    "cleanMemory": "Clean Memory",
+    "checkUpdate": "Check for Updates",
     "exit": "Exit"
   },
   "hotkeySettings": {

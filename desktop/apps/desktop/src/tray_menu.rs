@@ -9,6 +9,7 @@ use std::time::Instant;
 use nexbox_lib::host::AppContext;
 use rune::{col, el, icon, row, text, Cx, El, SharedWindowSpec, TextStyle, Tx, WindowHandle, WindowOptions};
 
+use crate::i18n::t;
 use crate::icons;
 use crate::state::AppState;
 use crate::theme::rgba;
@@ -31,15 +32,15 @@ fn monotonic_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-fn menu_entries(ctx: &AppContext) -> Vec<(&'static str, &'static str)> {
+fn menu_entries(ctx: &AppContext) -> Vec<(&'static str, String)> {
     let mut v = vec![
-        ("open_main", "打开主窗口"),
-        ("clean_memory", "清理内存"),
+        ("open_main", t("tray.openMain")),
+        ("clean_memory", t("tray.cleanMemory")),
     ];
     if !crate::tray::is_store_packaged(ctx) {
-        v.push(("check_update", "检查更新"));
+        v.push(("check_update", t("tray.checkUpdate")));
     }
-    v.push(("exit", "退出"));
+    v.push(("exit", t("tray.exit")));
     v
 }
 
@@ -410,7 +411,8 @@ pub fn tray_menu_view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .radius(8.0)
         .border(1.0, border_col);
 
-    for (i, &(id, label)) in entries.iter().enumerate() {
+    for (i, (id, label)) in entries.iter().enumerate() {
+        let id = *id;
         if i > 0 {
             card = card.child(
                 row()
@@ -436,7 +438,7 @@ pub fn tray_menu_view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
             .press_color(press_color)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| run_entry_action(s, id))
             .child(icon(entry_icon(id), 15.0).color(text_col))
-            .child(text(label).font(TextStyle::new(13.0, 300.0).lh(13.0 * 1.45)).color(text_col).ml(8.0));
+            .child(text(label.to_string()).font(TextStyle::new(13.0, 300.0).lh(13.0 * 1.45)).color(text_col).ml(8.0));
         card = card.child(row_el);
     }
 
